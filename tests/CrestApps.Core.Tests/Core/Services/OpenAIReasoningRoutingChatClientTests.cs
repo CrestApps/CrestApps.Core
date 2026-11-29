@@ -229,7 +229,8 @@ public sealed class OpenAIReasoningRoutingChatClientTests
     public async Task OpenAI_GetChatClientAsync_RoutesOnlyOnOpenAIEndpointUnlessChatApiIsSet(string endpoint, string chatApi, bool expectRouting)
     {
         // Arrange
-        var provider = ActivatorUtilities.CreateInstance<OpenAIClientProvider>(new ServiceCollection().AddCoreAIOpenAI().BuildServiceProvider());
+        using var services = new ServiceCollection().AddCoreAIOpenAI().BuildServiceProvider();
+        var provider = ActivatorUtilities.CreateInstance<OpenAIClientProvider>(services);
         var values = new Dictionary<string, object>
         {
             ["ApiKey"] = "sk-test-key",
@@ -263,7 +264,8 @@ public sealed class OpenAIReasoningRoutingChatClientTests
         // AzureOpenAIClient.GetResponsesClient() throws MissingMethodException with the pinned Azure.AI.OpenAI, so
         // creating the chat client also guards against routing the Responses client back through the SDK too early.
         var options = Mock.Of<IOptionsSnapshot<AzureClientOptions>>(snapshot => snapshot.Value == new AzureClientOptions());
-        var provider = ActivatorUtilities.CreateInstance<AzureOpenAIClientProvider>(new ServiceCollection().AddCoreAIAzureOpenAI().BuildServiceProvider(), NullLoggerFactory.Instance, options);
+        using var services = new ServiceCollection().AddCoreAIAzureOpenAI().BuildServiceProvider();
+        var provider = ActivatorUtilities.CreateInstance<AzureOpenAIClientProvider>(services, NullLoggerFactory.Instance, options);
         var values = new Dictionary<string, object>
         {
             ["Endpoint"] = "https://unit-test.openai.azure.com/",

@@ -38,7 +38,9 @@ internal static class AzureOpenAIClientFactory
         var endpoint = connection.GetEndpoint();
         var authType = connection.GetAzureAuthenticationType();
         var identityId = connection.GetIdentityId();
-        var apiKeyHash = authType == AzureAuthenticationType.ApiKey ? AIProviderClientCache.HashSecret(connection.GetApiKey()) : null;
+        var apiKeyHash = authType == AzureAuthenticationType.ApiKey
+            ? AIProviderClientCache.HashSecret(connection.GetApiKey())
+            : null;
         var enableLogging = options?.EnableLogging ?? false;
         var enableMessageLogging = options?.EnableMessageLogging ?? false;
         var enableMessageContentLogging = options?.EnableMessageContentLogging ?? false;

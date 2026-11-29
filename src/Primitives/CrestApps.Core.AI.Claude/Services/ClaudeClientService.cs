@@ -51,6 +51,8 @@ public sealed class ClaudeClientService
         HttpClient httpClient)
         : this(options, null, logger)
     {
+        ArgumentNullException.ThrowIfNull(httpClient);
+
         _httpClient = httpClient;
     }
 

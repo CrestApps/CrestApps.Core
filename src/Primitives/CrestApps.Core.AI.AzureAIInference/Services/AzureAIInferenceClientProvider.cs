@@ -105,6 +105,10 @@ public sealed class AzureAIInferenceClientProvider : AIClientProviderBase
         throw new NotSupportedException("Azure AI Inference does not currently support speech-to-text functionality.");
     }
 
+    /// <summary>
+    /// Creates the options of an Azure AI Inference SDK client, so it sends its requests through the
+    /// <see cref="AzureAIInferenceConstants.HttpClientName"/> client.
+    /// </summary>
     private AzureAIInferenceClientOptions CreateClientOptions()
     {
         return new AzureAIInferenceClientOptions

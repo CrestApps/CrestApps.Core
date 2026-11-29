@@ -59,7 +59,9 @@ internal static class AzureResponsesClientFactory
         var endpoint = new Uri(connection.GetEndpoint(), "/openai/v1/");
         var authType = connection.GetAzureAuthenticationType();
         var identityId = connection.GetIdentityId();
-        var apiKeyHash = authType == AzureAuthenticationType.ApiKey ? AIProviderClientCache.HashSecret(connection.GetApiKey()) : null;
+        var apiKeyHash = authType == AzureAuthenticationType.ApiKey
+            ? AIProviderClientCache.HashSecret(connection.GetApiKey())
+            : null;
         var enableLogging = options?.EnableLogging ?? false;
         var enableMessageLogging = options?.EnableMessageLogging ?? false;
         var enableMessageContentLogging = options?.EnableMessageContentLogging ?? false;

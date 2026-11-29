@@ -1172,6 +1172,7 @@ public sealed class AzureOpenAICompletionClientPromptTests
         serviceCollection
             .AddCoreAIProviderHttpClient(AzureOpenAIConstants.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => handler);
+        serviceCollection.AddSingleton<AIProviderClientCache>();
 
         var services = serviceCollection.BuildServiceProvider();
         var azureOptions = new AzureClientOptions
@@ -1241,7 +1242,7 @@ public sealed class AzureOpenAICompletionClientPromptTests
             optionsSnapshot.Object,
             clientFactory ?? Mock.Of<IAIClientFactory>(),
             services.GetRequiredService<IHttpClientFactory>(),
-            new AIProviderClientCache());
+            services.GetRequiredService<AIProviderClientCache>());
 
         return new CompletionClientContext(client, handler, services);
     }

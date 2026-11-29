@@ -281,6 +281,46 @@ public sealed class AIProviderTransportTests
     }
 
     [Fact]
+    public void ClientCache_WhenTwoCallersBuildTheSameClient_KeepsTheFirstStoredAndDisposesTheOther()
+    {
+        using var cache = new AIProviderClientCache();
+        DisposableClient storedFirst = null;
+        var builtSecond = new DisposableClient();
+
+        // The inner call stores its client while the outer one is still being built, as a concurrent request would.
+        var result = cache.GetOrAdd("key", () =>
+        {
+            storedFirst = cache.GetOrAdd("key", () => new DisposableClient());
+
+            return builtSecond;
+        });
+
+        Assert.Same(storedFirst, result);
+        Assert.False(storedFirst.IsDisposed);
+        Assert.True(builtSecond.IsDisposed);
+    }
+
+    [Fact]
+    public void ClientCache_WhenABuildThrows_StoresNothingAndBuildsAgainNextTime()
+    {
+        using var cache = new AIProviderClientCache();
+
+        Assert.Throws<InvalidOperationException>(() => cache.GetOrAdd<DisposableClient>("key", () => throw new InvalidOperationException()));
+
+        Assert.NotNull(cache.GetOrAdd("key", () => new DisposableClient()));
+    }
+
+    [Fact]
+    public void ClientCache_AfterDispose_BuildsNoClient()
+    {
+        var cache = new AIProviderClientCache();
+
+        cache.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => cache.GetOrAdd("key", () => new DisposableClient()));
+    }
+
+    [Fact]
     public void ClientCache_DisposingTheContainer_DisposesItsClients()
     {
         var services = new ServiceCollection().AddCoreAIOllama().BuildServiceProvider();
@@ -370,10 +410,14 @@ public sealed class AIProviderTransportTests
     }
 
     private static IOptionsSnapshot<AzureClientOptions> AzureOptions()
-        => Mock.Of<IOptionsSnapshot<AzureClientOptions>>(snapshot => snapshot.Value == new AzureClientOptions { EnableDefaultRetryPolicy = false });
+    {
+        return Mock.Of<IOptionsSnapshot<AzureClientOptions>>(snapshot => snapshot.Value == new AzureClientOptions { EnableDefaultRetryPolicy = false });
+    }
 
     private static AIProviderConnectionEntry Connection(params (string Key, string Value)[] values)
-        => new(values.ToDictionary(pair => pair.Key, object (pair) => pair.Value));
+    {
+        return new(values.ToDictionary(pair => pair.Key, object (pair) => pair.Value));
+    }
 
     /// <summary>
     /// Answers every request with the same JSON body and records where each request was sent.

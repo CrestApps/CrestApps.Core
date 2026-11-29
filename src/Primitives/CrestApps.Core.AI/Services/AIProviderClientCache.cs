@@ -17,6 +17,8 @@ public sealed class AIProviderClientCache : IDisposable
 {
     private readonly ConcurrentDictionary<(Type ClientType, string Key), object> _clients = new();
 
+    private volatile bool _disposed;
+
     /// <summary>
     /// Gets the client of the given type stored under the key, and builds it the first time the key is asked for.
     /// </summary>
@@ -25,15 +27,36 @@ public sealed class AIProviderClientCache : IDisposable
     /// The key that identifies everything the client is built from, such as its endpoint, credentials and options. A
     /// secret goes into the key through <see cref="HashSecret(string)"/>.
     /// </param>
-    /// <param name="createClient">Builds the client when none is stored under the key.</param>
+    /// <param name="createClient">
+    /// Builds the client when none is stored under the key. When two callers build the same client at once, the one
+    /// stored first is kept and the other is disposed if it is disposable. A build that throws stores nothing, so the
+    /// next call tries again.
+    /// </param>
     /// <returns>The client.</returns>
+    /// <exception cref="ObjectDisposedException">The cache has been disposed.</exception>
     public TClient GetOrAdd<TClient>(string key, Func<TClient> createClient)
         where TClient : class
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentNullException.ThrowIfNull(createClient);
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
-        return (TClient)_clients.GetOrAdd((typeof(TClient), key), static (_, create) => create(), createClient);
+        var cacheKey = (typeof(TClient), key);
+
+        if (_clients.TryGetValue(cacheKey, out var cachedClient))
+        {
+            return (TClient)cachedClient;
+        }
+
+        var client = createClient();
+        var storedClient = _clients.GetOrAdd(cacheKey, client);
+
+        if (!ReferenceEquals(storedClient, client) && client is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+
+        return (TClient)storedClient;
     }
 
     /// <summary>
@@ -52,10 +75,11 @@ public sealed class AIProviderClientCache : IDisposable
     }
 
     /// <summary>
-    /// Removes and disposes the clients the cache holds.
+    /// Removes and disposes the clients the cache holds. The cache builds no client after it is disposed.
     /// </summary>
     public void Dispose()
     {
+        _disposed = true;
         Clear();
     }
 

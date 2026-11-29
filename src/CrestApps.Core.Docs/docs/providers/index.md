@@ -129,8 +129,8 @@ builder.Services.AddSingleton(services => new CopilotRequestHandler(
 
 ### Not covered yet
 
-The Azure OpenAI realtime client and the Azure Speech clients open their own connections and do not use these named
-clients.
+The OpenAI and Azure OpenAI realtime clients open their own WebSocket, and the Azure Speech clients open their own
+connections, so none of them uses these named clients or a handler configured on them.
 
 ## Adding a Custom Provider
 
