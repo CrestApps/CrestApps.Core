@@ -1,4 +1,5 @@
 using System.Text.Json;
+using A2A;
 using CrestApps.Core.AI.A2A.Functions;
 using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.A2A.Services;
@@ -53,7 +54,38 @@ public sealed class A2AAgentDiscoveryFunctionsTests
         Assert.Equal(["email-agent"], ReadIds(result));
     }
 
-    private static AIFunctionArguments CreateArguments()
+    [Fact]
+    public async Task ListAvailableAgents_InsideSubAgent_ListsOnlyRemoteAgents()
+    {
+        using var scope = AIInvocationScope.Begin();
+
+        // Inside a sub-agent run the completion context is still the caller's.
+        scope.Context.CompletionContext = new AICompletionContext { RunningAgentName = "email-agent" };
+        scope.Context.AgentInvocationDepth = 1;
+
+        var result = await new ListAvailableAgentsFunction().InvokeAsync(CreateArguments(CreateRemoteCard()), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["remote-agent"], ReadIds(result));
+    }
+
+    [Fact]
+    public async Task FindAgentForTask_InsideSubAgent_SuggestsOnlyRemoteAgents()
+    {
+        using var scope = AIInvocationScope.Begin();
+
+        // Inside a sub-agent run the completion context is still the caller's.
+        scope.Context.CompletionContext = new AICompletionContext { RunningAgentName = "email-agent" };
+        scope.Context.AgentInvocationDepth = 1;
+
+        var arguments = CreateArguments(CreateRemoteCard());
+        arguments["taskDescription"] = "research summaries";
+
+        var result = await new FindAgentForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["remote-agent"], ReadIds(result));
+    }
+
+    private static AIFunctionArguments CreateArguments(AgentCard remoteCard = null)
     {
         var profileManager = new Mock<IAIProfileManager>();
         profileManager
@@ -64,10 +96,22 @@ public sealed class A2AAgentDiscoveryFunctionsTests
                 CreateAgent("email-agent", "Sends research summaries by email."),
             ]);
 
+        var remoteConnection = new A2AConnection
+        {
+            ItemId = "remote-connection",
+            DisplayText = "Remote host",
+            Endpoint = "https://example.com",
+        };
+
         var connectionStore = new Mock<ICatalog<A2AConnection>>();
         connectionStore
             .Setup(store => store.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync([]);
+            .ReturnsAsync(remoteCard is null ? [] : [remoteConnection]);
+
+        var agentCardCache = new Mock<IA2AAgentCardCacheService>();
+        agentCardCache
+            .Setup(cache => cache.GetAgentCardAsync(remoteConnection.ItemId, It.IsAny<A2AConnection>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(remoteCard);
 
         var tokenizer = new Mock<ITextTokenizer>();
         tokenizer
@@ -78,7 +122,7 @@ public sealed class A2AAgentDiscoveryFunctionsTests
             .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
             .AddSingleton(profileManager.Object)
             .AddSingleton(connectionStore.Object)
-            .AddSingleton(Mock.Of<IA2AAgentCardCacheService>())
+            .AddSingleton(agentCardCache.Object)
             .AddSingleton(tokenizer.Object)
             .BuildServiceProvider();
 
@@ -94,6 +138,31 @@ public sealed class A2AAgentDiscoveryFunctionsTests
             DisplayText = name,
             Description = description,
             Type = AIProfileType.Agent,
+        };
+    }
+
+    private static AgentCard CreateRemoteCard()
+    {
+        return new AgentCard
+        {
+            Name = "Remote host",
+            Description = "A remote A2A host.",
+            SupportedInterfaces =
+            [
+                new AgentInterface
+                {
+                    Url = "https://example.com",
+                },
+            ],
+            Skills =
+            [
+                new AgentSkill
+                {
+                    Id = "remote-agent",
+                    Name = "Remote agent",
+                    Description = "Translates research summaries.",
+                },
+            ],
         };
     }
 

@@ -56,8 +56,15 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
         try
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
-            var localProfiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
-            var runningAgentName = AIInvocationScope.Current?.CompletionContext?.RunningAgentName;
+            var invocationContext = AIInvocationScope.Current;
+
+            // A sub-agent never calls other agents (AgentToolRegistryProvider offers it none), so it is told of no local
+            // agent, itself included. Its completion context is still its caller's, so RunningAgentName names the caller.
+            var localProfiles = invocationContext?.AgentInvocationDepth > 0
+                ? null
+                : await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+            var runningAgentName = invocationContext?.CompletionContext?.RunningAgentName;
+
             if (localProfiles is not null)
             {
                 foreach (var profile in localProfiles)
