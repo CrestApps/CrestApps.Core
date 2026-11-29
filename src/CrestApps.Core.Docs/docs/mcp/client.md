@@ -190,9 +190,9 @@ The default implementation (`DefaultOAuth2TokenService`) caches tokens in `IMemo
 
 Token requests do not follow redirects, because the request form carries the client credential. A token endpoint that answers with a redirect fails, so configure the address the redirect points to.
 
-The client credentials and private key JWT requests go through the named `HttpClient` `DefaultOAuth2TokenService.HttpClientName`. Configure that client to control where they connect. A primary handler you set for it is kept, with redirects turned off.
+The client credentials and private key JWT requests go through the named `HttpClient` `DefaultOAuth2TokenService.HttpClientName`. Configure that client to control where they connect, before or after the token service is registered. A primary handler you set for it is kept, with redirects turned off. That works for a `SocketsHttpHandler` or an `HttpClientHandler`. Any other primary handler is left as it is and a warning is logged, so make sure it does not follow redirects.
 
-The mTLS request presents a client certificate, so it gets a new handler for each request from `IOAuth2MtlsHandlerFactory`. The default, `DefaultOAuth2MtlsHandlerFactory`, returns a `SocketsHttpHandler` that presents the certificate and does not follow redirects. Register your own factory to control where mTLS requests connect. It must return a new handler on each call, because the token service disposes it after the request:
+The mTLS request presents a client certificate, so it gets a new handler for each request from `IOAuth2MtlsHandlerFactory`, not from `IHttpClientFactory`. Settings you apply to every client with `ConfigureHttpClientDefaults` do not reach it. The default, `DefaultOAuth2MtlsHandlerFactory`, returns a `SocketsHttpHandler` that presents the certificate whenever the server asks for one and does not follow redirects. Register your own factory to control where mTLS requests connect. It must return a new handler on each call, because the token service disposes it after the request:
 
 ```csharp
 public sealed class GuardedOAuth2MtlsHandlerFactory : IOAuth2MtlsHandlerFactory
@@ -205,6 +205,7 @@ public sealed class GuardedOAuth2MtlsHandlerFactory : IOAuth2MtlsHandlerFactory
             SslOptions =
             {
                 ClientCertificates = [clientCertificate],
+                LocalCertificateSelectionCallback = (_, _, _, _, _) => clientCertificate,
             },
             ConnectCallback = ConnectToAllowedAddressAsync,
         };
@@ -214,7 +215,7 @@ public sealed class GuardedOAuth2MtlsHandlerFactory : IOAuth2MtlsHandlerFactory
 builder.Services.AddSingleton<IOAuth2MtlsHandlerFactory, GuardedOAuth2MtlsHandlerFactory>();
 ```
 
-`ConnectToAllowedAddressAsync` stands for your own callback that resolves the host, refuses addresses it should not reach, and opens the socket.
+`ConnectToAllowedAddressAsync` stands for your own callback that resolves the host, refuses addresses it should not reach, and opens the socket. The certificate selection callback offers the certificate whatever certificate authorities the server lists. Without it, the TLS stack skips a certificate whose chain does not reach a listed authority, such as a self-signed one.
 
 ## Connection Management
 

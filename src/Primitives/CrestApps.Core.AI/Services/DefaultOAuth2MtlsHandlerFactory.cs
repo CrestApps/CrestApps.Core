@@ -10,7 +10,8 @@ namespace CrestApps.Core.AI.Services;
 public sealed class DefaultOAuth2MtlsHandlerFactory : IOAuth2MtlsHandlerFactory
 {
     /// <summary>
-    /// Creates a new <see cref="SocketsHttpHandler"/> that presents the client certificate and does not follow redirects.
+    /// Creates a new <see cref="SocketsHttpHandler"/> that presents the client certificate whenever the server asks for
+    /// one, and does not follow redirects.
     /// </summary>
     /// <param name="clientCertificate">The client certificate to present during the TLS handshake.</param>
     /// <returns>A new handler that the caller owns and disposes.</returns>
@@ -24,6 +25,11 @@ public sealed class DefaultOAuth2MtlsHandlerFactory : IOAuth2MtlsHandlerFactory
             SslOptions =
             {
                 ClientCertificates = [clientCertificate],
+
+                // Offers the certificate whatever certificate authorities the server lists, as HttpClientHandler does.
+                // Without this callback the TLS stack skips a certificate whose chain does not reach a listed authority,
+                // such as a self-signed one.
+                LocalCertificateSelectionCallback = (_, _, _, _, _) => clientCertificate,
             },
         };
     }

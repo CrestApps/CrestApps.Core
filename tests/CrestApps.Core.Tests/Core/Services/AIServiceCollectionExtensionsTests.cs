@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Deployments;
@@ -9,6 +13,7 @@ using CrestApps.Core.Data.YesSql;
 using CrestApps.Core.Data.YesSql.Indexes.AI;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Moq;
 using YesSql;
 
@@ -131,23 +136,83 @@ public sealed class AIServiceCollectionExtensionsTests
         Assert.False(FollowsRedirects(GetTokenClientPrimaryHandler(serviceProvider)));
     }
 
-    [Fact]
-    public void AddCoreAIOAuth2TokenService_KeepsTheHostPrimaryHandlerAndTurnsOffRedirects()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddCoreAIOAuth2TokenService_KeepsTheHostPrimaryHandlerAndTurnsOffRedirects(bool hostConfiguresClientFirst)
     {
         var connectTimeout = TimeSpan.FromSeconds(7);
         var services = CreateBaseServices();
+
+        if (!hostConfiguresClientFirst)
+        {
+            services.AddCoreAIOAuth2TokenService();
+        }
+
         services.AddHttpClient(DefaultOAuth2TokenService.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
             {
                 ConnectTimeout = connectTimeout,
             });
-        services.AddCoreAIOAuth2TokenService();
+
+        if (hostConfiguresClientFirst)
+        {
+            services.AddCoreAIOAuth2TokenService();
+        }
 
         using var serviceProvider = services.BuildServiceProvider();
 
         var primaryHandler = Assert.IsType<SocketsHttpHandler>(GetTokenClientPrimaryHandler(serviceProvider));
         Assert.Equal(connectTimeout, primaryHandler.ConnectTimeout);
         Assert.False(primaryHandler.AllowAutoRedirect);
+    }
+
+    [Fact]
+    public void AddCoreAIOAuth2TokenService_WarnsWhenItCannotTurnOffRedirectsOnThePrimaryHandler()
+    {
+        var loggerProvider = new WarningCapturingLoggerProvider();
+        var services = CreateBaseServices();
+        services.AddLogging(logging => logging.AddProvider(loggerProvider));
+        services.AddCoreAIOAuth2TokenService();
+        services.AddHttpClient(DefaultOAuth2TokenService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new StubPrimaryHandler());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        Assert.IsType<StubPrimaryHandler>(GetTokenClientPrimaryHandler(serviceProvider));
+        Assert.Contains(typeof(StubPrimaryHandler).FullName, Assert.Single(loggerProvider.Warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AddCoreAIOAuth2TokenService_TokenRequestDoesNotFollowARedirect()
+    {
+        // Arrange
+        // A loopback listener stands in for a token endpoint that answers every request with a 307 to another path. The
+        // host sets its own primary handler after the token service is registered, the order hosts usually use.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var stopListening = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var requestLines = new ConcurrentQueue<string>();
+        var answering = AnswerEveryRequestWithRedirectAsync(listener, $"http://127.0.0.1:{port}/collector/token", requestLines, stopListening.Token);
+
+        var services = CreateBaseServices();
+        services.AddCoreAIOAuth2TokenService();
+        services.AddHttpClient(DefaultOAuth2TokenService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler());
+
+        using var serviceProvider = services.BuildServiceProvider();
+        using var scope = serviceProvider.CreateScope();
+        var tokenService = scope.ServiceProvider.GetRequiredService<IOAuth2TokenService>();
+
+        // Act
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => tokenService.AcquireTokenAsync($"http://127.0.0.1:{port}/old-address/token", "client-id", "client-secret", cancellationToken: TestContext.Current.CancellationToken));
+        stopListening.Cancel();
+        await answering;
+
+        // Assert
+        Assert.Contains(HttpStatusCode.TemporaryRedirect.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Equal("POST /old-address/token HTTP/1.1", Assert.Single(requestLines));
     }
 
     private static HttpMessageHandler GetTokenClientPrimaryHandler(IServiceProvider serviceProvider)
@@ -172,6 +237,66 @@ public sealed class AIServiceCollectionExtensionsTests
         };
     }
 
+    private static async Task AnswerEveryRequestWithRedirectAsync(TcpListener listener, string location, ConcurrentQueue<string> requestLines, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                using var socket = await listener.AcceptSocketAsync(cancellationToken);
+                await using var stream = new NetworkStream(socket);
+                requestLines.Enqueue(await ReadRequestLineAsync(stream, cancellationToken));
+                var response = $"HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(response), cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                socket.Shutdown(SocketShutdown.Send);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static async Task<string> ReadRequestLineAsync(NetworkStream stream, CancellationToken cancellationToken)
+    {
+        var received = new List<byte>();
+        var buffer = new byte[4096];
+        var headerEnd = -1;
+        var contentLength = 0;
+
+        while (headerEnd < 0 || received.Count < headerEnd + contentLength)
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken);
+
+            if (read == 0)
+            {
+                break;
+            }
+
+            received.AddRange(buffer.AsSpan(0, read).ToArray());
+
+            if (headerEnd < 0)
+            {
+                var text = Encoding.ASCII.GetString([.. received]);
+                var end = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+
+                if (end >= 0)
+                {
+                    headerEnd = end + 4;
+                    var lengthLine = text[..end].Split("\r\n").FirstOrDefault(line => line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+                    contentLength = lengthLine is null
+                        ? 0
+                        : int.Parse(lengthLine["Content-Length:".Length..].Trim());
+                }
+            }
+        }
+
+        var request = Encoding.ASCII.GetString([.. received]);
+
+        return request[..request.IndexOf("\r\n", StringComparison.Ordinal)];
+    }
+
     private static ServiceCollection CreateBaseServices()
     {
         var services = new ServiceCollection();
@@ -183,5 +308,61 @@ public sealed class AIServiceCollectionExtensionsTests
         services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
 
         return services;
+    }
+
+    private sealed class StubPrimaryHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }
+    }
+
+    private sealed class WarningCapturingLoggerProvider : ILoggerProvider
+    {
+        public ConcurrentQueue<string> Warnings { get; } = new();
+
+        public ILogger CreateLogger(string categoryName)
+        {
+            return new WarningCapturingLogger(Warnings);
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class WarningCapturingLogger : ILogger
+        {
+            private readonly ConcurrentQueue<string> _warnings;
+
+            public WarningCapturingLogger(ConcurrentQueue<string> warnings)
+            {
+                _warnings = warnings;
+            }
+
+            public IDisposable BeginScope<TState>(TState state)
+                where TState : notnull
+            {
+                return null;
+            }
+
+            public bool IsEnabled(LogLevel logLevel)
+            {
+                return logLevel == LogLevel.Warning;
+            }
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception exception,
+                Func<TState, Exception, string> formatter)
+            {
+                if (logLevel == LogLevel.Warning)
+                {
+                    _warnings.Enqueue(formatter(state, exception));
+                }
+            }
+        }
     }
 }

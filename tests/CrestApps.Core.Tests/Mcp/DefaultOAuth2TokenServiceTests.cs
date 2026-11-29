@@ -343,6 +343,9 @@ public sealed class DefaultOAuth2TokenServiceTests
         var socketsHttpHandler = Assert.IsType<SocketsHttpHandler>(handler);
         Assert.False(socketsHttpHandler.AllowAutoRedirect);
         Assert.Same(certificate, Assert.Single(socketsHttpHandler.SslOptions.ClientCertificates));
+
+        // The certificate is offered even when the server lists only authorities it was not issued by.
+        Assert.Same(certificate, socketsHttpHandler.SslOptions.LocalCertificateSelectionCallback(socketsHttpHandler, "token.example.com", new X509CertificateCollection(), null, ["CN=Some Other Authority"]));
     }
 
     private static DefaultOAuth2TokenService CreateService(MockHttpMessageHandler handler, IOAuth2MtlsHandlerFactory mtlsHandlerFactory = null)
