@@ -124,8 +124,9 @@ internal static class ChatTurnResume
             else if (call.Status == ChatTurnToolCallStatus.Requested && call.NeedsNoApproval)
             {
                 // A call that needs no approval of its own waited only for the other calls of its round. It is
-                // approved whatever the person answered about them: alone in its round, it would have run.
-                var approvalRequest = new ToolApprovalRequestContent(call.ApprovalRequestId ?? call.CallId, functionCall);
+                // approved whatever the person answered about them: alone in its round, it would have run. It has no
+                // approval request of its own, so the request answered here takes the call's id.
+                var approvalRequest = new ToolApprovalRequestContent(call.CallId, functionCall);
 
                 call.Status = ChatTurnToolCallStatus.Approved;
                 approvalRequests.Add(approvalRequest);

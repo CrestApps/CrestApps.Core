@@ -106,11 +106,12 @@ public sealed class AGUIRunEventWriterTests
         var outcome = Assert.IsType<RunFinishedInterruptOutcome>(Assert.IsType<RunFinishedEvent>(events[^1]).Outcome);
         Assert.Equal("approval-delete", Assert.Single(outcome.Interrupts).Id);
 
-        // The other call shows as running, and is kept with its request id for the run that resumes to approve it.
+        // The other call shows as running, flagged for the run that resumes to approve it. It keeps no approval request
+        // id, so a client never takes it for an interrupt.
         var list = writer.ToolCalls[0];
         Assert.Equal(ChatTurnToolCallStatus.Requested, list.Status);
         Assert.True(list.NeedsNoApproval);
-        Assert.Equal("approval-list", list.ApprovalRequestId);
+        Assert.Null(list.ApprovalRequestId);
 
         var delete = writer.ToolCalls[1];
         Assert.Equal(ChatTurnToolCallStatus.AwaitingApproval, delete.Status);

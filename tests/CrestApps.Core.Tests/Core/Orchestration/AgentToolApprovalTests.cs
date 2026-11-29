@@ -278,6 +278,7 @@ public sealed class AgentToolApprovalTests
 
         Assert.Equal(ChatTurnToolCallStatus.Requested, list.Status);
         Assert.True(list.NeedsNoApproval);
+        Assert.Null(list.ApprovalRequestId);
         Assert.DoesNotContain(paused.Activity.ToolCalls, call => call.Name == AgentApprovalTestHarness.ListItemsTool.TheName);
 
         await ResumeAsync(harness, paused, approved: approveDelete);
@@ -310,6 +311,7 @@ public sealed class AgentToolApprovalTests
 
         Assert.Equal(ChatTurnToolCallStatus.Requested, list.Status);
         Assert.True(list.NeedsNoApproval);
+        Assert.Null(list.ApprovalRequestId);
 
         await ResumeAsync(harness, paused, approved: approveDelete);
 
@@ -329,7 +331,7 @@ public sealed class AgentToolApprovalTests
         {
             ToolCalls =
             [
-                new ChatTurnToolCall { CallId = "list-1", Name = AgentApprovalTestHarness.ListItemsTool.TheName, Arguments = "{}", Status = ChatTurnToolCallStatus.Requested, ApprovalRequestId = "ficc_list-1", NeedsNoApproval = true },
+                new ChatTurnToolCall { CallId = "list-1", Name = AgentApprovalTestHarness.ListItemsTool.TheName, Arguments = "{}", Status = ChatTurnToolCallStatus.Requested, NeedsNoApproval = true },
                 new ChatTurnToolCall { CallId = "delete-1", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "ficc_delete-1" },
             ],
         };
@@ -337,10 +339,11 @@ public sealed class AgentToolApprovalTests
         var rejectedCallIds = new HashSet<string>();
         using var scope = AIInvocationScope.Begin();
 
-        // The client denies delete_item, and also sends a denial for list_items, which it was never asked about.
+        // The client denies delete_item, and also sends a denial under list_items' call id, though it was never asked
+        // about it.
         ChatTurnResume.Apply(
             activity,
-            CreateResumeRequest(new Dictionary<string, bool> { ["ficc_list-1"] = false, ["ficc_delete-1"] = false }),
+            CreateResumeRequest(new Dictionary<string, bool> { ["list-1"] = false, ["ficc_delete-1"] = false }),
             history,
             rejectedCallIds,
             scope.Context);
@@ -348,7 +351,7 @@ public sealed class AgentToolApprovalTests
         Assert.Equal([ChatTurnToolCallStatus.Approved, ChatTurnToolCallStatus.Rejected], activity.ToolCalls.Select(call => call.Status));
         Assert.Equal(["delete-1"], rejectedCallIds);
         Assert.Equal(
-            [("ficc_list-1", true), ("ficc_delete-1", false)],
+            [("list-1", true), ("ficc_delete-1", false)],
             history[^1].Contents.OfType<ToolApprovalResponseContent>().Select(response => (response.RequestId, response.Approved)));
 
         // Once list_items ran, the answers stand: answering again could run it twice.

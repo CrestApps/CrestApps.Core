@@ -39,6 +39,34 @@ public sealed class ToolApprovalRequestsTests
     }
 
     /// <summary>
+    /// Verifies that a call keeps asking when its name is shared by a tool that requires an approval or by a tool the
+    /// client runs, whichever of them the function invocation would pick, and is marked when every tool of that name
+    /// is a function that needs no approval.
+    /// </summary>
+    [Fact]
+    public void MarkCallsThatNeedNoApproval_WhenToolsShareAName_MarksOnlyWhenNoneOfThemAsks()
+    {
+        var withApproval = CreateRequest("delete_item");
+        var withClientTool = CreateRequest("open_page");
+        var plainOnly = CreateRequest("list_items");
+
+        ToolApprovalRequests.MarkCallsThatNeedNoApproval(
+            [withApproval, withClientTool, plainOnly],
+            [
+                AIFunctionFactory.Create(() => "Deleted.", "delete_item"),
+                new ApprovalRequiredAIFunction(AIFunctionFactory.Create(() => "Deleted.", "delete_item")),
+                AIFunctionFactory.Create(() => "Opened.", "open_page"),
+                AIFunctionFactory.CreateDeclaration("open_page", "Opens a page.", JsonElement.Parse("""{"type":"object"}""")),
+                AIFunctionFactory.Create(() => "Items: 7, 8", "list_items"),
+                AIFunctionFactory.Create(() => "Items: 7, 8", "list_items"),
+            ]);
+
+        Assert.False(ToolApprovalRequests.NeedsNoApproval(withApproval));
+        Assert.False(ToolApprovalRequests.NeedsNoApproval(withClientTool));
+        Assert.True(ToolApprovalRequests.NeedsNoApproval(plainOnly));
+    }
+
+    /// <summary>
     /// Verifies that nothing is marked when the request offered no tools, so every call keeps asking.
     /// </summary>
     [Fact]
@@ -52,6 +80,11 @@ public sealed class ToolApprovalRequestsTests
         Assert.Null(list.AdditionalProperties);
     }
 
+    /// <summary>
+    /// Creates the approval request of a call to a tool, as the function-invoking chat client makes it.
+    /// </summary>
+    /// <param name="toolName">The name of the called tool.</param>
+    /// <returns>The approval request.</returns>
     private static ToolApprovalRequestContent CreateRequest(string toolName)
     {
         return new ToolApprovalRequestContent($"ficc_{toolName}", new FunctionCallContent($"call-{toolName}", toolName));

@@ -12,8 +12,8 @@ namespace CrestApps.Core.AI.Tooling;
 /// <remarks>
 /// A request is marked where it is made, from the tools of that very request: an agent has tools of its own, so the
 /// name of a tool does not say whether a call to it needs an approval. Only a call to a function the server runs, and
-/// that does not require an approval, is marked. Any other request, including one for a tool the client runs or a
-/// tool the request does not offer, keeps asking.
+/// that does not require an approval, is marked. Any other request, including one for a tool the client runs, a tool
+/// the request does not offer, or a name that more than one kind of tool of the request shares, keeps asking.
 /// </remarks>
 public static class ToolApprovalRequests
 {
@@ -24,7 +24,8 @@ public static class ToolApprovalRequests
 
     /// <summary>
     /// Marks each tool approval request among the contents whose call is to a function of <paramref name="tools"/>
-    /// that does not require an approval.
+    /// that does not require an approval. When several tools share the call's name, the request is marked only when
+    /// each of them is such a function, so a call never skips the approval of the tool that would answer it.
     /// </summary>
     /// <param name="contents">The contents of a response message or of a streaming update.</param>
     /// <param name="tools">The tools of the request that made the calls.</param>
@@ -43,11 +44,11 @@ public static class ToolApprovalRequests
                 continue;
             }
 
-            var function = tools
-                .OfType<AIFunction>()
-                .FirstOrDefault(tool => string.Equals(tool.Name, call.Name, StringComparison.Ordinal));
+            var namedTools = tools
+                .Where(tool => string.Equals(tool.Name, call.Name, StringComparison.Ordinal))
+                .ToArray();
 
-            if (function is null || function.GetService<ApprovalRequiredAIFunction>() is not null)
+            if (namedTools.Length == 0 || !namedTools.All(tool => tool is AIFunction && tool.GetService<ApprovalRequiredAIFunction>() is null))
             {
                 continue;
             }

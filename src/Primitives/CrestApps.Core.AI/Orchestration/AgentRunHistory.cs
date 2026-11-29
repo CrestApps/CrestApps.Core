@@ -57,19 +57,17 @@ internal static class AgentRunHistory
                 case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent waiting && !string.IsNullOrEmpty(waiting.CallId):
                     var record = GetOrAddCall(run, waiting);
 
-                    record.ApprovalRequestId = approval.RequestId;
-
                     // A call that needs no approval of its own waits only for the other calls of its round. Nobody is
-                    // asked about it; the agent runs it when it resumes.
+                    // asked about it, so it keeps no approval request; the agent runs it when it resumes.
                     if (ToolApprovalRequests.NeedsNoApproval(approval))
                     {
                         record.NeedsNoApproval = true;
-                    }
-                    else
-                    {
-                        record.Status = ChatTurnToolCallStatus.AwaitingApproval;
+
+                        break;
                     }
 
+                    record.Status = ChatTurnToolCallStatus.AwaitingApproval;
+                    record.ApprovalRequestId = approval.RequestId;
                     break;
             }
         }

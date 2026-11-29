@@ -405,7 +405,7 @@ public sealed class AGUIRunEventWriter
 
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
             case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent approvalCall && ToolApprovalRequests.NeedsNoApproval(approval):
-                await WriteCallThatNeedsNoApprovalAsync(approval.RequestId, approvalCall, messageId, cancellationToken);
+                await WriteCallThatNeedsNoApprovalAsync(approvalCall, messageId, cancellationToken);
                 break;
 
             case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent approvalCall:
@@ -523,21 +523,20 @@ public sealed class AGUIRunEventWriter
     /// <summary>
     /// Writes a tool call that needs no approval of its own, which came as an approval request only because another
     /// call of its round waits for one. No interrupt asks about it: the call shows as running, and the run that resumes
-    /// approves it, whatever the person answers about the other call.
+    /// approves it, whatever the person answers about the other call. It keeps no approval request id, so a client
+    /// never takes it for an interrupt to answer.
     /// </summary>
-    /// <param name="requestId">The id of the approval request, which the run that resumes answers.</param>
     /// <param name="call">The tool call.</param>
     /// <param name="messageId">The id of the assistant message.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the events are written.</returns>
-    private async ValueTask WriteCallThatNeedsNoApprovalAsync(string requestId, FunctionCallContent call, string messageId, CancellationToken cancellationToken)
+    private async ValueTask WriteCallThatNeedsNoApprovalAsync(FunctionCallContent call, string messageId, CancellationToken cancellationToken)
     {
         if (!_toolCallsById.TryGetValue(call.CallId, out var record))
         {
-            record = await StartToolCallAsync(call, messageId, ChatTurnToolCallStatus.Requested, requestId, cancellationToken);
+            record = await StartToolCallAsync(call, messageId, ChatTurnToolCallStatus.Requested, approvalRequestId: null, cancellationToken);
         }
 
-        record.ApprovalRequestId = requestId;
         record.NeedsNoApproval = true;
     }
 

@@ -1015,6 +1015,96 @@ public sealed class AzureOpenAICompletionClientPromptTests
         Assert.Equal(approveAgent ? 1 : 0, agent.CallIds.Count);
         Assert.Equal(1, listCalls);
     }
+
+    /// <summary>
+    /// Verifies the streaming tool-calling loop, like the non-streaming one, asks for an approval of every call of a
+    /// round in which one call requires an approval, and marks the call that needs none, so the person is asked only
+    /// about the other. No call runs before the person answers.
+    /// </summary>
+    [Fact]
+    public async Task Streaming_ARoundWithACallThatRequiresApproval_MarksTheCallThatNeedsNone()
+    {
+        var agent = new PausingAgentProbe();
+        var listCalls = 0;
+        var list = Microsoft.Extensions.AI.AIFunctionFactory.Create(
+            () =>
+            {
+                listCalls++;
+
+                return "Items: 7, 8";
+            },
+            "list_items");
+        using var clientContext = CreateCompletionClient(
+            streaming: true,
+            [new ToolsHandler(new Microsoft.Extensions.AI.ApprovalRequiredAIFunction(agent), list)],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object,
+            streamingResponse: CreateStreamingMixedToolCallsResponse());
+        var updates = new List<Microsoft.Extensions.AI.ChatResponseUpdate>();
+
+        await foreach (var update in clientContext.Client.CompleteStreamingAsync(
+            [new AIChatMessage(AIChatRole.User, "List the items and delete item 7.")],
+            new AICompletionContext
+            {
+                ChatDeploymentName = DeploymentName,
+            },
+            TestContext.Current.CancellationToken))
+        {
+            updates.Add(update);
+        }
+
+        var requests = updates.SelectMany(update => update.Contents).OfType<Microsoft.Extensions.AI.ToolApprovalRequestContent>().ToList();
+
+        Assert.Equal(["content-agent", "list_items"], requests.Select(request => Assert.IsType<Microsoft.Extensions.AI.FunctionCallContent>(request.ToolCall).Name));
+        Assert.Equal([false, true], requests.Select(ToolApprovalRequests.NeedsNoApproval));
+        Assert.Empty(agent.CallIds);
+        Assert.Equal(0, listCalls);
+        Assert.Equal(1, clientContext.Handler.RequestCount);
+    }
+
+    /// <summary>
+    /// Verifies the Responses API path marks the approval request of a call that needs no approval, as the Chat
+    /// Completions loop does, so the person is asked only about the call that requires one.
+    /// </summary>
+    /// <param name="streaming">Whether to invoke the streaming path.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Completion_WithResponsesApi_MarksTheCallThatNeedsNoApproval(bool streaming)
+    {
+        var deleteRequest = new Microsoft.Extensions.AI.ToolApprovalRequestContent("ficc_delete-1", new Microsoft.Extensions.AI.FunctionCallContent("delete-1", "delete_item"));
+        var listRequest = new Microsoft.Extensions.AI.ToolApprovalRequestContent("ficc_list-1", new Microsoft.Extensions.AI.FunctionCallContent("list-1", "list_items"));
+        var responsesClient = new CapturingChatClient
+        {
+            ResponseContents = [deleteRequest, listRequest],
+        };
+        var clientFactory = new Mock<IAIClientFactory>(MockBehavior.Strict);
+        clientFactory
+            .Setup(factory => factory.CreateChatClientAsync(It.IsAny<AIDeployment>(), It.IsAny<Action<Microsoft.Extensions.AI.ChatClientBuilder>>()))
+            .ReturnsAsync(responsesClient);
+        using var clientContext = CreateCompletionClient(
+            streaming,
+            [
+                new ToolsAndReasoningHandler(
+                    Microsoft.Extensions.AI.ReasoningEffort.Medium,
+                    new Microsoft.Extensions.AI.ApprovalRequiredAIFunction(Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "Deleted.", "delete_item")),
+                    Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "Items: 7, 8", "list_items")),
+            ],
+            clientFactory.Object);
+
+        await InvokeCompletionAsync(
+            clientContext.Client,
+            [new AIChatMessage(AIChatRole.User, "List the items and delete item 7.")],
+            new AICompletionContext
+            {
+                ChatDeploymentName = DeploymentName,
+            },
+            streaming,
+            TestContext.Current.CancellationToken);
+
+        Assert.Null(clientContext.Handler.RequestUri);
+        Assert.False(ToolApprovalRequests.NeedsNoApproval(deleteRequest));
+        Assert.True(ToolApprovalRequests.NeedsNoApproval(listRequest));
+    }
 #pragma warning restore MEAI001
 
     /// <summary>
@@ -1445,6 +1535,23 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
+    /// Creates a streaming response in which the model calls the <c>content-agent</c> and <c>list_items</c> tools in
+    /// one round.
+    /// </summary>
+    /// <returns>The server-sent event response payload.</returns>
+    private static string CreateStreamingMixedToolCallsResponse()
+    {
+        return """
+            data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1710000000,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call-agent-1","type":"function","function":{"name":"content-agent","arguments":"{\"prompt\":\"Delete item 7\"}"}},{"index":1,"id":"call-list-1","type":"function","function":{"name":"list_items","arguments":"{}"}}]},"finish_reason":null}]}
+
+            data: {"id":"chatcmpl-test","object":"chat.completion.chunk","created":1710000000,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+
+            data: [DONE]
+
+            """;
+    }
+
+    /// <summary>
     /// Creates a strongly typed delegate for the private prompt-selection helper.
     /// </summary>
     /// <returns>The prompt-selection delegate.</returns>
@@ -1732,30 +1839,35 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
-    /// Gives every request one function tool and the given reasoning effort.
+    /// Gives every request function tools and the given reasoning effort.
     /// </summary>
     private sealed class ToolsAndReasoningHandler : IAICompletionServiceHandler
     {
         private readonly Microsoft.Extensions.AI.ReasoningEffort _effort;
+        private readonly Microsoft.Extensions.AI.AITool[] _tools;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ToolsAndReasoningHandler"/> class.
         /// </summary>
         /// <param name="effort">The reasoning effort to apply.</param>
-        public ToolsAndReasoningHandler(Microsoft.Extensions.AI.ReasoningEffort effort)
+        /// <param name="tools">The tools to offer, or none for a single <c>current_time</c> function.</param>
+        public ToolsAndReasoningHandler(Microsoft.Extensions.AI.ReasoningEffort effort, params Microsoft.Extensions.AI.AITool[] tools)
         {
             _effort = effort;
+            _tools = tools;
         }
 
         /// <summary>
-        /// Adds the tool and the reasoning effort to the request options.
+        /// Adds the tools and the reasoning effort to the request options.
         /// </summary>
         /// <param name="context">The configure context.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>A completed task.</returns>
         public Task ConfigureAsync(CompletionServiceConfigureContext context, CancellationToken cancellationToken = default)
         {
-            context.ChatOptions.Tools = [Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "12:00", "current_time")];
+            context.ChatOptions.Tools = _tools.Length > 0
+                ? [.. _tools]
+                : [Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "12:00", "current_time")];
             context.ChatOptions.Reasoning = new Microsoft.Extensions.AI.ReasoningOptions { Effort = _effort };
 
             return Task.CompletedTask;
@@ -1872,10 +1984,15 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
-    /// Captures the options of the last request and answers it with fixed text.
+    /// Captures the options of the last request and answers it with fixed text, or with the given contents.
     /// </summary>
     private sealed class CapturingChatClient : Microsoft.Extensions.AI.IChatClient
     {
+        /// <summary>
+        /// Gets the contents each request is answered with, or <see langword="null"/> for fixed text.
+        /// </summary>
+        public IList<Microsoft.Extensions.AI.AIContent> ResponseContents { get; init; }
+
         /// <summary>
         /// Gets the options of the last request.
         /// </summary>
@@ -1898,7 +2015,7 @@ public sealed class AzureOpenAICompletionClientPromptTests
             LastOptions = options;
             LastMessages = [.. messages];
 
-            return Task.FromResult(new Microsoft.Extensions.AI.ChatResponse(new AIChatMessage(AIChatRole.Assistant, "done")));
+            return Task.FromResult(new Microsoft.Extensions.AI.ChatResponse(CreateMessage()));
         }
 
         /// <summary>
@@ -1913,9 +2030,20 @@ public sealed class AzureOpenAICompletionClientPromptTests
             LastOptions = options;
             LastMessages = [.. messages];
 
-            yield return new Microsoft.Extensions.AI.ChatResponseUpdate(AIChatRole.Assistant, "done");
+            yield return new Microsoft.Extensions.AI.ChatResponseUpdate(AIChatRole.Assistant, CreateMessage().Contents);
 
             await Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Creates the answer: the given contents, or fixed text.
+        /// </summary>
+        /// <returns>The answer.</returns>
+        private AIChatMessage CreateMessage()
+        {
+            return ResponseContents is null
+                ? new AIChatMessage(AIChatRole.Assistant, "done")
+                : new AIChatMessage(AIChatRole.Assistant, ResponseContents);
         }
 
         /// <summary>
