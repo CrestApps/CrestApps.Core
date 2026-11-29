@@ -187,11 +187,39 @@ connection somewhere else. The same holds for the MCP resource handlers.
 The default policy, `DefaultRemoteFileEgressPolicy`, resolves the name and allows any address; a name with several
 addresses is connected through the first one the resolver returns. When people who are not administrators can edit file
 sources or MCP resources, a host usually keeps these connections off its own network. It registers its own policy, which
-resolves the name, checks the address and port, and throws to refuse the connection:
+resolves the name, checks the address and port, and throws to refuse the connection. This one allows only the host's
+known file servers:
 
 ```csharp
-services.AddSingleton<IRemoteFileEgressPolicy, PublicAddressesOnlyEgressPolicy>();
+public sealed class KnownFileServersEgressPolicy : IRemoteFileEgressPolicy
+{
+    private static readonly HashSet<IPAddress> _allowed = [IPAddress.Parse("203.0.113.10"), IPAddress.Parse("203.0.113.11")];
+
+    private readonly DefaultRemoteFileEgressPolicy _resolver = new();
+
+    public async Task<IPAddress> ResolveAsync(string host, int port, CancellationToken cancellationToken = default)
+    {
+        var address = await _resolver.ResolveAsync(host, port, cancellationToken);
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (!_allowed.Contains(address))
+        {
+            throw new InvalidOperationException($"Connections to '{host}' are not allowed.");
+        }
+
+        return address;
+    }
+}
+
+services.AddSingleton<IRemoteFileEgressPolicy, KnownFileServersEgressPolicy>();
 ```
+
+A policy that allows the internet instead must refuse loopback, private, link-local (`169.254.0.0/16`, `fe80::/10`) and
+shared (`100.64.0.0/10`) addresses, and compare an IPv4-mapped IPv6 address as IPv4.
 
 ## What counts as changed
 

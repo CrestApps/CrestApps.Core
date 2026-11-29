@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using CrestApps.Core.AI.FileSources.FileTransfer;
 using CrestApps.Core.AI.Sftp.Models;
@@ -15,9 +16,9 @@ namespace CrestApps.Core.AI.Sftp;
 internal static class SftpConnectionInfoFactory
 {
     /// <summary>
-    /// The message used when a connection names a proxy type without the proxy's host or port.
+    /// The message used when a connection names a proxy type without the proxy's host or a valid proxy port.
     /// </summary>
-    public const string MissingProxyHostOrPortMessage = "This SFTP connection names a proxy type but not the proxy's host and port. Set both, or set the proxy type to None.";
+    public const string MissingProxyHostOrPortMessage = "This SFTP connection names a proxy type but not the proxy's host and a port from 1 to 65535. Set both, or set the proxy type to None.";
 
     /// <summary>
     /// Resolves the server, and the proxy when one is set, through the egress policy and builds the connection info.
@@ -78,7 +79,8 @@ internal static class SftpConnectionInfoFactory
     }
 
     /// <summary>
-    /// Gets why the connection's proxy settings cannot be used: a proxy type is named without the proxy's host and port.
+    /// Gets why the connection's proxy settings cannot be used: a proxy type is named without the proxy's host, or with a
+    /// proxy port outside 1 to 65535.
     /// </summary>
     /// <param name="metadata">The stored connection settings.</param>
     /// <returns>The reason, or <see langword="null"/> when the connection uses no proxy or names one completely.</returns>
@@ -89,11 +91,17 @@ internal static class SftpConnectionInfoFactory
             return null;
         }
 
-        return string.IsNullOrWhiteSpace(metadata.ProxyHost) || metadata.ProxyPort is not > 0
+        return string.IsNullOrWhiteSpace(metadata.ProxyHost) || metadata.ProxyPort is not (> IPEndPoint.MinPort and <= IPEndPoint.MaxPort)
             ? MissingProxyHostOrPortMessage
             : null;
     }
 
+    /// <summary>
+    /// Gets the proxy type to connect through, logging a stored value that names no known proxy type.
+    /// </summary>
+    /// <param name="proxyType">The stored proxy type.</param>
+    /// <param name="logger">The logger.</param>
+    /// <returns>The proxy type, or <see cref="ProxyTypes.None"/> when none is set or the value is not a known type.</returns>
     private static ProxyTypes GetProxyType(string proxyType, ILogger logger)
     {
         if (ParseProxyType(proxyType) is { } parsed)
@@ -106,6 +114,14 @@ internal static class SftpConnectionInfoFactory
         return ProxyTypes.None;
     }
 
+    /// <summary>
+    /// Parses a stored proxy type, ignoring case.
+    /// </summary>
+    /// <param name="proxyType">The stored proxy type.</param>
+    /// <returns>
+    /// The proxy type, <see cref="ProxyTypes.None"/> when none is set, or <see langword="null"/> when the value is not a known
+    /// type.
+    /// </returns>
     private static ProxyTypes? ParseProxyType(string proxyType)
     {
         if (string.IsNullOrWhiteSpace(proxyType))

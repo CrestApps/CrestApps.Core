@@ -203,13 +203,20 @@ public sealed class RemoteFileEgressPolicyTests
         Assert.Equal([(ProxyHost, proxyPort), (ServerHost, 2222)], policy.Requests);
     }
 
-    [Fact]
-    public async Task SftpFactory_RefusesAProxyWithoutAHostAndPort()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(ProxyHost, null)]
+    [InlineData(null, 3128)]
+    [InlineData(ProxyHost, 0)]
+    [InlineData(ProxyHost, 65536)]
+    public async Task SftpFactory_RefusesAProxyWithoutAHostAndAValidPort(string proxyHost, int? proxyPort)
     {
         var policy = new LoopbackEgressPolicy();
         var factory = new SftpRemoteFileClientFactory(new EphemeralDataProtectionProvider(), policy, NullLogger<SftpRemoteFileClientFactory>.Instance);
         var metadata = CreateSftpMetadata(2222);
         metadata.ProxyType = "Socks5";
+        metadata.ProxyHost = proxyHost;
+        metadata.ProxyPort = proxyPort;
         var source = new FileSource { ItemId = "source-1" };
         source.Put(metadata);
 
