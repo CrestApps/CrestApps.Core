@@ -34,6 +34,10 @@ internal sealed class TemporarySqliteDatabase : IDisposable
     /// <summary>
     /// Closes the pooled connections of the database and deletes its file.
     /// </summary>
+    /// <remarks>
+    /// Another process, such as a virus scanner, can still hold the new file for a moment. Then the file is left in
+    /// the temporary folder, rather than failing a test that passed: the pooled connections are closed either way.
+    /// </remarks>
     public void Dispose()
     {
         using (var connection = new SqliteConnection(ConnectionString))
@@ -41,6 +45,12 @@ internal sealed class TemporarySqliteDatabase : IDisposable
             SqliteConnection.ClearPool(connection);
         }
 
-        File.Delete(DatabasePath);
+        try
+        {
+            File.Delete(DatabasePath);
+        }
+        catch (IOException)
+        {
+        }
     }
 }

@@ -32,7 +32,7 @@ internal sealed class CustomBlockedPatternsRule : IPromptSecurityRule
                     context.NormalizedInput ?? string.Empty,
                     pattern,
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                    TimeSpan.FromMilliseconds(PromptSecurityRegex.MatchTimeoutMilliseconds)))
+                    TimeSpan.FromMilliseconds(100)))
                 {
                     return ValueTask.FromResult(new PromptSecurityRuleResult
                     {
