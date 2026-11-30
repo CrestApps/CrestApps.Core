@@ -12,6 +12,50 @@ namespace CrestApps.Core.Tests.Framework.AI;
 
 public sealed class DefaultAICompletionUsageServiceTests
 {
+    /// <summary>
+    /// In a chat turn the tokens go to the turn's collector, and the hub adds them to the session metrics when the turn
+    /// ends, so nothing reads or stages the metrics in the middle of the turn.
+    /// </summary>
+    [Fact]
+    public async Task UsageRecordedAsync_InAChatTurn_LeavesTheSessionTokensToTheTurn()
+    {
+        var record = new AICompletionUsageRecord
+        {
+            SessionId = "session-1",
+            InputTokenCount = 4,
+            OutputTokenCount = 9,
+        };
+
+        var usageStore = new Mock<IAICompletionUsageStore>(MockBehavior.Strict);
+        usageStore
+            .Setup(x => x.SaveAsync(record, TestContext.Current.CancellationToken))
+            .Returns(Task.CompletedTask);
+
+        // Strict and without setups: the event service must not be resolved or called.
+        var serviceProvider = new Mock<IServiceProvider>(MockBehavior.Strict);
+        var httpContextAccessor = new Mock<IHttpContextAccessor>();
+
+        var service = new DefaultAICompletionUsageService(
+            usageStore.Object,
+            serviceProvider.Object,
+            TimeProvider.System,
+            httpContextAccessor.Object);
+
+        var usage = await Task.Run(
+            async () =>
+            {
+                var collector = AIChatSessionTokenUsageCollector.Begin();
+
+                await service.UsageRecordedAsync(record, TestContext.Current.CancellationToken);
+
+                return collector.Complete();
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(new AIChatSessionTokenUsage("session-1", 4, 9), Assert.Single(usage));
+        usageStore.VerifyAll();
+    }
+
     [Fact]
     public async Task UsageRecordedAsync_SavesUsageAndForwardsSessionTokenTotals()
     {

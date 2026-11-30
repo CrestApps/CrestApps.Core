@@ -172,14 +172,21 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         return Task.FromResult(true);
     }
 
+    // ------------------------- Commit hook -------------------------
+
     /// <summary>
     /// Commits all staged writes to the underlying data store. The default implementation
     /// resolves <see cref="IStoreCommitter"/> and calls <see cref="IStoreCommitter.CommitAsync"/>.
+    /// The commit also makes the store release its database connection, so the hub calls it before it
+    /// waits on an AI model. Documents read before the commit are no longer tracked by the store: read
+    /// them again before updating them.
     /// </summary>
-    // ------------------------- Commit hook -------------------------
-
+    /// <param name="services">The service provider used to resolve the store committer.</param>
+    /// <returns>A task that completes when the changes are committed.</returns>
     protected virtual async Task CommitChangesAsync(IServiceProvider services)
     {
+        ArgumentNullException.ThrowIfNull(services);
+
         var committer = services.GetService<IStoreCommitter>();
         if (committer is not null)
         {
@@ -191,6 +198,67 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             // This also runs after a streamed answer, when a Stop click has already disposed the hub and
             // its caller context, and the turn must be committed whether or not the caller is still there.
             await committer.CommitAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// Saves what a handler changed on the interaction during a turn that ran with the store released. The interaction
+    /// the turn read is no longer tracked by the store, so it is read again, the handler's changes to its properties are
+    /// copied onto it, and that copy is saved. Updating the copy read before the commit would add a second interaction.
+    /// </summary>
+    /// <param name="interactionManager">The interaction manager.</param>
+    /// <param name="interaction">The interaction the turn ran with.</param>
+    /// <param name="invocationContext">The invocation context of the turn.</param>
+    /// <returns>A task that completes when the changes are staged.</returns>
+    private static async Task SaveInteractionChangesAsync(
+        ICatalogManager<ChatInteraction> interactionManager,
+        ChatInteraction interaction,
+        AIInvocationContext invocationContext)
+    {
+        if (invocationContext?.Items.GetValueOrDefault(AICompletionContextKeys.SaveInteractionAfterTurn) is not true)
+        {
+            return;
+        }
+
+        invocationContext.Items[AICompletionContextKeys.SaveInteractionAfterTurn] = false;
+
+        var storedInteraction = await interactionManager.FindByIdAsync(interaction.ItemId, CancellationToken.None);
+
+        if (storedInteraction is null)
+        {
+            return;
+        }
+
+        if (!ReferenceEquals(storedInteraction, interaction))
+        {
+            foreach (var property in interaction.Properties)
+            {
+                storedInteraction.Properties[property.Key] = property.Value;
+            }
+        }
+
+        await interactionManager.UpdateAsync(storedInteraction, cancellationToken: CancellationToken.None);
+    }
+
+    private async Task TrySaveInteractionChangesAsync(
+        IServiceProvider services,
+        ICatalogManager<ChatInteraction> interactionManager,
+        ChatInteraction interaction,
+        AIInvocationContext invocationContext)
+    {
+        if (interactionManager is null || interaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await SaveInteractionChangesAsync(interactionManager, interaction, invocationContext);
+            await CommitChangesAsync(services);
+        }
+        catch (Exception saveException)
+        {
+            Logger.LogWarning(saveException, "The changes a handler made to the chat interaction could not be saved.");
         }
     }
 
@@ -1741,6 +1809,9 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         var startTimestamp = Stopwatch.GetTimestamp();
         var outcome = CrestAppsTelemetry.OutcomeOk;
         string responseHandler = null;
+        ICatalogManager<ChatInteraction> turnInteractionManager = null;
+        ChatInteraction turnInteraction = null;
+        AIInvocationContext turnInvocationContext = null;
 
         try
         {
@@ -1761,6 +1832,10 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
                 return;
             }
+
+            turnInteractionManager = interactionManager;
+            turnInteraction = interaction;
+            turnInvocationContext = invocationScope.Context;
 
             if (!await AuthorizeAsync(services, interaction))
             {
@@ -1812,6 +1887,20 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             responseHandler = handler.Name;
             Activity.Current?.SetTag(AITelemetry.ResponseHandlerTag, responseHandler);
 
+            // The user's message and a new title are saved before any model runs, and the commit releases the store's
+            // connection and the transaction the prompt query opened. A turn waits on the model for seconds, or for
+            // minutes when the provider throttles, and holding a connection for that time drains the pool for every
+            // other request. From here on the interaction is no longer tracked by the store, so a handler that changes
+            // it leaves the save to this hub (see AICompletionContextKeys.SaveInteractionAfterTurn).
+            if (needsTitleUpdate)
+            {
+                await interactionManager.UpdateAsync(interaction, cancellationToken: cancellationToken);
+            }
+
+            await CommitChangesAsync(services);
+
+            invocationScope.Context.Items[AICompletionContextKeys.SaveInteractionAfterTurn] = false;
+
             var handlerContext = new ChatResponseHandlerContext
             {
                 Prompt = prompt,
@@ -1827,15 +1916,15 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
             if (handlerResult.IsDeferred)
             {
-                if (needsTitleUpdate)
-                {
-                    await interactionManager.UpdateAsync(interaction, cancellationToken: cancellationToken);
-                }
-
+                await SaveInteractionChangesAsync(interactionManager, interaction, invocationScope.Context);
                 await CommitChangesAsync(services);
 
                 return;
             }
+
+            // Building the handler's context reads the store again (deployments, data sources), which opens a new
+            // connection. It is released before the answer streams, so the time the model takes is not spent holding it.
+            await CommitChangesAsync(services);
 
             var assistantPrompt = new ChatInteractionPrompt
             {
@@ -1923,15 +2012,15 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 await promptStore.CreateAsync(assistantPrompt, CancellationToken.None);
             }
 
-            if (needsTitleUpdate)
-            {
-                await interactionManager.UpdateAsync(interaction, cancellationToken: CancellationToken.None);
-            }
-
+            await SaveInteractionChangesAsync(interactionManager, interaction, invocationScope.Context);
             await CommitChangesAsync(services);
         }
         catch (Exception ex)
         {
+            // A handler may have changed the interaction (for example a conversation summary that cost a model call).
+            // The turn did not reach its final save, so the change is saved here instead of being lost.
+            await TrySaveInteractionChangesAsync(services, turnInteractionManager, turnInteraction, turnInvocationContext);
+
             if (ex is OperationCanceledException || (ex is TaskCanceledException && cancellationToken.IsCancellationRequested))
             {
                 outcome = CrestAppsTelemetry.OutcomeCancelled;

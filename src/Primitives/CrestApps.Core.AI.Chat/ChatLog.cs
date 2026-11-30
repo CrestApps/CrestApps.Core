@@ -23,6 +23,6 @@ internal static partial class ChatLog
     [LoggerMessage(EventId = 3005, Level = LogLevel.Debug, Message = "[ChatPersist] Committing session {SessionId} using committer {CommitterHash} resolved from services scope {ServicesHash}.")]
     public static partial void SessionCommitting(ILogger logger, string sessionId, int committerHash, int servicesHash);
 
-    [LoggerMessage(EventId = 3006, Level = LogLevel.Debug, Message = "[ChatPersist] After commit, session {SessionId} reports {PersistedCount} persisted prompt(s) (promptStore {StoreHash}).")]
+    [LoggerMessage(EventId = 3006, Level = LogLevel.Debug, Message = "[ChatPersist] Committed session {SessionId} with {PersistedCount} prompt(s) (promptStore {StoreHash}).")]
     public static partial void SessionCommitted(ILogger logger, string sessionId, int persistedCount, int storeHash);
 }

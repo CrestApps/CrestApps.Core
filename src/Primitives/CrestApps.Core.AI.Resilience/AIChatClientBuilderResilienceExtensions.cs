@@ -362,6 +362,7 @@ public static class AIChatClientBuilderResilienceExtensions
         configure?.Invoke(options);
 
         var logger = (services?.GetService(typeof(ILoggerFactory)) as ILoggerFactory)?.CreateLogger("CrestApps.Core.AI.Resilience");
+        var timeProvider = services?.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System;
 
         var maxRetryAttempts = Math.Max(options.MaxRateLimitRetries, 0);
         var retryDelay = options.RateLimitRetryDelay < TimeSpan.Zero
@@ -382,6 +383,12 @@ public static class AIChatClientBuilderResilienceExtensions
                 ShouldHandle = args => ValueTask.FromResult(
                     args.Outcome.Exception is { } ex &&
                     AIProviderErrorHelper.IsRateLimitException(ex)),
+
+                // Wait as long as the provider asks in its Retry-After headers. A null result uses the backoff above.
+                DelayGenerator = args => ValueTask.FromResult<TimeSpan?>(
+                    AIRetryAfterHelper.TryGetRetryAfter(args.Outcome.Exception, timeProvider, out var retryAfter)
+                        ? AIRetryAfterHelper.Cap(retryAfter, maxRetryDelay)
+                        : null),
                 OnRetry = args =>
                 {
                     // The attempt is capped so the tag stays bounded; the last value counts every later retry.

@@ -7,9 +7,11 @@ using CrestApps.Core.AI.Chat.Handlers;
 using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Chat.Services;
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.DataSources;
 using CrestApps.Core.AI.Exceptions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.ResponseHandling;
 using CrestApps.Core.AI.Services;
@@ -629,6 +631,160 @@ public sealed class ChatInteractionHubTests
         Assert.Equal("Hi", interaction.Title);
     }
 
+    /// <summary>
+    /// A turn must not hold the store's connection or transaction while it waits on a model: the user's message and the
+    /// new title are committed before the handler runs, and the reads the handler makes to build its context are
+    /// released before the answer streams.
+    /// </summary>
+    [Fact]
+    public async Task SendMessage_ReleasesTheStoreWhileTheModelRuns()
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "interaction",
+        };
+        TestStoreSession storeSession = null;
+        bool? heldWhenHandlerRan = null;
+        bool? heldWhenAnswerStreamed = null;
+        List<object> committedBeforeHandler = null;
+        var rootServices = default(ServiceProvider);
+
+        var handlerMock = new Mock<IChatResponseHandler>();
+        handlerMock
+            .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                heldWhenHandlerRan = storeSession.HoldsConnection;
+                committedBeforeHandler = rootServices.GetRequiredService<TestStoreDatabase>().Committed.ToList();
+
+                // Building the context reads deployments and data sources from the store.
+                storeSession.MarkRead();
+
+                return Task.FromResult(ChatResponseHandlerResult.Streaming(StreamAnswerAsync(() => heldWhenAnswerStreamed ??= storeSession.HoldsConnection, "Hello")));
+            });
+        var handlerResolverMock = new Mock<IChatResponseHandlerResolver>();
+        handlerResolverMock
+            .Setup(resolver => resolver.Resolve(It.IsAny<string>(), It.IsAny<ChatMode>()))
+            .Returns(handlerMock.Object);
+
+        rootServices = new ServiceCollection()
+            .AddSingleton(handlerResolverMock.Object)
+            .AddSingleton<TestStoreDatabase>()
+            .AddScoped(services => storeSession = new TestStoreSession(services.GetRequiredService<TestStoreDatabase>()))
+            .AddScoped<IStoreCommitter>(services => services.GetRequiredService<TestStoreSession>())
+            .AddScoped(services => CreateStagingInteractionManager(services.GetRequiredService<TestStoreSession>(), interaction))
+            .AddScoped(services => CreateStagingPromptStore(services.GetRequiredService<TestStoreSession>()))
+            .BuildServiceProvider();
+
+        await using var invocationScope = rootServices.CreateAsyncScope();
+        var contextMock = new Mock<HubCallerContext>();
+        contextMock.SetupGet(context => context.ConnectionId).Returns("connection");
+        var hub = new TestChatInteractionHub(invocationScope.ServiceProvider)
+        {
+            Context = contextMock.Object,
+            Groups = new Mock<IGroupManager>().Object,
+        };
+
+        var reader = hub.SendMessage(interaction.ItemId, "Hi", TestContext.Current.CancellationToken);
+        var streamed = new List<string>();
+
+        await foreach (var message in reader.ReadAllAsync(TestContext.Current.CancellationToken))
+        {
+            streamed.Add(message.Content);
+        }
+
+        Assert.Equal(["Hello"], streamed);
+        Assert.False(heldWhenHandlerRan);
+        Assert.False(heldWhenAnswerStreamed);
+        Assert.Contains(committedBeforeHandler, entry => entry is ChatInteractionPrompt { Role.Value: "user", Text: "Hi" });
+        Assert.Contains(interaction, committedBeforeHandler);
+        Assert.Contains(rootServices.GetRequiredService<TestStoreDatabase>().Committed, entry => entry is ChatInteractionPrompt { Role.Value: "assistant", Text: "Hello" });
+        Assert.False(storeSession.HoldsConnection);
+    }
+
+    /// <summary>
+    /// The interaction is committed before the model runs, so the copy the turn read is no longer tracked by the store.
+    /// A handler that changes it leaves the save to the hub, which reads the interaction again after the answer and
+    /// saves the change on that copy. Saving the old copy would add a second interaction.
+    /// </summary>
+    [Fact]
+    public async Task HandlePromptAsync_WhenAHandlerChangesTheInteraction_SavesTheChangeOnTheInteractionReadAgain()
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "interaction",
+            Title = "Existing title",
+        };
+        var storedInteraction = new ChatInteraction
+        {
+            ItemId = "interaction",
+            Title = "Existing title",
+        };
+        storedInteraction.Properties["Other"] = "kept";
+        var findCount = 0;
+        var interactionManagerMock = new Mock<ICatalogManager<ChatInteraction>>();
+        interactionManagerMock
+            .Setup(manager => manager.FindByIdAsync(interaction.ItemId, It.IsAny<CancellationToken>()))
+            .Returns(() => new ValueTask<ChatInteraction>(findCount++ == 0 ? interaction : storedInteraction));
+        var promptStoreMock = new Mock<IChatInteractionPromptStore>();
+        promptStoreMock
+            .Setup(store => store.GetPromptsAsync(interaction.ItemId))
+            .ReturnsAsync([]);
+        var handlerMock = new Mock<IChatResponseHandler>();
+        handlerMock
+            .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
+            .Returns<ChatResponseHandlerContext, CancellationToken>((context, _) =>
+            {
+                // As the conversation memory handler does when it summarizes older messages.
+                context.Interaction.Properties["Memory"] = "summary";
+                AIInvocationScope.Current.Items[AICompletionContextKeys.SaveInteractionAfterTurn] = true;
+
+                return Task.FromResult(ChatResponseHandlerResult.Streaming(StreamAnswerAsync("Hello")));
+            });
+        var handlerResolverMock = new Mock<IChatResponseHandlerResolver>();
+        handlerResolverMock
+            .Setup(resolver => resolver.Resolve(It.IsAny<string>(), It.IsAny<ChatMode>()))
+            .Returns(handlerMock.Object);
+        var committerMock = new Mock<IStoreCommitter>();
+        committerMock
+            .Setup(committer => committer.CommitAsync(It.IsAny<CancellationToken>()))
+            .Returns(ValueTask.CompletedTask);
+        var services = new ServiceCollection()
+            .AddSingleton(interactionManagerMock.Object)
+            .AddSingleton(promptStoreMock.Object)
+            .AddSingleton(handlerResolverMock.Object)
+            .AddSingleton(committerMock.Object)
+            .BuildServiceProvider();
+        var contextMock = new Mock<HubCallerContext>();
+        contextMock.SetupGet(context => context.ConnectionId).Returns("connection");
+        var hub = new TestChatInteractionHub(services)
+        {
+            Context = contextMock.Object,
+            Groups = new Mock<IGroupManager>().Object,
+        };
+        var channel = Channel.CreateUnbounded<CompletionPartialMessage>();
+
+        await hub.HandlePromptForTestAsync(channel.Writer, services, interaction.ItemId, "prompt", TestContext.Current.CancellationToken);
+
+        Assert.Equal("summary", storedInteraction.Properties["Memory"]);
+        Assert.Equal("kept", storedInteraction.Properties["Other"]);
+        interactionManagerMock.Verify(manager => manager.UpdateAsync(storedInteraction, null, It.IsAny<CancellationToken>()), Times.Once);
+        interactionManagerMock.Verify(manager => manager.UpdateAsync(interaction, It.IsAny<JsonNode>(), It.IsAny<CancellationToken>()), Times.Never);
+        committerMock.Verify(committer => committer.CommitAsync(It.IsAny<CancellationToken>()), Times.AtLeast(2));
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamAnswerAsync(Func<bool> onFirstChunk, params string[] chunks)
+    {
+        onFirstChunk();
+
+        foreach (var chunk in chunks)
+        {
+            await Task.Yield();
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant, chunk);
+        }
+    }
+
     private static async IAsyncEnumerable<ChatResponseUpdate> StreamAnswerAsync(params string[] chunks)
     {
         foreach (var chunk in chunks)
@@ -644,7 +800,12 @@ public sealed class ChatInteractionHubTests
         var interactionManagerMock = new Mock<ICatalogManager<ChatInteraction>>();
         interactionManagerMock
             .Setup(manager => manager.FindByIdAsync(interaction.ItemId, It.IsAny<CancellationToken>()))
-            .Returns(new ValueTask<ChatInteraction>(interaction));
+            .Returns(() =>
+            {
+                storeSession.MarkRead();
+
+                return new ValueTask<ChatInteraction>(interaction);
+            });
         interactionManagerMock
             .Setup(manager => manager.UpdateAsync(It.IsAny<ChatInteraction>(), It.IsAny<JsonNode>(), It.IsAny<CancellationToken>()))
             .Returns<ChatInteraction, JsonNode, CancellationToken>((entry, _, cancellationToken) =>

@@ -50,7 +50,10 @@ internal static class AzureOpenAIClientFactory
         var backoffType = options?.BackoffType ?? AzureRetryBackoffType.Exponential;
         var useJitter = options?.UseJitter ?? true;
         var maxRetryDelay = options?.MaxRetryDelay ?? TimeSpan.FromSeconds(32);
-        var cacheKey = $"{endpoint.AbsoluteUri}|{authType}|{identityId}|{apiKeyHash}|{enableLogging}|{enableMessageLogging}|{enableMessageContentLogging}|{enableDefaultRetryPolicy}|{maxRetryAttempts}|{retryDelay}|{backoffType}|{useJitter}|{maxRetryDelay}";
+        var networkTimeout = options?.NetworkTimeout is { } configuredNetworkTimeout && configuredNetworkTimeout > TimeSpan.Zero
+            ? configuredNetworkTimeout
+            : (TimeSpan?)null;
+        var cacheKey = $"{endpoint.AbsoluteUri}|{authType}|{identityId}|{apiKeyHash}|{enableLogging}|{enableMessageLogging}|{enableMessageContentLogging}|{enableDefaultRetryPolicy}|{maxRetryAttempts}|{retryDelay}|{backoffType}|{useJitter}|{maxRetryDelay}|{networkTimeout}";
 
         return clientCache.GetOrAdd(cacheKey, () =>
                 {
@@ -65,6 +68,11 @@ internal static class AzureOpenAIClientFactory
                             EnableMessageContentLogging = enableMessageContentLogging,
                         },
                     };
+
+                    if (networkTimeout is { } timeout)
+                    {
+                        clientOptions.NetworkTimeout = timeout;
+                    }
 
                     if (enableDefaultRetryPolicy)
                     {

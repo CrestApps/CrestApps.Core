@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json.Nodes;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Completions;
@@ -165,6 +166,25 @@ public sealed class ConversationMemoryOrchestrationHandlerTests
         Assert.True(interaction.TryGet<AIConversationMemory>(out var memory));
         Assert.Equal("Interaction summary.", memory.Summary);
         interactionManager.Verify(manager => manager.UpdateAsync(interaction, null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task BuiltAsync_ForAChatInteractionTheHubSavesAfterTheTurn_LeavesTheSaveToTheHub()
+    {
+        var chatClient = new RecordingChatClient("Interaction summary.");
+        var interactionManager = new Mock<ICatalogManager<ChatInteraction>>(MockBehavior.Strict);
+        var handler = CreateHandler(chatClient, interactionManager: interactionManager.Object);
+        var interaction = new ChatInteraction { ItemId = "interaction-1" };
+        var (context, _) = CreateContext(interaction, messageCount: 13, window: 4);
+        using var scope = AIInvocationScope.Begin();
+        scope.Context.Items[AICompletionContextKeys.SaveInteractionAfterTurn] = false;
+
+        await handler.BuiltAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.True(interaction.TryGet<AIConversationMemory>(out var memory));
+        Assert.Equal("Interaction summary.", memory.Summary);
+        Assert.Equal(true, scope.Context.Items[AICompletionContextKeys.SaveInteractionAfterTurn]);
+        interactionManager.Verify(manager => manager.UpdateAsync(It.IsAny<ChatInteraction>(), It.IsAny<JsonNode>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

@@ -123,6 +123,8 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         var user = Context?.User;
         var connectionContext = GetConnectionHttpContext();
 
+        action = WithTurnTokenUsage(action);
+
         await ExecuteInScopeAsync(async services =>
         {
             if (!ReferenceEquals(services, _services))
@@ -136,6 +138,76 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
             await RunAsUserAsync(scope.ServiceProvider, user, connectionContext, action);
         });
+    }
+
+    /// <summary>
+    /// Wraps the work of a chat turn so the tokens its AI calls use for chat sessions are collected
+    /// (<see cref="AIChatSessionTokenUsageCollector"/>) and added to the session metrics once, when the turn ends.
+    /// </summary>
+    /// <param name="action">The work of the turn.</param>
+    /// <returns>The wrapped work.</returns>
+    private Func<IServiceProvider, Task> WithTurnTokenUsage(Func<IServiceProvider, Task> action)
+    {
+        return async services =>
+        {
+            var tokenUsage = AIChatSessionTokenUsageCollector.Begin();
+
+            try
+            {
+                await action(services);
+            }
+            finally
+            {
+                await RecordTurnTokenUsageAsync(services, tokenUsage);
+            }
+        };
+    }
+
+    /// <summary>
+    /// Adds the tokens a chat turn's AI calls used to the metrics of their chat sessions, and commits. The turn has
+    /// committed its own work, so the metrics are read again here and the update is never held across a model call.
+    /// The model calls were made, so the tokens are recorded whether the turn completed, failed or was stopped.
+    /// </summary>
+    /// <param name="services">The service provider of the turn.</param>
+    /// <param name="tokenUsage">The collector of the turn.</param>
+    /// <returns>A task that completes when the tokens are recorded.</returns>
+    private async Task RecordTurnTokenUsageAsync(IServiceProvider services, AIChatSessionTokenUsageCollector tokenUsage)
+    {
+        var usage = tokenUsage.Complete();
+
+        if (usage.Count == 0)
+        {
+            return;
+        }
+
+        var chatSessionEventService = services.GetService<IAIChatSessionEventService>();
+
+        if (chatSessionEventService is null)
+        {
+            return;
+        }
+
+        // Each session is recorded on its own, so one that fails does not drop the tokens of the others.
+        foreach (var entry in usage)
+        {
+            try
+            {
+                await chatSessionEventService.RecordCompletionUsageAsync(entry.SessionId, entry.InputTokens, entry.OutputTokens, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "The tokens of a chat turn could not be added to the metrics of chat session {SessionId}.", entry.SessionId);
+            }
+        }
+
+        try
+        {
+            await CommitChangesAsync(services);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "The tokens of a chat turn could not be committed to the chat session metrics.");
+        }
     }
 
     /// <summary>
@@ -917,7 +989,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             new HashSet<string>(request.ClientTools.Select(tool => tool.Name), StringComparer.Ordinal));
         var turn = new AGUIChatTurn(request, events);
 
-        await RunAsUserAsync(services, Context?.User, GetConnectionHttpContext(), scopedServices => ExecuteAGUIRunAsync(turn, scopedServices, output: null, new AGUIRunCancellation(cancellationToken)));
+        await RunAsUserAsync(services, Context?.User, GetConnectionHttpContext(), WithTurnTokenUsage(scopedServices => ExecuteAGUIRunAsync(turn, scopedServices, output: null, new AGUIRunCancellation(cancellationToken))));
     }
 
     /// <summary>
@@ -2723,11 +2795,10 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         }
 
         chatSession.LastActivityUtc = utcNow;
-        // Generate a title when the session was created without one (e.g., via document upload).
-        if (!isNew && !string.IsNullOrWhiteSpace(prompt) && (string.IsNullOrWhiteSpace(chatSession.Title) || chatSession.Title == DefaultBlankSessionTitle))
-        {
-            chatSession.Title = await GenerateSessionTitleAsync(services, profile, prompt);
-        }
+
+        // A session created without a title (e.g., via document upload) gets one from this message. The title can come
+        // from a model, so it is generated once the store has been released below.
+        var needsTitle = !isNew && !string.IsNullOrWhiteSpace(prompt) && (string.IsNullOrWhiteSpace(chatSession.Title) || chatSession.Title == DefaultBlankSessionTitle);
 
         await EnsureInitialPromptAsync(promptStore, profile, chatSession, cancellationToken);
 
@@ -2741,17 +2812,6 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         };
         await promptStore.CreateAsync(userPromptRecord, cancellationToken);
 
-        if (isNew && writer is AGUIChatTurn)
-        {
-            // An AG-UI run can outlive its page (a page tool opened another page), and the page that takes over loads
-            // the session. A new session is saved now, so that page finds it while the run goes on. The session is read
-            // again after the commit, so the save at the end of the turn updates it instead of adding a second one.
-            var sessionManager = services.GetRequiredService<IAIChatSessionManager>();
-
-            await SaveChatSessionAsync(services, sessionManager, chatSession);
-            chatSession = await sessionManager.FindAsync(chatSession.SessionId, cancellationToken) ?? chatSession;
-        }
-
         var existingPrompts = await promptStore.GetPromptsAsync(chatSession.SessionId);
         if (Logger.IsEnabled(LogLevel.Debug))
         {
@@ -2761,6 +2821,19 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         var conversationHistory = ChatConversationHistoryBuilder.Build(
             existingPrompts,
             userPromptRecord);
+
+        // The user's message and the session are saved before any model runs, and the commit releases the store's
+        // connection and the transaction the prompt query opened. A turn waits on the model for seconds, or for minutes
+        // when the provider throttles, and holding a connection for that time drains the pool for every other request.
+        // This also lets the page that takes over an AG-UI run that outlives its page (a page tool opened another page)
+        // find a new session while the run goes on. The session managers save a session read before a commit onto the
+        // stored one, so the save at the end of the turn updates it instead of adding a second one.
+        await SaveChatSessionAsync(services, services.GetRequiredService<IAIChatSessionManager>(), chatSession);
+
+        if (needsTitle)
+        {
+            chatSession.Title = await GenerateSessionTitleAsync(services, profile, prompt);
+        }
 
         await RunAssistantTurnAsync(writer, services, profile, chatSession, prompt, conversationHistory, utcNow, cancellationToken);
     }
@@ -2840,6 +2913,10 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
             return;
         }
+
+        // Building the handler's context reads the store again (profiles, deployments, data sources), which opens a new
+        // connection. It is released before the answer streams, so the time the model takes is not spent holding it.
+        await CommitChangesAsync(services);
 
         // Streaming response with reference collection.
         var assistantMessage = new AIChatSessionPrompt
@@ -2950,14 +3027,19 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             (toolActivity.HasPendingCalls || toolActivity.ContinuesOnNextPage);
 
         // The answer has streamed. A Stop click from here on only ends the stream on the client: the turn
-        // must still be checked, completed and saved, so the remaining work ignores the caller's token.
-        // A cancelled token would otherwise fail even the channel writes below, and lose the whole turn.
+        // must still be completed and saved, so the remaining work ignores the caller's token. A cancelled
+        // token would otherwise fail even the channel writes below, and lose the whole turn. The check of the
+        // answer is the exception: it can wait on a guardrail model, which retries for minutes when the
+        // provider throttles, so it stops when the caller leaves, and an answer that was not checked is not saved.
         if (builder.Length > 0)
         {
             var fullResponse = builder.ToString();
 
             // Validate the complete response through output security filter, then the profile's guardrails.
-            var blockedContent = await ValidateOutputAsync(services, profile, chatSession.SessionId, prompt, fullResponse, handlerContext, CancellationToken.None);
+            // A token that is already cancelled here means the caller left as the answer finished streaming; the answer was
+            // generated and billed, so it is still checked and saved. A caller that leaves while the check waits on a throttled
+            // guardrail model stops the check, and the answer is then not saved.
+            var blockedContent = await ValidateOutputAsync(services, profile, chatSession.SessionId, prompt, fullResponse, handlerContext, cancellationToken.IsCancellationRequested ? CancellationToken.None : cancellationToken);
 
             if (blockedContent is not null)
             {
@@ -3021,8 +3103,14 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             ChatLog.PromptsStagedBeforeCommit(Logger, chatSession.SessionId, prompts.Count);
         }
 
+        // The answer is saved before the session handlers run. They can call a model (data extraction, post-session
+        // tasks), and the prompt query above flushed the answer in a transaction that must not stay open while they wait.
+        await SaveChatSessionAsync(services, sessionManager, chatSession);
+
         await sessionHandlers.InvokeAsync((h, ctx) => h.MessageCompletedAsync(ctx), context, Logger);
         await OnMessageCompletedAsync(services, context);
+
+        // What the handlers changed on the session is saved onto the stored session, which the commit above detached.
         await SaveChatSessionAsync(services, sessionManager, chatSession);
     }
 
@@ -3099,6 +3187,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         conversationHistory.Add(new ChatMessage(ChatRole.User, prompt));
         chatSession.LastActivityUtc = GetUtcNow();
+
+        // The consumed turn and the session are saved, and the store released, before the model runs.
+        await SaveChatSessionAsync(services, services.GetRequiredService<IAIChatSessionManager>(), chatSession);
 
         await RunAssistantTurnAsync(turn, services, profile, chatSession, prompt, conversationHistory, GetUtcNow(), cancellationToken);
     }
@@ -3260,6 +3351,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         chatSession.LastActivityUtc = GetUtcNow();
 
+        // The answers and the session are saved, and the store released, before the model runs.
+        await SaveChatSessionAsync(services, services.GetRequiredService<IAIChatSessionManager>(), chatSession);
+
         try
         {
             await RunAssistantTurnAsync(turn, services, profile, chatSession, lastUserPrompt, conversationHistory, GetUtcNow(), cancellationToken);
@@ -3268,9 +3362,17 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         {
             // The resume failed (the model was unavailable, the run was stopped) before anything the person approved
             // ran, so the message waits for the answers again, with any paused agent run, and the person can retry.
-            // Once an approved call has started, the answers stand: answering again could run it twice.
-            pausedPrompt.Put(waitingActivity);
-            await promptStore.UpdateAsync(pausedPrompt, CancellationToken.None);
+            // Once an approved call has started, the answers stand: answering again could run it twice. The message
+            // was saved before the model ran, so it is read again: updating the copy read before that commit would
+            // add a second message instead of updating it.
+            var storedPausedPrompt = await promptStore.FindByIdAsync(pausedPrompt.ItemId, CancellationToken.None);
+
+            if (storedPausedPrompt is not null)
+            {
+                storedPausedPrompt.Put(waitingActivity);
+                await promptStore.UpdateAsync(storedPausedPrompt, CancellationToken.None);
+                await CommitChangesAsync(services);
+            }
 
             try
             {
@@ -3354,6 +3456,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         var contentItemIds = new HashSet<string>();
         var references = new Dictionary<string, AICompletionReference>();
 
+        // The session is saved, and the store released, before the model runs.
+        await SaveChatSessionAsync(services, sessionManager, chatSession);
+
         await foreach (var chunk in completionService.CompleteStreamingAsync(chatDeployment, [new ChatMessage(ChatRole.User, generatedPrompt)], completionContext, cancellationToken))
         {
             if (string.IsNullOrEmpty(chunk.Text))
@@ -3411,6 +3516,11 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         var chatDeployment = await deploymentManager.ResolveSlotAsync(AIDeploymentSlotNames.Chat, deploymentName: completionContext.ChatDeploymentName, cancellationToken: cancellationToken)
             ?? throw new AIDeploymentNotFoundException("Unable to resolve a chat deployment for the profile.");
         var references = new Dictionary<string, AICompletionReference>();
+
+        // Nothing is saved for a utility profile, but the reads above opened a connection, which is released before the
+        // model runs.
+        await CommitChangesAsync(services);
+
         await foreach (var chunk in completionService.CompleteStreamingAsync(chatDeployment, [new ChatMessage(ChatRole.User, prompt)], completionContext, cancellationToken))
         {
             if (string.IsNullOrEmpty(chunk.Text))
@@ -3465,6 +3575,10 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         }
 
         var chatSession = await sessionManager.NewAsync(profile, new NewAIChatSessionContext());
+
+        // The title can come from a model, so the store is released first.
+        await CommitChangesAsync(services);
+
         chatSession.Title = await GenerateSessionTitleAsync(services, profile, userPrompt);
         if (string.IsNullOrEmpty(chatSession.Title))
         {
@@ -3694,6 +3808,15 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         await sessionManager.SaveAsync(chatSession);
 
         var committer = services.GetRequiredService<IStoreCommitter>();
+        var promptStore = Logger.IsEnabled(LogLevel.Debug)
+            ? services.GetService<IAIChatSessionPromptStore>()
+            : null;
+
+        // Counted before the commit, which includes the staged prompts: a query after the commit would open a connection
+        // that the store would then hold while the hub waits on a model.
+        var promptCount = promptStore is null
+            ? 0
+            : await promptStore.CountAsync(chatSession.SessionId);
 
         if (Logger.IsEnabled(LogLevel.Debug))
         {
@@ -3702,16 +3825,31 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         await committer.CommitAsync();
 
-        if (Logger.IsEnabled(LogLevel.Debug))
+        if (promptStore is not null)
         {
-            var promptStore = services.GetService<IAIChatSessionPromptStore>();
+            ChatLog.SessionCommitted(Logger, chatSession.SessionId, promptCount, promptStore.GetHashCode());
+        }
+    }
 
-            if (promptStore is not null)
-            {
-                var persistedCount = await promptStore.CountAsync(chatSession.SessionId);
+    /// <summary>
+    /// Commits the changes staged in the store, which also makes the store release its database connection and the
+    /// transaction a flush opened. The hub calls it before it waits on an AI model: a turn waits for seconds, or for
+    /// minutes when the provider throttles, and a connection held for that time drains the connection pool. After this
+    /// call, documents read before it are no longer tracked by the store: read them again before updating them.
+    /// </summary>
+    /// <param name="services">The service provider used to resolve the store committer.</param>
+    /// <returns>A task that completes when the changes are committed.</returns>
+    protected virtual async Task CommitChangesAsync(IServiceProvider services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
 
-                ChatLog.SessionCommitted(Logger, chatSession.SessionId, persistedCount, promptStore.GetHashCode());
-            }
+        var committer = services.GetService<IStoreCommitter>();
+
+        if (committer is not null)
+        {
+            // This also runs after a streamed answer, when a Stop click has already cancelled the caller's token,
+            // and the turn must be committed whether or not the caller is still there.
+            await committer.CommitAsync(CancellationToken.None);
         }
     }
 
