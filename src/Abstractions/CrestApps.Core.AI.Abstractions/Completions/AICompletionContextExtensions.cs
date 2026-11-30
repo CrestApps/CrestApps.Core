@@ -28,6 +28,19 @@ public static class AICompletionContextExtensions
     }
 
     /// <summary>
+    /// Determines whether the agent with the given name is the agent profile the context was built for (see
+    /// <see cref="AICompletionContext.RunningAgentName"/>). That agent is never offered to itself.
+    /// </summary>
+    /// <param name="context">The completion context of the request, or <see langword="null"/> when there is none.</param>
+    /// <param name="agentName">The name of the agent profile to check.</param>
+    /// <returns><see langword="true"/> when the names match, ignoring case; otherwise <see langword="false"/>.</returns>
+    public static bool IsRunningAgent(this AICompletionContext context, string agentName)
+    {
+        return !string.IsNullOrEmpty(context?.RunningAgentName) &&
+            string.Equals(context.RunningAgentName, agentName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Gets the approval policy of the request (see <see cref="AICompletionContextKeys.ToolApprovalPolicy"/>).
     /// </summary>
     /// <param name="context">The completion context of the request.</param>

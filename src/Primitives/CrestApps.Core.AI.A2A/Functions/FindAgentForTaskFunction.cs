@@ -1,8 +1,10 @@
 using System.Text.Json;
 using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.A2A.Services;
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Extensions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.Services;
@@ -93,11 +95,25 @@ internal sealed class FindAgentForTaskFunction : AIFunction
         try
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
-            var localProfiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+            var invocationContext = AIInvocationScope.Current;
+
+            // A sub-agent never calls other agents (AgentToolRegistryProvider offers it none), so no local agent is
+            // suggested to it, itself included. Its completion context is still its caller's, so RunningAgentName names the caller.
+            var localProfiles = invocationContext?.AgentInvocationDepth > 0
+                ? null
+                : await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+            var completionContext = invocationContext?.CompletionContext;
+
             if (localProfiles is not null)
             {
                 foreach (var profile in localProfiles)
                 {
+                    // An agent run directly is never suggested to itself, matching AgentToolRegistryProvider.
+                    if (completionContext.IsRunningAgent(profile.Name))
+                    {
+                        continue;
+                    }
+
                     var text = (profile.DisplayText ?? profile.Name) + ' ' + profile.Description;
                     var score = ScoreRelevance(queryTokens, tokenizer.Tokenize(text));
                     scoredAgents.Add((new { name = profile.DisplayText ?? profile.Name, id = profile.Name, description = profile.Description, source = "local", relevanceScore = Math.Round(score, 3), }, score));

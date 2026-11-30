@@ -36,8 +36,20 @@ public sealed partial class AzureOpenAICompletionClient
         try
         {
             var chatClient = await CreateResponsesChatClientAsync(deployment);
+            var chatOptions = GetResponsesOptions(context, requestOptions);
+            var prompts = GetResponsesPrompts(messages, context);
 
-            return await chatClient.GetResponseAsync(GetResponsesPrompts(messages, context), GetResponsesOptions(context, requestOptions), cancellationToken);
+            // A call that needed no approval when its round paused is not run unasked once its tool requires one.
+            ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(prompts, chatOptions.Tools);
+
+            var response = await chatClient.GetResponseAsync(prompts, chatOptions, cancellationToken);
+
+            foreach (var message in response.Messages)
+            {
+                ToolApprovalRequests.MarkCallsThatNeedNoApproval(message.Contents, chatOptions.Tools);
+            }
+
+            return response;
         }
         catch (OperationCanceledException)
         {
@@ -54,11 +66,16 @@ public sealed partial class AzureOpenAICompletionClient
     private async IAsyncEnumerable<ChatResponseUpdate> CompleteStreamingWithResponsesApiAsync(IEnumerable<ChatMessage> messages, AICompletionContext context, AIDeployment deployment, AIProviderConnectionEntry connection, AzureRequestOptions requestOptions, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var chatClient = await CreateResponsesChatClientAsync(deployment);
+        var chatOptions = GetResponsesOptions(context, requestOptions);
+        var prompts = GetResponsesPrompts(messages, context);
         var startTimestamp = Stopwatch.GetTimestamp();
         var receivedText = false;
 
+        // A call that needed no approval when its round paused is not run unasked once its tool requires one.
+        ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(prompts, chatOptions.Tools);
+
         await using var updates = chatClient
-            .GetStreamingResponseAsync(GetResponsesPrompts(messages, context), GetResponsesOptions(context, requestOptions), cancellationToken)
+            .GetStreamingResponseAsync(prompts, chatOptions, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
 
         while (true)
@@ -89,6 +106,8 @@ public sealed partial class AzureOpenAICompletionClient
                     Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds,
                     new KeyValuePair<string, object>(AITelemetry.ClientTag, ClientName));
             }
+
+            ToolApprovalRequests.MarkCallsThatNeedNoApproval(updates.Current.Contents, chatOptions.Tools);
 
             yield return updates.Current;
         }

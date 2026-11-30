@@ -40,6 +40,8 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
     private readonly IDataProtectionProvider _dataProtectionProvider;
     private readonly AzureClientOptions _azureClientOptions;
     private readonly IAIClientFactory _clientFactory;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly AIProviderClientCache _clientCache;
     private readonly ILogger<AzureOpenAICompletionClient> _logger;
 
     /// <summary>
@@ -56,6 +58,8 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
     /// <param name="dataProtectionProvider">The data protection provider.</param>
     /// <param name="azureClientOptions">The azure client options.</param>
     /// <param name="clientFactory">The AI client factory, used for requests that go to the Responses API.</param>
+    /// <param name="httpClientFactory">The factory of the <see cref="AzureOpenAIConstants.HttpClientName"/> client the SDK client sends its requests through.</param>
+    /// <param name="clientCache">The cache that holds the SDK clients this container has built.</param>
     public AzureOpenAICompletionClient(
         IServiceProvider serviceProvider,
         ILoggerFactory loggerFactory,
@@ -67,7 +71,9 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         IAIProviderConnectionStore connectionStore,
         IDataProtectionProvider dataProtectionProvider,
         IOptionsSnapshot<AzureClientOptions> azureClientOptions,
-        IAIClientFactory clientFactory)
+        IAIClientFactory clientFactory,
+        IHttpClientFactory httpClientFactory,
+        AIProviderClientCache clientCache)
         : base(aiTemplateService, deploymentManager)
     {
         _serviceProvider = serviceProvider;
@@ -79,6 +85,8 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         _dataProtectionProvider = dataProtectionProvider;
         _azureClientOptions = azureClientOptions.Value;
         _clientFactory = clientFactory;
+        _httpClientFactory = httpClientFactory;
+        _clientCache = clientCache;
         _logger = loggerFactory.CreateLogger<AzureOpenAICompletionClient>();
     }
 
@@ -124,11 +132,16 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             return await CompleteWithResponsesApiAsync(messages, context, deployment, connectionProperties, requestOptions, cancellationToken);
         }
 
-        // The messages may be enumerable only once: the conversion reads them, and the last one is kept for the
-        // approval answers a resumed run ends with.
+        // The messages may be enumerable only once: the conversion reads them, and the last two are kept for the
+        // approval requests and answers a resumed run ends with.
+        var previousMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var lastMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var azureMessages = AzureOpenAIChatMessageConverter.Convert(
-            TrackLast(messages, message => lastMessage = message),
+            TrackLast(messages, message =>
+            {
+                previousMessage = lastMessage;
+                lastMessage = message;
+            }),
             context.PastMessagesCount);
         var prompts = GetPrompts(context, azureMessages);
         var connectionName = deployment.ConnectionName;
@@ -146,7 +159,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             // the turn. The calls and results of those rounds are returned, so the caller sees them.
             var toolMessages = new List<Microsoft.Extensions.AI.ChatMessage>();
 
-            foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(lastMessage, prompts, allFunctions))
+            foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(previousMessage, lastMessage, prompts, allFunctions))
             {
                 toolMessages.Add(new Microsoft.Extensions.AI.ChatMessage(resumedUpdate.Role ?? Microsoft.Extensions.AI.ChatRole.Assistant, resumedUpdate.Contents));
             }
@@ -176,7 +189,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
                 // requests instead of results and resumes with the answers. The tool does not run.
                 if (RequiresApproval(data.Value.ToolCalls, allFunctions))
                 {
-                    toolMessages.Add(CreateApprovalRequestMessage(data.Value.ToolCalls));
+                    toolMessages.Add(CreateApprovalRequestMessage(data.Value.ToolCalls, allFunctions));
 
                     return CreateToolTurnResponse(toolMessages, data.Value, usage);
                 }
@@ -304,11 +317,16 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             yield break;
         }
 
-        // The messages may be enumerable only once: the conversion reads them, and the last one is kept for the
-        // approval answers a resumed run ends with.
+        // The messages may be enumerable only once: the conversion reads them, and the last two are kept for the
+        // approval requests and answers a resumed run ends with.
+        var previousMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var lastMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var azureMessages = AzureOpenAIChatMessageConverter.Convert(
-            TrackLast(messages, message => lastMessage = message),
+            TrackLast(messages, message =>
+            {
+                previousMessage = lastMessage;
+                lastMessage = message;
+            }),
             context.PastMessagesCount);
         var connectionName = deployment.ConnectionName;
         var azureClient = GetChatClient(connection);
@@ -322,7 +340,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
 
         // A run that resumes after a person answered tool approvals runs the approved calls (and records the
         // rejected ones) first, the way the function-invoking chat client does.
-        foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(lastMessage, prompts, allFunctions))
+        foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(previousMessage, lastMessage, prompts, allFunctions))
         {
             yield return resumedUpdate;
         }
@@ -417,7 +435,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
                     {
                         yield return new Microsoft.Extensions.AI.ChatResponseUpdate(
                             Microsoft.Extensions.AI.ChatRole.Assistant,
-                            CreateApprovalRequests(toolCalls))
+                            CreateApprovalRequests(toolCalls, allFunctions))
                         {
                             ResponseId = update.CompletionId,
                             ModelId = update.Model,
@@ -651,14 +669,18 @@ omit optional fields, or split the operation into multiple smaller calls.
 
     /// <summary>
     /// Runs the tool calls a person approved, and records the ones they rejected, when the messages end with the
-    /// answers to tool approvals: adds the calls and their results to the prompts, and returns them as updates.
+    /// answers to tool approvals: adds the calls and their results to the prompts, and returns them as updates. An
+    /// approval the run gave itself to a call that needed none when its round paused is rejected first when the call's
+    /// tool requires an approval by now (see <see cref="ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson"/>).
     /// </summary>
+    /// <param name="previous">The framework message before the last one, which holds the approval requests.</param>
     /// <param name="last">The last framework message of the request.</param>
     /// <param name="prompts">The prompts of the request.</param>
     /// <param name="functions">The functions the request offers.</param>
     /// <returns>The updates for the calls and their results, or none.</returns>
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
     private async Task<List<Microsoft.Extensions.AI.ChatResponseUpdate>> ProcessApprovalResponsesAsync(
+        Microsoft.Extensions.AI.ChatMessage previous,
         Microsoft.Extensions.AI.ChatMessage last,
         List<ChatMessage> prompts,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
@@ -669,6 +691,8 @@ omit optional fields, or split the operation into multiple smaller calls.
         {
             return updates;
         }
+
+        ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson([previous, last], functions);
 
         var responses = last.Contents
             .OfType<Microsoft.Extensions.AI.ToolApprovalResponseContent>()
@@ -698,7 +722,12 @@ omit optional fields, or split the operation into multiple smaller calls.
 
             if (!responses[index].Approved)
             {
-                const string rejected = "Tool call invocation was rejected by the approver and must not be retried.";
+                const string rejectedByTheApprover = "Tool call invocation was rejected by the approver and must not be retried.";
+
+                // A rejection that gives a reason (a call whose tool requires an approval by now) tells the model why.
+                var rejected = string.IsNullOrWhiteSpace(responses[index].Reason)
+                    ? rejectedByTheApprover
+                    : responses[index].Reason;
 
                 prompts.Add(new ToolChatMessage(toolCall.Id, rejected));
                 results.Add(new Microsoft.Extensions.AI.FunctionResultContent(toolCall.Id, rejected));
@@ -758,25 +787,32 @@ omit optional fields, or split the operation into multiple smaller calls.
 
     /// <summary>
     /// Creates the approval requests for a round of tool calls that waits for a person: one for each call, as the
-    /// function-invoking chat client asks for them, so a resumed run answers them the same way.
+    /// function-invoking chat client asks for them, so a resumed run answers them the same way. A call to a function
+    /// that requires no approval is marked (see <see cref="ToolApprovalRequests"/>), so the person is not asked about it.
     /// </summary>
     /// <param name="toolCalls">The tool calls.</param>
+    /// <param name="functions">The functions the request offers.</param>
     /// <returns>The approval requests.</returns>
-    private static List<Microsoft.Extensions.AI.AIContent> CreateApprovalRequests(IEnumerable<ChatToolCall> toolCalls)
+    private static List<Microsoft.Extensions.AI.AIContent> CreateApprovalRequests(IEnumerable<ChatToolCall> toolCalls, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
     {
-        return toolCalls
+        var requests = toolCalls
             .Select(call => (Microsoft.Extensions.AI.AIContent)new Microsoft.Extensions.AI.ToolApprovalRequestContent($"ficc_{call.Id}", ToFunctionCallContent(call)))
             .ToList();
+
+        ToolApprovalRequests.MarkCallsThatNeedNoApproval(requests, functions);
+
+        return requests;
     }
 
     /// <summary>
     /// Creates the assistant message that asks for a person's approval of each call of a round of tool calls.
     /// </summary>
     /// <param name="toolCalls">The tool calls.</param>
+    /// <param name="functions">The functions the request offers.</param>
     /// <returns>The message.</returns>
-    private static Microsoft.Extensions.AI.ChatMessage CreateApprovalRequestMessage(IEnumerable<ChatToolCall> toolCalls)
+    private static Microsoft.Extensions.AI.ChatMessage CreateApprovalRequestMessage(IEnumerable<ChatToolCall> toolCalls, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
     {
-        return new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, CreateApprovalRequests(toolCalls));
+        return new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, CreateApprovalRequests(toolCalls, functions));
     }
 
     /// <summary>
@@ -886,7 +922,7 @@ omit optional fields, or split the operation into multiple smaller calls.
 
     private AzureOpenAIClient GetChatClient(AIProviderConnectionEntry connection)
     {
-        return AzureOpenAIClientFactory.Create(connection, _loggerFactory, _azureClientOptions);
+        return AzureOpenAIClientFactory.Create(connection, _loggerFactory, _azureClientOptions, _httpClientFactory, _clientCache);
     }
 
     /// <summary>

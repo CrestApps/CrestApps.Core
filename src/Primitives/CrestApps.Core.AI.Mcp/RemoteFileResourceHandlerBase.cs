@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Exceptions;
 using CrestApps.Core.AI.Mcp.IO;
 using CrestApps.Core.AI.Mcp.Models;
 using Microsoft.AspNetCore.StaticFiles;
@@ -59,6 +60,12 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
     protected virtual string MissingHostMessage
         => $"{TransportName} host is required in the connection metadata.";
 
+    /// <summary>
+    /// Gets the message returned to the caller when the host's egress policy refused the connection.
+    /// </summary>
+    protected virtual string EgressDeniedMessage
+        => $"This application does not allow {TransportName} connections to this server.";
+
     /// <inheritdoc/>
     protected override async Task<ReadResourceResult> GetResultAsync(McpResource resource, IReadOnlyDictionary<string, string> variables, CancellationToken cancellationToken)
     {
@@ -95,6 +102,14 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
             _logger.LogWarning(ex, "{Transport} resource {ResourceId} exceeded the maximum allowed size of {MaxBytes} bytes.", TransportName, resource.ItemId, ex.MaxBytes);
 
             return CreateErrorResult(resource.Resource.Uri, $"The requested {TransportName} resource exceeds the maximum allowed size of {ex.MaxBytes:N0} bytes.");
+        }
+        catch (RemoteFileEgressDeniedException ex)
+        {
+            // A host's policy may name internal addresses in its message, and the model reads the result, so the message
+            // is only logged.
+            _logger.LogWarning(ex, "The egress policy refused the {Transport} connection for resource {ResourceId}.", TransportName, resource.ItemId);
+
+            return CreateErrorResult(resource.Resource.Uri, EgressDeniedMessage);
         }
 
         stream.Position = 0;
