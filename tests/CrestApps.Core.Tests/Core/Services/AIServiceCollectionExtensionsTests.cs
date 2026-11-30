@@ -13,7 +13,9 @@ using CrestApps.Core.Data.YesSql;
 using CrestApps.Core.Data.YesSql.Indexes.AI;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using YesSql;
 
@@ -170,7 +172,7 @@ public sealed class AIServiceCollectionExtensionsTests
     [Fact]
     public void AddCoreAIOAuth2TokenService_WarnsWhenItCannotTurnOffRedirectsOnThePrimaryHandler()
     {
-        var loggerProvider = new WarningCapturingLoggerProvider();
+        var loggerProvider = new CapturingLoggerProvider();
         var services = CreateBaseServices();
         services.AddLogging(logging => logging.AddProvider(loggerProvider));
         services.AddCoreAIOAuth2TokenService();
@@ -181,6 +183,80 @@ public sealed class AIServiceCollectionExtensionsTests
 
         Assert.IsType<StubPrimaryHandler>(GetTokenClientPrimaryHandler(serviceProvider));
         Assert.Contains(typeof(StubPrimaryHandler).FullName, Assert.Single(loggerProvider.Warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddCoreAIOAuth2TokenService_TurnsOffRedirectsInsideAWrappedPrimaryHandler()
+    {
+        var loggerProvider = new CapturingLoggerProvider();
+        var innerHandler = new SocketsHttpHandler();
+        var services = CreateBaseServices();
+        services.AddLogging(logging => logging.AddProvider(loggerProvider));
+        services.AddCoreAIOAuth2TokenService();
+        services.AddHttpClient(DefaultOAuth2TokenService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new PassThroughHandler(innerHandler));
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        Assert.Same(innerHandler, GetTokenClientPrimaryHandler(serviceProvider));
+        Assert.False(innerHandler.AllowAutoRedirect);
+        Assert.Empty(loggerProvider.Warnings);
+    }
+
+    [Fact]
+    public void AddCoreAIOAuth2TokenService_WarnsOnceWhenTheFactoryRebuildsAHandlerItCannotChange()
+    {
+        var loggerProvider = new CapturingLoggerProvider();
+        using var serviceProvider = CreateTokenServiceProvider(loggerProvider);
+        var setup = GetTokenClientOptionsSetup(serviceProvider);
+
+        RunTokenClientBuilderAction(setup, new StubPrimaryHandler());
+        RunTokenClientBuilderAction(setup, new StubPrimaryHandler());
+
+        Assert.Single(loggerProvider.Warnings);
+    }
+
+    [Fact]
+    public async Task AddCoreAIOAuth2TokenService_KeepsASharedHandlerWorkingWhenTheFactoryRebuildsIt()
+    {
+        // Arrange
+        // The factory runs the builder actions again each time the handler lifetime ends. A host that returns the same
+        // handler instance each time hands over one that has already sent token requests.
+        var loggerProvider = new CapturingLoggerProvider();
+        using var serviceProvider = CreateTokenServiceProvider(loggerProvider);
+        var setup = GetTokenClientOptionsSetup(serviceProvider);
+        var sharedHandler = new SocketsHttpHandler();
+        RunTokenClientBuilderAction(setup, sharedHandler);
+        await SendOneRequestAsync(sharedHandler, TestContext.Current.CancellationToken);
+
+        // Act
+        RunTokenClientBuilderAction(setup, sharedHandler);
+
+        // Assert
+        Assert.False(sharedHandler.AllowAutoRedirect);
+        Assert.Empty(loggerProvider.Warnings);
+    }
+
+    [Fact]
+    public async Task AddCoreAIOAuth2TokenService_WarnsOnceWhenASharedHandlerAlreadySentARequestWithRedirectsOn()
+    {
+        // Arrange
+        var loggerProvider = new CapturingLoggerProvider();
+        using var serviceProvider = CreateTokenServiceProvider(loggerProvider);
+        var setup = GetTokenClientOptionsSetup(serviceProvider);
+        var sharedHandler = new SocketsHttpHandler
+        {
+            MaxAutomaticRedirections = 1,
+        };
+        await SendOneRequestAsync(sharedHandler, TestContext.Current.CancellationToken);
+
+        // Act
+        RunTokenClientBuilderAction(setup, sharedHandler);
+        RunTokenClientBuilderAction(setup, sharedHandler);
+
+        // Assert
+        Assert.True(sharedHandler.AllowAutoRedirect);
+        Assert.Contains(typeof(SocketsHttpHandler).FullName, Assert.Single(loggerProvider.Warnings), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -196,7 +272,9 @@ public sealed class AIServiceCollectionExtensionsTests
         var requestLines = new ConcurrentQueue<string>();
         var answering = AnswerEveryRequestWithRedirectAsync(listener, $"http://127.0.0.1:{port}/collector/token", requestLines, stopListening.Token);
 
+        var loggerProvider = new CapturingLoggerProvider();
         var services = CreateBaseServices();
+        services.AddLogging(logging => logging.AddProvider(loggerProvider));
         services.AddCoreAIOAuth2TokenService();
         services.AddHttpClient(DefaultOAuth2TokenService.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler());
@@ -211,8 +289,59 @@ public sealed class AIServiceCollectionExtensionsTests
         await answering;
 
         // Assert
-        Assert.Contains(HttpStatusCode.TemporaryRedirect.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.TemporaryRedirect, exception.StatusCode);
         Assert.Equal("POST /old-address/token HTTP/1.1", Assert.Single(requestLines));
+        Assert.Contains($"http://127.0.0.1:{port}/collector/token", Assert.Single(loggerProvider.Errors), StringComparison.Ordinal);
+    }
+
+    private static ServiceProvider CreateTokenServiceProvider(ILoggerProvider loggerProvider)
+    {
+        var services = CreateBaseServices();
+        services.AddLogging(logging => logging.AddProvider(loggerProvider));
+        services.AddCoreAIOAuth2TokenService();
+
+        return services.BuildServiceProvider();
+    }
+
+    private static OAuth2TokenHttpClientOptionsSetup GetTokenClientOptionsSetup(IServiceProvider serviceProvider)
+    {
+        return serviceProvider.GetServices<IPostConfigureOptions<HttpClientFactoryOptions>>()
+            .OfType<OAuth2TokenHttpClientOptionsSetup>()
+            .Single();
+    }
+
+    /// <summary>
+    /// Runs the token client's builder action the way the factory does each time it builds the client's handler.
+    /// </summary>
+    private static void RunTokenClientBuilderAction(OAuth2TokenHttpClientOptionsSetup setup, HttpMessageHandler primaryHandler)
+    {
+        var options = new HttpClientFactoryOptions();
+        setup.PostConfigure(DefaultOAuth2TokenService.HttpClientName, options);
+        var builder = new StubHttpMessageHandlerBuilder
+        {
+            PrimaryHandler = primaryHandler,
+        };
+
+        Assert.Single(options.HttpMessageHandlerBuilderActions)(builder);
+    }
+
+    /// <summary>
+    /// Sends one request through the handler to a loopback server that answers with a redirect, so the handler counts as
+    /// started and its settings can no longer change.
+    /// </summary>
+    private static async Task SendOneRequestAsync(HttpMessageHandler handler, CancellationToken cancellationToken)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var address = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        using var stopListening = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var answering = AnswerEveryRequestWithRedirectAsync(listener, $"{address}/collector/token", new ConcurrentQueue<string>(), stopListening.Token);
+
+        using var invoker = new HttpMessageInvoker(handler, disposeHandler: false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{address}/token");
+        using var response = await invoker.SendAsync(request, cancellationToken);
+        stopListening.Cancel();
+        await answering;
     }
 
     private static HttpMessageHandler GetTokenClientPrimaryHandler(IServiceProvider serviceProvider)
@@ -318,26 +447,54 @@ public sealed class AIServiceCollectionExtensionsTests
         }
     }
 
-    private sealed class WarningCapturingLoggerProvider : ILoggerProvider
+    private sealed class PassThroughHandler : DelegatingHandler
+    {
+        public PassThroughHandler(HttpMessageHandler innerHandler)
+            : base(innerHandler)
+        {
+        }
+    }
+
+    private sealed class StubHttpMessageHandlerBuilder : HttpMessageHandlerBuilder
+    {
+        public override string Name { get; set; }
+
+        public override HttpMessageHandler PrimaryHandler { get; set; }
+
+        public override IList<DelegatingHandler> AdditionalHandlers { get; } = [];
+
+        public override HttpMessageHandler Build()
+        {
+            return PrimaryHandler;
+        }
+    }
+
+    private sealed class CapturingLoggerProvider : ILoggerProvider
     {
         public ConcurrentQueue<string> Warnings { get; } = new();
 
+        public ConcurrentQueue<string> Errors { get; } = new();
+
         public ILogger CreateLogger(string categoryName)
         {
-            return new WarningCapturingLogger(Warnings);
+            return new CapturingLogger(Warnings, Errors);
         }
 
         public void Dispose()
         {
         }
 
-        private sealed class WarningCapturingLogger : ILogger
+        private sealed class CapturingLogger : ILogger
         {
             private readonly ConcurrentQueue<string> _warnings;
+            private readonly ConcurrentQueue<string> _errors;
 
-            public WarningCapturingLogger(ConcurrentQueue<string> warnings)
+            public CapturingLogger(
+                ConcurrentQueue<string> warnings,
+                ConcurrentQueue<string> errors)
             {
                 _warnings = warnings;
+                _errors = errors;
             }
 
             public IDisposable BeginScope<TState>(TState state)
@@ -348,7 +505,7 @@ public sealed class AIServiceCollectionExtensionsTests
 
             public bool IsEnabled(LogLevel logLevel)
             {
-                return logLevel == LogLevel.Warning;
+                return logLevel is LogLevel.Warning or LogLevel.Error;
             }
 
             public void Log<TState>(
@@ -361,6 +518,10 @@ public sealed class AIServiceCollectionExtensionsTests
                 if (logLevel == LogLevel.Warning)
                 {
                     _warnings.Enqueue(formatter(state, exception));
+                }
+                else if (logLevel == LogLevel.Error)
+                {
+                    _errors.Enqueue(formatter(state, exception));
                 }
             }
         }

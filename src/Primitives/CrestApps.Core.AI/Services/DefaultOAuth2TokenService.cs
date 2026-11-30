@@ -173,6 +173,14 @@ public sealed class DefaultOAuth2TokenService : IOAuth2TokenService
             Content = new FormUrlEncodedContent(parameters),
         };
         using var response = await httpClient.SendAsync(request, cancellationToken);
+
+        if ((int)response.StatusCode is >= 300 and <= 399)
+        {
+            _logger.LogError("OAuth2 token endpoint '{TokenEndpoint}' answered with status {StatusCode} and redirected to '{Location}'. Redirects are not followed because the token request carries the client credential. Configure the final address as the token endpoint.", tokenEndpoint, (int)response.StatusCode, response.Headers.Location);
+
+            throw new HttpRequestException($"OAuth2 token request was redirected with status {(int)response.StatusCode}. Redirects are not followed because the request carries the client credential. Configure the final address as the token endpoint.", null, response.StatusCode);
+        }
+
         if (!response.IsSuccessStatusCode)
         {
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
