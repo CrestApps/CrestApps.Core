@@ -186,6 +186,10 @@ public sealed class TabularWorkspaceDocumentEventHandlerTests
 
             Assert.True(File.Exists(databasePath));
             Assert.Equal(["budget"], GetUserTableNames(databasePath));
+
+            // Closes the connection this test left in the pool, so the database file can be deleted.
+            using var pooledConnection = new SqliteConnection($"Data Source={databasePath}");
+            SqliteConnection.ClearPool(pooledConnection);
         }
         finally
         {

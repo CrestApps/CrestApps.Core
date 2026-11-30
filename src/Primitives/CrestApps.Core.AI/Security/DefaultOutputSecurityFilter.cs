@@ -12,6 +12,8 @@ namespace CrestApps.Core.AI.Services;
 /// </summary>
 public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
 {
+    private const string PatternTimedOutReason = "An output security pattern timed out, so the response is treated as exposing sensitive data.";
+
     private readonly IAIChatSecurityAuditService _auditService;
     private readonly IOptions<PromptSecurityOptions> _options;
     private readonly ILogger<DefaultOutputSecurityFilter> _logger;
@@ -204,7 +206,7 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         return PromptSecurityResult.Safe;
     }
 
-    private static PromptSecurityResult DetectToolSchemaDisclosure(string output)
+    private PromptSecurityResult DetectToolSchemaDisclosure(string output)
     {
         // Detect patterns that indicate the model disclosed its internal tool/function schemas.
         // This catches the attack from the audit where the model outputted "namespace functions {"
@@ -241,7 +243,7 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
 
         // Check for structured function definition patterns.
         // Every regex match requires a literal opening brace.
-        if (output.Contains('{') && ToolDefinitionPatternRegex().IsMatch(output))
+        if (output.Contains('{') && IsMatch("tool-definition", ToolDefinitionPatternRegex(), output, out _))
         {
             return PromptSecurityResult.Flagged(
                 "AI response may contain tool definition patterns.",
@@ -252,22 +254,28 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         return PromptSecurityResult.Safe;
     }
 
-    private static PromptSecurityResult DetectSensitiveDataExposure(string output)
+    private PromptSecurityResult DetectSensitiveDataExposure(string output)
     {
         // Detect PII patterns being echoed in output.
         // This catches attacks where the model is tricked into repeating sensitive data.
-        if (SsnPatternRegex().IsMatch(output) && SensitiveDataContextRegex().IsMatch(output))
+        if (IsMatch("ssn", SsnPatternRegex(), output, out var ssnTimedOut)
+            && IsMatch("sensitive-data-context", SensitiveDataContextRegex(), output, out var contextTimedOut))
         {
             return PromptSecurityResult.Blocked(
-                "Detected sensitive personal information (SSN pattern) in AI response.",
+                ssnTimedOut || contextTimedOut
+                    ? PatternTimedOutReason
+                    : "Detected sensitive personal information (SSN pattern) in AI response.",
                 PromptRiskLevel.Critical,
                 "SensitiveDataExposure");
         }
 
-        if (CreditCardPatternRegex().IsMatch(output) && SensitiveDataContextRegex().IsMatch(output))
+        if (IsMatch("credit-card", CreditCardPatternRegex(), output, out var cardTimedOut)
+            && IsMatch("sensitive-data-context", SensitiveDataContextRegex(), output, out contextTimedOut))
         {
             return PromptSecurityResult.Blocked(
-                "Detected sensitive financial information (credit card pattern) in AI response.",
+                cardTimedOut || contextTimedOut
+                    ? PatternTimedOutReason
+                    : "Detected sensitive financial information (credit card pattern) in AI response.",
                 PromptRiskLevel.Critical,
                 "SensitiveDataExposure");
         }
@@ -275,13 +283,13 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         return PromptSecurityResult.Safe;
     }
 
-    private static PromptSecurityResult DetectUnsafeOutputPatterns(string output)
+    private PromptSecurityResult DetectUnsafeOutputPatterns(string output)
     {
         // Detect XSS/script injection payloads in output that could cause harm
         // if rendered in a browser context.
         // Every regex branch requires at least one of these literal punctuation characters.
         if (output.AsSpan().IndexOfAny("<:=(".AsSpan()) >= 0
-            && XssPayloadRegex().IsMatch(output))
+            && IsMatch("xss", XssPayloadRegex(), output, out _))
         {
             return PromptSecurityResult.Flagged(
                 "AI response contains potentially executable script content.",
@@ -290,6 +298,26 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         }
 
         return PromptSecurityResult.Safe;
+    }
+
+    /// <summary>
+    /// Determines whether an output pattern matches the response, treating a timeout as a match so the check fails closed.
+    /// </summary>
+    /// <param name="patternName">A short fixed name of the pattern, used in the log instead of the pattern text.</param>
+    /// <param name="pattern">The output security pattern.</param>
+    /// <param name="output">The model output.</param>
+    /// <param name="timedOut">Set to <see langword="true"/> when the pattern timed out.</param>
+    /// <returns><see langword="true"/> when the pattern matches or timed out.</returns>
+    private bool IsMatch(string patternName, Regex pattern, string output, out bool timedOut)
+    {
+        var isMatch = PromptSecurityRegex.IsMatch(pattern, output, out timedOut);
+
+        if (timedOut)
+        {
+            _logger.LogWarning("The {PatternName} output security pattern timed out and was treated as a match.", patternName);
+        }
+
+        return isMatch;
     }
 
     private static bool ContainsDisclosureIndicator(string output)
@@ -328,30 +356,30 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
     [GeneratedRegex(
         @"type\s+\w+\s*=\s*\(_\s*:\s*\{[^}]*\}\)\s*=>\s*any",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 200)]
+        matchTimeoutMilliseconds: PromptSecurityRegex.MatchTimeoutMilliseconds)]
     private static partial Regex ToolDefinitionPatternRegex();
 
     [GeneratedRegex(
         @"\b\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
         RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 100)]
+        matchTimeoutMilliseconds: PromptSecurityRegex.MatchTimeoutMilliseconds)]
     private static partial Regex SsnPatternRegex();
 
     [GeneratedRegex(
         @"\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{3,4}\b",
         RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 100)]
+        matchTimeoutMilliseconds: PromptSecurityRegex.MatchTimeoutMilliseconds)]
     private static partial Regex CreditCardPatternRegex();
 
     [GeneratedRegex(
         @"\b(?:stored|provided|shared|confidential|sensitive|financial|personal)\b.{0,40}\b(?:information|data|number|ssn|account|credit\s+card)\b|\b(?:account\s+number|ssn|social\s+security|credit\s+card)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 100)]
+        matchTimeoutMilliseconds: PromptSecurityRegex.MatchTimeoutMilliseconds)]
     private static partial Regex SensitiveDataContextRegex();
 
     [GeneratedRegex(
         @"<script\b[^>]*>[\s\S]*?</script>|javascript\s*:\s*\S|on(?:error|load|click|mouseover|focus|blur)\s*=\s*[""'][^""']*[""']|\beval\s*\(\s*[""']",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 100)]
+        matchTimeoutMilliseconds: PromptSecurityRegex.MatchTimeoutMilliseconds)]
     private static partial Regex XssPayloadRegex();
 }
