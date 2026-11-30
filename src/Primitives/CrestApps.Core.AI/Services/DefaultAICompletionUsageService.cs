@@ -58,6 +58,14 @@ public sealed class DefaultAICompletionUsageService : IAICompletionUsageService
         if (!string.IsNullOrEmpty(record.SessionId) &&
             (record.InputTokenCount > 0 || record.OutputTokenCount > 0))
         {
+            // In a chat turn the hub adds the tokens to the session metrics once, when the turn ends. Doing it here
+            // would read and stage an update in the middle of the turn, which the store's next query flushes into a
+            // transaction that stays open while the next model call runs.
+            if (AIChatSessionTokenUsageCollector.Current?.TryAdd(record.SessionId, record.InputTokenCount, record.OutputTokenCount) == true)
+            {
+                return;
+            }
+
             var chatSessionEventService = _serviceProvider.GetService<IAIChatSessionEventService>();
 
             if (chatSessionEventService is not null)

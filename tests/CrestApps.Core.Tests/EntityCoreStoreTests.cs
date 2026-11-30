@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Chat;
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.DataSources;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Documents;
@@ -961,6 +962,37 @@ public sealed class EntityCoreStoreTests
             CreatedUtc = createdUtc,
             LastActivityUtc = createdUtc,
         });
+    }
+
+    /// <summary>
+    /// A usage record is written through a context of its own: the caller's context gets no pending change, the record is
+    /// kept when the caller's work is not committed, and parallel AI calls that share a scope can record at the same time.
+    /// </summary>
+    [Fact]
+    public async Task AICompletionUsageStore_SaveAsync_WritesOutsideTheCallersContext()
+    {
+        await using var harness = await EntityCoreTestHarness.CreateAsync();
+        var createdUtc = new DateTime(2026, 5, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        await using (var scope = harness.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<CrestAppsEntityDbContext>();
+            var store = scope.ServiceProvider.GetRequiredService<IAICompletionUsageStore>();
+
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>
+                Task.Run(() => store.SaveAsync(new AICompletionUsageRecord { ResponseId = $"usage-{index}", CreatedUtc = createdUtc }, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken)));
+
+            Assert.False(dbContext.ChangeTracker.HasChanges());
+
+            // The scope ends without a commit.
+        }
+
+        await using var readScope = harness.Services.CreateAsyncScope();
+        var records = await readScope.ServiceProvider.GetRequiredService<IAICompletionUsageStore>().GetAsync(null, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            Enumerable.Range(0, 8).Select(index => $"usage-{index}").Order(),
+            records.Select(record => record.ResponseId).Order());
     }
 
     private sealed class EntityCoreTestHarness : IAsyncDisposable

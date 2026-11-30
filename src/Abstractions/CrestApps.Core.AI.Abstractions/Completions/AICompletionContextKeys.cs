@@ -142,4 +142,13 @@ public static class AICompletionContextKeys
     /// the current round of tool calls, without asking the model again; for example after it opened another page.
     /// </summary>
     public const string EndTurnAfterToolCalls = "EndTurnAfterToolCalls";
+
+    /// <summary>
+    /// The key of the item (in <see cref="Orchestration.AIInvocationContext.Items"/>) a chat hub sets while it runs a turn
+    /// of a <see cref="Models.ChatInteraction"/> with no store transaction open. The hub commits the store before the model
+    /// runs, so the interaction it read is no longer tracked, and saving that copy would add a second interaction. A
+    /// handler that changes the interaction then sets the item to <see langword="true"/> instead of saving it, and the hub
+    /// reads the interaction again and saves the change after the answer.
+    /// </summary>
+    public const string SaveInteractionAfterTurn = "SaveInteractionAfterTurn";
 }

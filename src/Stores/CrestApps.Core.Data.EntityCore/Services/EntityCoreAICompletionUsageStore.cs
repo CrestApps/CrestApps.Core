@@ -2,37 +2,57 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Data.EntityCore.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CrestApps.Core.Data.EntityCore.Services;
 
 /// <summary>
 /// Entity Framework Core-backed store for AI completion usage records.
 /// </summary>
+/// <remarks>
+/// A usage record is written through a database context of its own, never through the caller's scoped context. The AI
+/// client records usage after every call, often in the middle of long work: a record added to the caller's context would
+/// wait for the caller's commit, the scoped context is not thread-safe while parallel AI calls that share a scope record
+/// their usage at the same time, and a record written on its own is kept when the caller's work rolls back, as the AI
+/// call was still made and billed.
+/// </remarks>
 public sealed class EntityCoreAICompletionUsageStore : IAICompletionUsageStore
 {
     private readonly CrestAppsEntityDbContext _dbContext;
+    private readonly IServiceScopeFactory _scopeFactory;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="EntityCoreAICompletionUsageStore"/> class.
     /// </summary>
-    /// <param name="dbContext">The Entity Framework Core database context.</param>
-    public EntityCoreAICompletionUsageStore(CrestAppsEntityDbContext dbContext)
+    /// <param name="dbContext">The scoped Entity Framework Core database context, used to read usage records.</param>
+    /// <param name="scopeFactory">The scope factory, used to write each usage record through a context of its own.</param>
+    public EntityCoreAICompletionUsageStore(
+        CrestAppsEntityDbContext dbContext,
+        IServiceScopeFactory scopeFactory)
     {
         _dbContext = dbContext;
+        _scopeFactory = scopeFactory;
     }
 
     /// <summary>
-    /// Saves a usage record.
+    /// Saves a usage record and commits it at once through a database context of its own, so the caller's context gets
+    /// no pending work. Safe to call from several threads at once.
     /// </summary>
     /// <param name="record">The usage record.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    public Task SaveAsync(
+    /// <param name="cancellationToken">
+    /// The cancellation token. It is not used for the write: the AI call has been made, so its record is kept even when
+    /// the caller stops waiting.
+    /// </param>
+    public async Task SaveAsync(
         AICompletionUsageRecord record,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
 
-        _dbContext.AICompletionUsageRecords.Add(new AICompletionUsageStoreRecord
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<CrestAppsEntityDbContext>();
+
+        dbContext.AICompletionUsageRecords.Add(new AICompletionUsageStoreRecord
         {
             Document = new DocumentRecord
             {
@@ -44,7 +64,7 @@ public sealed class EntityCoreAICompletionUsageStore : IAICompletionUsageStore
             InteractionId = record.InteractionId,
         });
 
-        return Task.CompletedTask;
+        await dbContext.SaveChangesAsync(CancellationToken.None);
     }
 
     /// <summary>

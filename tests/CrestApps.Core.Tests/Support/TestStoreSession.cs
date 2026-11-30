@@ -22,10 +22,24 @@ public sealed class TestStoreSession : IStoreCommitter, IDisposable
     private readonly TestStoreDatabase _database;
     private readonly List<object> _staged = [];
     private bool _disposed;
+    private bool _readSinceCommit;
 
     public TestStoreSession(TestStoreDatabase database)
     {
         _database = database;
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the session read or staged anything since its last commit. A YesSql session or
+    /// a DbContext then holds a database connection, and once it flushed, a transaction, until it commits.
+    /// </summary>
+    public bool HoldsConnection => _readSinceCommit || _staged.Count > 0;
+
+    public void MarkRead()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        _readSinceCommit = true;
     }
 
     public void Stage(object entry)
@@ -38,6 +52,8 @@ public sealed class TestStoreSession : IStoreCommitter, IDisposable
     public IReadOnlyList<T> GetStaged<T>()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        _readSinceCommit = true;
 
         return _staged.OfType<T>().ToList();
     }
@@ -53,6 +69,7 @@ public sealed class TestStoreSession : IStoreCommitter, IDisposable
         }
 
         _staged.Clear();
+        _readSinceCommit = false;
 
         return ValueTask.CompletedTask;
     }

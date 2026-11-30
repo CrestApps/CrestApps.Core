@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Claims;
 using System.Threading.Channels;
@@ -928,6 +929,203 @@ public sealed class AIChatHubCoreTests
         Assert.Contains(chatSession, committed);
     }
 
+    /// <summary>
+    /// A turn must not hold the store's connection or transaction while it waits on a model: the user's message and the
+    /// session are committed before the handler runs, the reads the handler makes to build its context are released
+    /// before the answer streams, and the answer is committed before the session handlers (which can call a model) run.
+    /// </summary>
+    [Fact]
+    public async Task SendMessage_ReleasesTheStoreWhileTheModelAndTheSessionHandlersRun()
+    {
+        var profile = new AIProfile { ItemId = "profile-1", Type = AIProfileType.Chat };
+        var chatSession = new AIChatSession
+        {
+            SessionId = "session-1",
+            ProfileId = profile.ItemId,
+            Title = "Existing title",
+            Status = ChatSessionStatus.Active,
+            UserId = "owner",
+        };
+        TestStoreSession storeSession = null;
+        bool? heldWhenHandlerRan = null;
+        bool? heldWhenAnswerStreamed = null;
+        bool? heldWhenSessionHandlerRan = null;
+        List<object> committedBeforeHandler = null;
+        List<object> committedBeforeSessionHandler = null;
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock
+            .Setup(manager => manager.FindByIdAsync(profile.ItemId, It.IsAny<CancellationToken>()))
+            .Returns(new ValueTask<AIProfile>(profile));
+
+        var rootServices = default(ServiceProvider);
+        var handlerMock = new Mock<IChatResponseHandler>();
+        handlerMock
+            .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                heldWhenHandlerRan = storeSession.HoldsConnection;
+                committedBeforeHandler = rootServices.GetRequiredService<TestStoreDatabase>().Committed.ToList();
+
+                // Building the context reads deployments and data sources from the store.
+                storeSession.MarkRead();
+
+                return Task.FromResult(ChatResponseHandlerResult.Streaming(StreamAnswerAsync(() => heldWhenAnswerStreamed ??= storeSession.HoldsConnection, "Hello", " there")));
+            });
+        var handlerResolverMock = new Mock<IChatResponseHandlerResolver>();
+        handlerResolverMock
+            .Setup(resolver => resolver.Resolve(It.IsAny<string>(), It.IsAny<ChatMode>()))
+            .Returns(handlerMock.Object);
+
+        var sessionHandlerMock = new Mock<IAIChatSessionHandler>();
+        sessionHandlerMock
+            .Setup(handler => handler.MessageCompletedAsync(It.IsAny<ChatMessageCompletedContext>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                heldWhenSessionHandlerRan = storeSession.HoldsConnection;
+                committedBeforeSessionHandler = rootServices.GetRequiredService<TestStoreDatabase>().Committed.ToList();
+
+                return Task.CompletedTask;
+            });
+
+        rootServices = new ServiceCollection()
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(handlerResolverMock.Object)
+            .AddSingleton(sessionHandlerMock.Object)
+            .AddSingleton<TestStoreDatabase>()
+            .AddScoped(services => storeSession = new TestStoreSession(services.GetRequiredService<TestStoreDatabase>()))
+            .AddScoped<IStoreCommitter>(services => services.GetRequiredService<TestStoreSession>())
+            .AddScoped(services => CreateStagingSessionManager(services.GetRequiredService<TestStoreSession>(), chatSession))
+            .AddScoped(services => CreateStagingPromptStore(services.GetRequiredService<TestStoreSession>()))
+            .BuildServiceProvider();
+
+        await using var invocationScope = rootServices.CreateAsyncScope();
+        var (hub, _) = CreateHubWithCaller(invocationScope.ServiceProvider, "owner");
+        hub.Groups = new Mock<IGroupManager>().Object;
+
+        var reader = hub.SendMessage(profile.ItemId, "Hi", chatSession.SessionId, sessionProfileId: null, TestContext.Current.CancellationToken);
+        var streamed = new List<string>();
+
+        await foreach (var message in reader.ReadAllAsync(TestContext.Current.CancellationToken))
+        {
+            streamed.Add(message.Content);
+        }
+
+        Assert.Equal(["Hello", " there"], streamed);
+        Assert.False(heldWhenHandlerRan);
+        Assert.False(heldWhenAnswerStreamed);
+        Assert.False(heldWhenSessionHandlerRan);
+
+        // The user's message and the session were committed before the model ran.
+        Assert.Contains(committedBeforeHandler, entry => entry is AIChatSessionPrompt { Role.Value: "user", Content: "Hi" });
+        Assert.Contains(chatSession, committedBeforeHandler);
+
+        // The answer was committed before the session handlers ran.
+        Assert.Contains(committedBeforeSessionHandler, entry => entry is AIChatSessionPrompt { Role.Value: "assistant", Content: "Hello there" });
+        Assert.False(storeSession.HoldsConnection);
+    }
+
+    /// <summary>
+    /// The tokens a turn's AI calls use are added to the session metrics once, after the turn, instead of after each call
+    /// in the middle of the turn, where the metrics update would be held in a transaction across the next model call.
+    /// </summary>
+    [Fact]
+    public async Task SendMessage_AddsTheTurnsTokensToTheSessionMetricsOnceTheTurnEnds()
+    {
+        var profile = new AIProfile { ItemId = "profile-1", Type = AIProfileType.Chat };
+        var chatSession = new AIChatSession
+        {
+            SessionId = "session-1",
+            ProfileId = profile.ItemId,
+            Title = "Existing title",
+            Status = ChatSessionStatus.Active,
+            UserId = "owner",
+        };
+        var streamEnded = false;
+        var recordedAfterStream = false;
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock
+            .Setup(manager => manager.FindByIdAsync(profile.ItemId, It.IsAny<CancellationToken>()))
+            .Returns(new ValueTask<AIProfile>(profile));
+
+        var handlerMock = new Mock<IChatResponseHandler>();
+        handlerMock
+            .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
+            .Returns(() => Task.FromResult(ChatResponseHandlerResult.Streaming(StreamWithUsageAsync())));
+        var handlerResolverMock = new Mock<IChatResponseHandlerResolver>();
+        handlerResolverMock
+            .Setup(resolver => resolver.Resolve(It.IsAny<string>(), It.IsAny<ChatMode>()))
+            .Returns(handlerMock.Object);
+
+        var eventServiceMock = new Mock<IAIChatSessionEventService>();
+        eventServiceMock
+            .Setup(service => service.RecordCompletionUsageAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Callback(() => recordedAfterStream = streamEnded)
+            .Returns(Task.CompletedTask);
+
+        var rootServices = new ServiceCollection()
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(handlerResolverMock.Object)
+            .AddSingleton(eventServiceMock.Object)
+            .AddSingleton<TestStoreDatabase>()
+            .AddScoped<TestStoreSession>()
+            .AddScoped<IStoreCommitter>(services => services.GetRequiredService<TestStoreSession>())
+            .AddScoped(services => CreateStagingSessionManager(services.GetRequiredService<TestStoreSession>(), chatSession))
+            .AddScoped(services => CreateStagingPromptStore(services.GetRequiredService<TestStoreSession>()))
+            .BuildServiceProvider();
+
+        await using var invocationScope = rootServices.CreateAsyncScope();
+        var (hub, _) = CreateHubWithCaller(invocationScope.ServiceProvider, "owner");
+        hub.Groups = new Mock<IGroupManager>().Object;
+
+        var reader = hub.SendMessage(profile.ItemId, "Hi", chatSession.SessionId, sessionProfileId: null, TestContext.Current.CancellationToken);
+
+        await foreach (var _ in reader.ReadAllAsync(TestContext.Current.CancellationToken))
+        {
+        }
+
+        // The turn records the tokens after the stream completed, so wait for it rather than for the stream.
+        await WaitUntilAsync(() => eventServiceMock.Invocations.Count > 0);
+
+        eventServiceMock.Verify(service => service.RecordCompletionUsageAsync("session-1", 5, 11, CancellationToken.None), Times.Once);
+        Assert.True(recordedAfterStream);
+
+        async IAsyncEnumerable<ChatResponseUpdate> StreamWithUsageAsync()
+        {
+            // As the usage service does after each AI call of the turn.
+            Assert.True(AIChatSessionTokenUsageCollector.Current.TryAdd("session-1", 4, 9));
+            await Task.Yield();
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "Hello");
+
+            Assert.True(AIChatSessionTokenUsageCollector.Current.TryAdd("session-1", 1, 2));
+            streamEnded = true;
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var stopwatch = Stopwatch.StartNew();
+
+        while (!condition() && stopwatch.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamAnswerAsync(Func<bool> onFirstChunk, params string[] chunks)
+    {
+        onFirstChunk();
+
+        foreach (var chunk in chunks)
+        {
+            await Task.Yield();
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant, chunk);
+        }
+    }
+
     private static async IAsyncEnumerable<ChatResponseUpdate> StreamAnswerAsync(params string[] chunks)
     {
         foreach (var chunk in chunks)
@@ -943,7 +1141,12 @@ public sealed class AIChatHubCoreTests
         var sessionManagerMock = new Mock<IAIChatSessionManager>();
         sessionManagerMock
             .Setup(manager => manager.FindAsync(chatSession.SessionId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(chatSession);
+            .ReturnsAsync(() =>
+            {
+                storeSession.MarkRead();
+
+                return chatSession;
+            });
         sessionManagerMock
             .Setup(manager => manager.SaveAsync(It.IsAny<AIChatSession>(), It.IsAny<CancellationToken>()))
             .Returns<AIChatSession, CancellationToken>((session, _) =>

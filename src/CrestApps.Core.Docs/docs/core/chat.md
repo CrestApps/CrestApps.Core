@@ -51,6 +51,39 @@ By default, the framework reduces anonymous widget spam in three ways before you
 
 For AI Profile-based chat, `AIProfileMetadata.InitialPrompt` is now persisted lazily. The framework does not save the initial assistant prompt or create a widget session on page load by default. Instead, the session and the initial prompt are committed when the first real user prompt arrives, which avoids inflating analytics with empty sessions.
 
+### Store work during a chat turn
+
+The chat hubs (`AIChatHubCore` and `ChatInteractionHubBase`) do not keep a store connection or transaction open while
+a model runs. A turn waits on the model for seconds, or for minutes when the provider throttles, and a YesSql session or
+a `DbContext` keeps its connection, and the transaction a flush opened, until it commits. Held for that time, the
+connections drain the pool for every other request.
+
+So a turn commits through `IStoreCommitter` at these points:
+
+1. **Before the model runs**: the user's message, the session (or the interaction's new title) and a new session are
+   committed. A generated session title is created after this commit.
+2. **Before the answer streams**: the reads the response handler made to build its context are released.
+3. **After the answer**: the answer and the session are committed before the session handlers run, because data
+   extraction and post-session tasks can call a model. What the handlers change is saved and committed after them.
+4. **After the turn**: the tokens the turn's AI calls used are added to the session metrics once, and committed.
+   During a text turn, `DefaultAICompletionUsageService` gives them to `AIChatSessionTokenUsageCollector.Current`
+   instead of updating the metrics after every call.
+
+A commit detaches what the store read before it: a YesSql session clears its identity map, so updating a document read
+before the commit inserts a second one. The hubs follow these rules, and so must code that runs during a turn:
+
+- The session managers save a session read before a commit onto the stored session, so `IAIChatSessionManager.SaveAsync`
+  is safe at any point.
+- A catalog entry (for example a `ChatInteraction` or a prompt) is read again before it is updated.
+- A handler that changes the turn's `ChatInteraction` sets the
+  `AICompletionContextKeys.SaveInteractionAfterTurn` invocation item to `true` when the item is present, instead of
+  saving the interaction. The hub then reads the interaction again after the answer and saves its changed properties.
+  The conversation memory handler works this way.
+
+The check of a complete answer (`ValidateOutputAsync`) gets the caller's cancellation token: a check that waits on a
+throttled guardrail model stops when the caller leaves, and an answer that was not checked is not saved. Once the check
+passes, a **Stop** click still saves the answer.
+
 When you are ready to turn an ad hoc interaction into a reusable runtime contract, move that setup into an [AI Profile](./ai-profiles.md).
 
 ### Registering Chat Interaction Stores

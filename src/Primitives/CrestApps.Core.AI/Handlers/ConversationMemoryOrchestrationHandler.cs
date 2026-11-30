@@ -333,6 +333,16 @@ internal sealed class ConversationMemoryOrchestrationHandler : IOrchestrationCon
         // title changes, so save it here.
         if (holder is ChatInteraction interaction)
         {
+            // A hub that runs the turn with the store released saves the interaction after the answer instead. The
+            // interaction it read is no longer tracked, so saving it here would add a second interaction.
+            if (AIInvocationScope.Current?.Items is { } items &&
+                items.ContainsKey(AICompletionContextKeys.SaveInteractionAfterTurn))
+            {
+                items[AICompletionContextKeys.SaveInteractionAfterTurn] = true;
+
+                return;
+            }
+
             var manager = _serviceProvider.GetService<ICatalogManager<ChatInteraction>>();
 
             if (manager is not null)
