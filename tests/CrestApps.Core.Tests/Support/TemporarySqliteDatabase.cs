@@ -1,14 +1,12 @@
-using Microsoft.Data.Sqlite;
-
 namespace CrestApps.Core.Tests.Support;
 
 /// <summary>
 /// Provides a uniquely named SQLite database file in the temporary folder and removes it when disposed.
 /// </summary>
 /// <remarks>
-/// Microsoft.Data.Sqlite keeps a closed connection open in its pool, and Windows cannot delete a file that is
-/// still open. Disposing closes the pooled connections of this database first, so the file is deleted and no
-/// connection is left for Microsoft.Data.Sqlite to close while the test process exits.
+/// The connection string turns pooling off. Microsoft.Data.Sqlite would otherwise keep a closed connection open in
+/// its pool, Windows cannot delete a file that is still open, and the pool is only emptied while the test process
+/// exits.
 /// </remarks>
 internal sealed class TemporarySqliteDatabase : IDisposable
 {
@@ -18,7 +16,7 @@ internal sealed class TemporarySqliteDatabase : IDisposable
     public TemporarySqliteDatabase()
     {
         DatabasePath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.db");
-        ConnectionString = $"Data Source={DatabasePath}";
+        ConnectionString = $"Data Source={DatabasePath};Pooling=False";
     }
 
     /// <summary>
@@ -27,24 +25,19 @@ internal sealed class TemporarySqliteDatabase : IDisposable
     public string DatabasePath { get; }
 
     /// <summary>
-    /// Gets the connection string every connection to the database must use, so they share one pool.
+    /// Gets the connection string every connection to the database must use, so none of them is pooled.
     /// </summary>
     public string ConnectionString { get; }
 
     /// <summary>
-    /// Closes the pooled connections of the database and deletes its file.
+    /// Deletes the database file.
     /// </summary>
     /// <remarks>
     /// Another process, such as a virus scanner, can still hold the new file for a moment. Then the file is left in
-    /// the temporary folder, rather than failing a test that passed: the pooled connections are closed either way.
+    /// the temporary folder, rather than failing a test that passed.
     /// </remarks>
     public void Dispose()
     {
-        using (var connection = new SqliteConnection(ConnectionString))
-        {
-            SqliteConnection.ClearPool(connection);
-        }
-
         try
         {
             File.Delete(DatabasePath);

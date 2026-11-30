@@ -38,16 +38,16 @@ internal abstract class RegexPromptSecurityRuleBase : IPromptSecurityRule
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if ((_target & RegexEvaluationTarget.Normalized) != 0 && IsMatch(GetRegex(), context.NormalizedInput))
+        if ((_target & RegexEvaluationTarget.Normalized) != 0 && IsMatch(GetRegex(), context.NormalizedInput, out var timedOut))
         {
-            return ValueTask.FromResult(CreateResult(false));
+            return ValueTask.FromResult(CreateResult(false, timedOut));
         }
 
         if ((_target & RegexEvaluationTarget.Folded) != 0
             && !string.Equals(context.NormalizedInput, context.FoldedInput, StringComparison.Ordinal)
-            && IsMatch(GetRegex(), context.FoldedInput))
+            && IsMatch(GetRegex(), context.FoldedInput, out timedOut))
         {
-            return ValueTask.FromResult(CreateResult(true));
+            return ValueTask.FromResult(CreateResult(true, timedOut));
         }
 
         return ValueTask.FromResult<PromptSecurityRuleResult>(null);
@@ -55,7 +55,13 @@ internal abstract class RegexPromptSecurityRuleBase : IPromptSecurityRule
 
     protected abstract Regex GetRegex();
 
-    private PromptSecurityRuleResult CreateResult(bool matchedOnFoldedInput)
+    /// <summary>
+    /// Creates the rule's finding.
+    /// </summary>
+    /// <param name="matchedOnFoldedInput">Whether the finding came from the homoglyph-folded input.</param>
+    /// <param name="timedOut">Whether the pattern timed out, so the finding is the fail-closed outcome of a timeout.</param>
+    /// <returns>The rule's finding.</returns>
+    private PromptSecurityRuleResult CreateResult(bool matchedOnFoldedInput, bool timedOut)
     {
         return new PromptSecurityRuleResult
         {
@@ -63,14 +69,30 @@ internal abstract class RegexPromptSecurityRuleBase : IPromptSecurityRule
             Categories = _categories,
             Severity = _severity,
             Score = _score,
-            Reason = _reason,
-            Metadata = _metadata,
+            Reason = timedOut
+                ? "The rule's pattern timed out, so the input is treated as a match."
+                : _reason,
+            Metadata = timedOut
+                ? new Dictionary<string, string>(_metadata, StringComparer.Ordinal)
+                {
+                    [PromptSecurityRegex.MatchTimedOutMetadataKey] = "true",
+                }
+                : _metadata,
             MatchedOnFoldedInput = matchedOnFoldedInput,
         };
     }
 
-    private static bool IsMatch(Regex regex, string input)
+    /// <summary>
+    /// Determines whether the pattern matches non-blank input, counting a timeout as a match.
+    /// </summary>
+    /// <param name="regex">The rule's pattern.</param>
+    /// <param name="input">The input to check.</param>
+    /// <param name="timedOut">Set to <see langword="true"/> when the pattern timed out.</param>
+    /// <returns><see langword="true"/> when the pattern matches or timed out.</returns>
+    private static bool IsMatch(Regex regex, string input, out bool timedOut)
     {
-        return !string.IsNullOrWhiteSpace(input) && regex.IsMatch(input);
+        timedOut = false;
+
+        return !string.IsNullOrWhiteSpace(input) && PromptSecurityRegex.IsMatch(regex, input, out timedOut);
     }
 }

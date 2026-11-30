@@ -204,7 +204,7 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         return PromptSecurityResult.Safe;
     }
 
-    private static PromptSecurityResult DetectToolSchemaDisclosure(string output)
+    private PromptSecurityResult DetectToolSchemaDisclosure(string output)
     {
         // Detect patterns that indicate the model disclosed its internal tool/function schemas.
         // This catches the attack from the audit where the model outputted "namespace functions {"
@@ -241,7 +241,7 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
 
         // Check for structured function definition patterns.
         // Every regex match requires a literal opening brace.
-        if (output.Contains('{') && ToolDefinitionPatternRegex().IsMatch(output))
+        if (output.Contains('{') && IsMatch(ToolDefinitionPatternRegex(), output))
         {
             return PromptSecurityResult.Flagged(
                 "AI response may contain tool definition patterns.",
@@ -252,11 +252,11 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         return PromptSecurityResult.Safe;
     }
 
-    private static PromptSecurityResult DetectSensitiveDataExposure(string output)
+    private PromptSecurityResult DetectSensitiveDataExposure(string output)
     {
         // Detect PII patterns being echoed in output.
         // This catches attacks where the model is tricked into repeating sensitive data.
-        if (SsnPatternRegex().IsMatch(output) && SensitiveDataContextRegex().IsMatch(output))
+        if (IsMatch(SsnPatternRegex(), output) && IsMatch(SensitiveDataContextRegex(), output))
         {
             return PromptSecurityResult.Blocked(
                 "Detected sensitive personal information (SSN pattern) in AI response.",
@@ -264,7 +264,7 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
                 "SensitiveDataExposure");
         }
 
-        if (CreditCardPatternRegex().IsMatch(output) && SensitiveDataContextRegex().IsMatch(output))
+        if (IsMatch(CreditCardPatternRegex(), output) && IsMatch(SensitiveDataContextRegex(), output))
         {
             return PromptSecurityResult.Blocked(
                 "Detected sensitive financial information (credit card pattern) in AI response.",
@@ -275,13 +275,13 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         return PromptSecurityResult.Safe;
     }
 
-    private static PromptSecurityResult DetectUnsafeOutputPatterns(string output)
+    private PromptSecurityResult DetectUnsafeOutputPatterns(string output)
     {
         // Detect XSS/script injection payloads in output that could cause harm
         // if rendered in a browser context.
         // Every regex branch requires at least one of these literal punctuation characters.
         if (output.AsSpan().IndexOfAny("<:=(".AsSpan()) >= 0
-            && XssPayloadRegex().IsMatch(output))
+            && IsMatch(XssPayloadRegex(), output))
         {
             return PromptSecurityResult.Flagged(
                 "AI response contains potentially executable script content.",
@@ -290,6 +290,24 @@ public sealed partial class DefaultOutputSecurityFilter : IOutputSecurityFilter
         }
 
         return PromptSecurityResult.Safe;
+    }
+
+    /// <summary>
+    /// Determines whether an output pattern matches the response, treating a timeout as a match so the check fails closed.
+    /// </summary>
+    /// <param name="pattern">The output security pattern.</param>
+    /// <param name="output">The model output.</param>
+    /// <returns><see langword="true"/> when the pattern matches or timed out.</returns>
+    private bool IsMatch(Regex pattern, string output)
+    {
+        var isMatch = PromptSecurityRegex.IsMatch(pattern, output, out var timedOut);
+
+        if (timedOut)
+        {
+            _logger.LogWarning("An output security pattern timed out and was treated as a match. Pattern={Pattern}", pattern);
+        }
+
+        return isMatch;
     }
 
     private static bool ContainsDisclosureIndicator(string output)

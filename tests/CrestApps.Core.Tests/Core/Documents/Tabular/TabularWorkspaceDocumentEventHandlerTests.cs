@@ -159,11 +159,10 @@ public sealed class TabularWorkspaceDocumentEventHandlerTests
     public async Task RemovedAsync_WhenAnEarlierConnectionLeftTheDatabaseReadOnly_StillDropsTheDocumentTables()
     {
         var basePath = CreateTemporaryBasePath();
-        string databasePath = null;
 
         try
         {
-            databasePath = CreateWorkspaceDatabase(basePath, "session-1", "doc-1", "sales");
+            var databasePath = CreateWorkspaceDatabase(basePath, "session-1", "doc-1", "sales");
             AddWorkspaceTable(databasePath, "doc-2", "budget");
 
             // The workspace keeps its own connection in query_only mode between write windows. A
@@ -187,16 +186,13 @@ public sealed class TabularWorkspaceDocumentEventHandlerTests
 
             Assert.True(File.Exists(databasePath));
             Assert.Equal(["budget"], GetUserTableNames(databasePath));
+
+            // Closes the connection this test left in the pool, so the database file can be deleted.
+            using var pooledConnection = new SqliteConnection($"Data Source={databasePath}");
+            SqliteConnection.ClearPool(pooledConnection);
         }
         finally
         {
-            // Closes the connection the test left in the pool, so the database file can be deleted.
-            if (databasePath != null)
-            {
-                using var pooledConnection = CreatePooledConnection(databasePath);
-                SqliteConnection.ClearPool(pooledConnection);
-            }
-
             TryDeleteDirectory(basePath);
         }
     }
@@ -261,22 +257,12 @@ public sealed class TabularWorkspaceDocumentEventHandlerTests
     {
         // Uses the pooled connection string on purpose: disposing this connection returns it to the
         // pool still carrying query_only = ON, which is what production hit.
-        using var connection = CreatePooledConnection(databasePath);
+        using var connection = new SqliteConnection($"Data Source={databasePath}");
         connection.Open();
 
         using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA query_only = ON";
         command.ExecuteNonQuery();
-    }
-
-    /// <summary>
-    /// Creates a connection that uses the pool, with the one connection string every pooled caller of the test shares.
-    /// </summary>
-    /// <param name="databasePath">The workspace database file.</param>
-    /// <returns>A connection that is not open yet.</returns>
-    private static SqliteConnection CreatePooledConnection(string databasePath)
-    {
-        return new SqliteConnection($"Data Source={databasePath}");
     }
 
     private static List<string> GetUserTableNames(string databasePath)

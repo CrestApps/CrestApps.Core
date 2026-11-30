@@ -230,6 +230,12 @@ Without that, every visitor behind the proxy shares the proxy's address.
 - product-specific internal prompt markers
 - policy phrases that should never appear in user input
 
+### Pattern timeouts
+
+Each built-in rule and output filter pattern may take one second to match. A pattern that still times out counts as a
+match, so the check fails closed: the rule returns its finding with the metadata `matchTimedOut` set to `true`, and a
+warning is logged. A custom blocked pattern may take 100 milliseconds, and one that times out is skipped with a warning.
+
 ## Site defaults and per-profile overrides
 
 The framework supports two layers of configuration:

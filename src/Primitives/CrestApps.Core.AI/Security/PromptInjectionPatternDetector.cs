@@ -93,6 +93,11 @@ public sealed class PromptInjectionPatternDetector
                 continue;
             }
 
+            if (result.Metadata?.ContainsKey(PromptSecurityRegex.MatchTimedOutMetadataKey) == true)
+            {
+                _logger.LogWarning("Prompt security rule {RuleId} timed out and was treated as a match.", result.RuleId);
+            }
+
             matchedRules.Add(result);
         }
 

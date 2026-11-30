@@ -3,15 +3,15 @@ using Microsoft.Data.Sqlite;
 namespace CrestApps.Core.Tests.Support;
 
 /// <summary>
-/// Verifies that <see cref="TemporarySqliteDatabase"/> leaves no file or pooled connection behind.
+/// Verifies that <see cref="TemporarySqliteDatabase"/> leaves no file or open connection behind.
 /// </summary>
 public sealed class TemporarySqliteDatabaseTests
 {
     /// <summary>
-    /// Verifies the database file is deleted even though a closed connection to it is still held by the pool.
+    /// Verifies the database file is deleted once its connection is closed, because no closed connection stays open in a pool.
     /// </summary>
     [Fact]
-    public async Task Dispose_WhenThePoolStillHoldsAConnection_DeletesTheDatabaseFile()
+    public async Task Dispose_AfterItsConnectionIsClosed_DeletesTheDatabaseFile()
     {
         var database = new TemporarySqliteDatabase();
 
