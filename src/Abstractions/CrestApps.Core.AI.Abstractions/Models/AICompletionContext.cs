@@ -64,9 +64,15 @@ public sealed class AICompletionContext
     public string[] AgentNames { get; set; }
 
     /// <summary>
-    /// Gets or sets the name of the agent profile this request runs, when it runs an agent directly. That agent is
-    /// never offered to itself, even when it is always available or its own <see cref="AgentNames"/> list it.
+    /// Gets or sets the name of the agent profile this context was built for, or <see langword="null"/> when it was
+    /// not built for an agent profile. That agent is never offered to itself, even when it is always available or its
+    /// own <see cref="AgentNames"/> list it.
     /// </summary>
+    /// <remarks>
+    /// It is set both when an agent runs directly and for every sub-agent run, because <c>AgentProxyTool</c> builds
+    /// the sub-agent's context the same way. Inside a sub-agent run, <c>AIInvocationScope.Current.CompletionContext</c>
+    /// still holds the caller's context, so the running agent read from that scope is the caller.
+    /// </remarks>
     public string RunningAgentName { get; set; }
 
     /// <summary>

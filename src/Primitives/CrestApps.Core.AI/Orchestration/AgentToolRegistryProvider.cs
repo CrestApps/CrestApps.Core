@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
@@ -62,7 +63,7 @@ internal sealed class AgentToolRegistryProvider : IToolRegistryProvider
             }
 
             // An agent run directly is never offered to itself, even when it is always available or listed in its own AgentNames.
-            if (string.Equals(agent.Name, context?.RunningAgentName, StringComparison.OrdinalIgnoreCase))
+            if (context.IsRunningAgent(agent.Name))
             {
                 continue;
             }

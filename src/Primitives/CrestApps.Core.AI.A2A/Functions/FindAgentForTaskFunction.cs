@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.A2A.Services;
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Extensions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
@@ -101,14 +102,14 @@ internal sealed class FindAgentForTaskFunction : AIFunction
             var localProfiles = invocationContext?.AgentInvocationDepth > 0
                 ? null
                 : await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
-            var runningAgentName = invocationContext?.CompletionContext?.RunningAgentName;
+            var completionContext = invocationContext?.CompletionContext;
 
             if (localProfiles is not null)
             {
                 foreach (var profile in localProfiles)
                 {
                     // An agent run directly is never suggested to itself, matching AgentToolRegistryProvider.
-                    if (runningAgentName is not null && string.Equals(profile.Name, runningAgentName, StringComparison.OrdinalIgnoreCase))
+                    if (completionContext.IsRunningAgent(profile.Name))
                     {
                         continue;
                     }

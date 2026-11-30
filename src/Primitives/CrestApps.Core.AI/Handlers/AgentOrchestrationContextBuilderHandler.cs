@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
@@ -74,7 +75,7 @@ internal sealed class AgentOrchestrationContextBuilderHandler : IOrchestrationCo
             }
 
             // An agent run directly is never told about itself, matching AgentToolRegistryProvider.
-            if (string.Equals(agent.Name, completionContext.RunningAgentName, StringComparison.OrdinalIgnoreCase))
+            if (completionContext.IsRunningAgent(agent.Name))
             {
                 continue;
             }
