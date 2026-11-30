@@ -124,7 +124,13 @@ internal static class AgentRunHistory
             var requestId = call.ApprovalRequestId ?? call.CallId;
             var approved = waitedForItsRound ||
                 (resumption.Decisions.TryGetValue(AgentToolApprovals.ComposeId(run.CallId, requestId), out var decision) && decision);
-            var request = new ToolApprovalRequestContent(requestId, new FunctionCallContent(call.CallId, call.Name, ParseArguments(call.Arguments)));
+            var toolCall = new FunctionCallContent(call.CallId, call.Name, ParseArguments(call.Arguments));
+
+            // The request of a call that needed no approval is marked, so the agent's completion client rejects it
+            // instead of running it when its tool requires an approval by the time the agent resumes.
+            var request = waitedForItsRound
+                ? ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(requestId, toolCall)
+                : new ToolApprovalRequestContent(requestId, toolCall);
 
             call.Status = approved
                 ? ChatTurnToolCallStatus.Approved

@@ -1085,6 +1085,48 @@ public sealed class AzureOpenAICompletionClientPromptTests
         Assert.False(ToolApprovalRequests.NeedsNoApproval(deleteRequest));
         Assert.True(ToolApprovalRequests.NeedsNoApproval(listRequest));
     }
+
+    /// <summary>
+    /// Verifies the Chat Completions loop does not run a call the resume approved itself, because it needed no
+    /// approval when its round paused, once its tool requires an approval: the model reads why instead.
+    /// </summary>
+    [Fact]
+    public async Task NonStreaming_ResumingACallThatNeededNoApproval_RejectsItWhenItsToolNowRequiresApproval()
+    {
+        var listCalls = 0;
+        var list = Microsoft.Extensions.AI.AIFunctionFactory.Create(
+            () =>
+            {
+                listCalls++;
+
+                return "Items: 7, 8";
+            },
+            "list_items");
+        using var clientContext = CreateCompletionClient(
+            streaming: false,
+            [new ToolsHandler(new Microsoft.Extensions.AI.ApprovalRequiredAIFunction(list))],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object);
+        using var scope = AIInvocationScope.Begin();
+        var listRequest = ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(
+            "call-list-1",
+            new Microsoft.Extensions.AI.FunctionCallContent("call-list-1", "list_items", new Dictionary<string, object>()));
+
+        await clientContext.Client.CompleteAsync(
+            [
+                new AIChatMessage(AIChatRole.User, "List the items and delete item 7."),
+                new AIChatMessage(AIChatRole.Assistant, [listRequest]),
+                new AIChatMessage(AIChatRole.User, [listRequest.CreateResponse(approved: true, reason: null)]),
+            ],
+            new AICompletionContext
+            {
+                ChatDeploymentName = DeploymentName,
+            },
+            TestContext.Current.CancellationToken);
+
+        // list_items requires an approval by now, so the approval the resume gave itself was turned into a rejection.
+        Assert.Equal(0, listCalls);
+        Assert.Contains("so the call was not run", clientContext.Handler.RequestBody);
+    }
 #pragma warning restore MEAI001
 
     /// <summary>

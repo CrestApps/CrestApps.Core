@@ -172,6 +172,9 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
 
             var prompts = GetPrompts(messages, context);
 
+            // A call that needed no approval when its round paused is not run unasked once its tool requires one.
+            ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(prompts, chatOptions.Tools);
+
             var response = await chatClient.GetResponseAsync(prompts, chatOptions, cancellationToken);
 
             foreach (var message in response.Messages)
@@ -230,6 +233,9 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
         var chatClient = await BuildClientAsync(deployment, context, chatOptions);
 
         var prompts = GetPrompts(messages, context);
+
+        // A call that needed no approval when its round paused is not run unasked once its tool requires one.
+        ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(prompts, chatOptions.Tools);
 
         var startTimestamp = Stopwatch.GetTimestamp();
         var receivedText = false;

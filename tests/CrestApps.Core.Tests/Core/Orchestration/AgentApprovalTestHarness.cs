@@ -26,7 +26,8 @@ namespace CrestApps.Core.Tests.Core.Orchestration;
 /// Runs an assistant that delegates to an agent through the real pipeline (the default orchestrator, the tool
 /// registry, the tool materializer, a named completion client and the function-invoking chat client), with a
 /// scripted model in place of a provider. The agent has a tool that reads (<c>list_items</c>) and a destructive tool
-/// (<c>delete_item</c>), which requires an approval because of its kind, so an approval policy can lower it.
+/// (<c>delete_item</c>), which requires an approval because of its kind, so an approval policy can lower it. A harness
+/// can make <c>list_items</c> require an approval of its own, which no approval policy lowers.
 /// </summary>
 internal sealed class AgentApprovalTestHarness : IDisposable
 {
@@ -39,7 +40,11 @@ internal sealed class AgentApprovalTestHarness : IDisposable
 
     private readonly ServiceProvider _services;
 
-    public AgentApprovalTestHarness()
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AgentApprovalTestHarness"/> class.
+    /// </summary>
+    /// <param name="listRequiresApproval">Whether <c>list_items</c> requires an approval of its own, whatever the approval policy says.</param>
+    public AgentApprovalTestHarness(bool listRequiresApproval = false)
     {
         var services = new ServiceCollection();
 
@@ -47,7 +52,13 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
 
-        services.AddCoreAITool<ListItemsTool>(ListItemsTool.TheName).Selectable();
+        var listTool = services.AddCoreAITool<ListItemsTool>(ListItemsTool.TheName).Selectable();
+
+        if (listRequiresApproval)
+        {
+            listTool.RequireApproval();
+        }
+
         services.AddCoreAITool<DeleteItemTool>(DeleteItemTool.TheName).AsDestructive().Selectable();
 
         var agent = new AIProfile

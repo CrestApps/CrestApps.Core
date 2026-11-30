@@ -46,7 +46,8 @@ public sealed class ChatTurnToolCall
     /// Gets or sets a value indicating whether the call needs no approval of its own. Such a call waits only because
     /// another call of its round waits for an approval: once one call of a round requires an approval, every call of
     /// the round is asked about. No approval request is shown for it, and the run that resumes approves it, whatever
-    /// the person answered about the other call, because alone in its round it would have run.
+    /// the person answered about the other call, because alone in its round it would have run. When its tool requires
+    /// an approval by the time the run resumes, the call is rejected instead, and not run.
     /// </summary>
     public bool NeedsNoApproval { get; set; }
 

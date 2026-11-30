@@ -10,10 +10,18 @@ namespace CrestApps.Core.AI.Tooling;
 /// resumes approve them itself.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A request is marked where it is made, from the tools of that very request: an agent has tools of its own, so the
 /// name of a tool does not say whether a call to it needs an approval. Only a call to a function the server runs, and
 /// that does not require an approval, is marked. Any other request, including one for a tool the client runs, a tool
 /// the request does not offer, or a name that more than one kind of tool of the request shares, keeps asking.
+/// </para>
+/// <para>
+/// The run that resumes checks the marked calls again against its own tools: a call whose tool requires an approval by
+/// then is rejected, not run, so a call never runs unasked once its tool asks. A completion client that runs tools calls
+/// <see cref="MarkCallsThatNeedNoApproval"/> on what it returns and <see cref="RejectApprovalsThatNowNeedAPerson"/> on
+/// what it receives.
+/// </para>
 /// </remarks>
 public static class ToolApprovalRequests
 {
@@ -21,6 +29,12 @@ public static class ToolApprovalRequests
     /// The key of the additional property that marks a request whose call needs no approval of its own.
     /// </summary>
     public const string NeedsNoApprovalProperty = "crestapps.needs_no_approval";
+
+    /// <summary>
+    /// The reason given to the model for a call that needed no approval when its round paused, and whose tool requires
+    /// one by the time the run resumes.
+    /// </summary>
+    public const string NowRequiresApprovalReason = "This tool now requires a person's approval, so the call was not run.";
 
     /// <summary>
     /// Marks each tool approval request among the contents whose call is to a function of <paramref name="tools"/>
@@ -44,17 +58,86 @@ public static class ToolApprovalRequests
                 continue;
             }
 
-            var namedTools = tools
-                .Where(tool => string.Equals(tool.Name, call.Name, StringComparison.Ordinal))
-                .ToArray();
+            var namedTools = GetToolsNamed(tools, call.Name);
 
-            if (namedTools.Length == 0 || !namedTools.All(tool => tool is AIFunction && tool.GetService<ApprovalRequiredAIFunction>() is null))
+            if (namedTools.Length == 0 || !AreFunctionsThatNeedNoApproval(namedTools))
             {
                 continue;
             }
 
             request.AdditionalProperties ??= new AdditionalPropertiesDictionary();
             request.AdditionalProperties[NeedsNoApprovalProperty] = true;
+        }
+    }
+
+    /// <summary>
+    /// Creates the approval request that the run that resumes answers itself for a call that needed no approval of its
+    /// own when its round paused. The request is marked, so <see cref="RejectApprovalsThatNowNeedAPerson"/> can check the
+    /// call again against the tools of the run that resumes.
+    /// </summary>
+    /// <param name="requestId">The id of the request.</param>
+    /// <param name="call">The tool call.</param>
+    /// <returns>The marked approval request.</returns>
+    public static ToolApprovalRequestContent CreateRequestForCallThatNeedsNoApproval(string requestId, FunctionCallContent call)
+    {
+        return new ToolApprovalRequestContent(requestId, call)
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [NeedsNoApprovalProperty] = true,
+            },
+        };
+    }
+
+    /// <summary>
+    /// Rejects each approval that the run that resumes gave itself to a marked call (see
+    /// <see cref="CreateRequestForCallThatNeedsNoApproval"/>) when a tool of the call's name, in the tools of the run that
+    /// resumes, requires an approval or is one the client runs. The call is not run, the model reads
+    /// <see cref="NowRequiresApprovalReason"/>, and a person is asked when the model calls the tool again. An approval a
+    /// person gave is left as it is.
+    /// </summary>
+    /// <param name="messages">The messages of the run that resumes. A rejection replaces the approval in its message.</param>
+    /// <param name="tools">The tools of the run that resumes.</param>
+    public static void RejectApprovalsThatNowNeedAPerson(IEnumerable<ChatMessage> messages, IEnumerable<AITool> tools)
+    {
+        if (messages is null || tools is null)
+        {
+            return;
+        }
+
+        var history = messages.Where(message => message is not null).ToArray();
+        var markedRequests = new Dictionary<string, ToolApprovalRequestContent>(StringComparer.Ordinal);
+
+        foreach (var request in history.SelectMany(message => message.Contents).OfType<ToolApprovalRequestContent>())
+        {
+            if (request.ToolCall is FunctionCallContent && NeedsNoApproval(request))
+            {
+                markedRequests.TryAdd(request.RequestId, request);
+            }
+        }
+
+        if (markedRequests.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var message in history)
+        {
+            for (var index = 0; index < message.Contents.Count; index++)
+            {
+                if (message.Contents[index] is not ToolApprovalResponseContent { Approved: true } response ||
+                    !markedRequests.TryGetValue(response.RequestId, out var request))
+                {
+                    continue;
+                }
+
+                var namedTools = GetToolsNamed(tools, ((FunctionCallContent)request.ToolCall).Name);
+
+                if (namedTools.Length > 0 && !AreFunctionsThatNeedNoApproval(namedTools))
+                {
+                    message.Contents[index] = request.CreateResponse(approved: false, reason: NowRequiresApprovalReason);
+                }
+            }
         }
     }
 
@@ -68,6 +151,29 @@ public static class ToolApprovalRequests
         return request?.AdditionalProperties is not null &&
             request.AdditionalProperties.TryGetValue(NeedsNoApprovalProperty, out var value) &&
             value is true;
+    }
+
+    /// <summary>
+    /// Gets the tools that have the given name.
+    /// </summary>
+    /// <param name="tools">The tools.</param>
+    /// <param name="name">The name.</param>
+    /// <returns>The tools of that name.</returns>
+    private static AITool[] GetToolsNamed(IEnumerable<AITool> tools, string name)
+    {
+        return tools
+            .Where(tool => string.Equals(tool.Name, name, StringComparison.Ordinal))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Determines whether each tool is a function the server runs that does not require an approval.
+    /// </summary>
+    /// <param name="tools">The tools.</param>
+    /// <returns><see langword="true"/> when no tool asks a person or is one the client runs.</returns>
+    private static bool AreFunctionsThatNeedNoApproval(IEnumerable<AITool> tools)
+    {
+        return tools.All(tool => tool is AIFunction && tool.GetService<ApprovalRequiredAIFunction>() is null);
     }
 #pragma warning restore MEAI001
 }

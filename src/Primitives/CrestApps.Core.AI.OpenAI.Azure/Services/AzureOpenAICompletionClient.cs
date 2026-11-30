@@ -132,11 +132,16 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             return await CompleteWithResponsesApiAsync(messages, context, deployment, connectionProperties, requestOptions, cancellationToken);
         }
 
-        // The messages may be enumerable only once: the conversion reads them, and the last one is kept for the
-        // approval answers a resumed run ends with.
+        // The messages may be enumerable only once: the conversion reads them, and the last two are kept for the
+        // approval requests and answers a resumed run ends with.
+        var previousMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var lastMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var azureMessages = AzureOpenAIChatMessageConverter.Convert(
-            TrackLast(messages, message => lastMessage = message),
+            TrackLast(messages, message =>
+            {
+                previousMessage = lastMessage;
+                lastMessage = message;
+            }),
             context.PastMessagesCount);
         var prompts = GetPrompts(context, azureMessages);
         var connectionName = deployment.ConnectionName;
@@ -154,7 +159,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             // the turn. The calls and results of those rounds are returned, so the caller sees them.
             var toolMessages = new List<Microsoft.Extensions.AI.ChatMessage>();
 
-            foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(lastMessage, prompts, allFunctions))
+            foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(previousMessage, lastMessage, prompts, allFunctions))
             {
                 toolMessages.Add(new Microsoft.Extensions.AI.ChatMessage(resumedUpdate.Role ?? Microsoft.Extensions.AI.ChatRole.Assistant, resumedUpdate.Contents));
             }
@@ -312,11 +317,16 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             yield break;
         }
 
-        // The messages may be enumerable only once: the conversion reads them, and the last one is kept for the
-        // approval answers a resumed run ends with.
+        // The messages may be enumerable only once: the conversion reads them, and the last two are kept for the
+        // approval requests and answers a resumed run ends with.
+        var previousMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var lastMessage = default(Microsoft.Extensions.AI.ChatMessage);
         var azureMessages = AzureOpenAIChatMessageConverter.Convert(
-            TrackLast(messages, message => lastMessage = message),
+            TrackLast(messages, message =>
+            {
+                previousMessage = lastMessage;
+                lastMessage = message;
+            }),
             context.PastMessagesCount);
         var connectionName = deployment.ConnectionName;
         var azureClient = GetChatClient(connection);
@@ -330,7 +340,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
 
         // A run that resumes after a person answered tool approvals runs the approved calls (and records the
         // rejected ones) first, the way the function-invoking chat client does.
-        foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(lastMessage, prompts, allFunctions))
+        foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(previousMessage, lastMessage, prompts, allFunctions))
         {
             yield return resumedUpdate;
         }
@@ -659,14 +669,18 @@ omit optional fields, or split the operation into multiple smaller calls.
 
     /// <summary>
     /// Runs the tool calls a person approved, and records the ones they rejected, when the messages end with the
-    /// answers to tool approvals: adds the calls and their results to the prompts, and returns them as updates.
+    /// answers to tool approvals: adds the calls and their results to the prompts, and returns them as updates. An
+    /// approval the run gave itself to a call that needed none when its round paused is rejected first when the call's
+    /// tool requires an approval by now (see <see cref="ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson"/>).
     /// </summary>
+    /// <param name="previous">The framework message before the last one, which holds the approval requests.</param>
     /// <param name="last">The last framework message of the request.</param>
     /// <param name="prompts">The prompts of the request.</param>
     /// <param name="functions">The functions the request offers.</param>
     /// <returns>The updates for the calls and their results, or none.</returns>
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
     private async Task<List<Microsoft.Extensions.AI.ChatResponseUpdate>> ProcessApprovalResponsesAsync(
+        Microsoft.Extensions.AI.ChatMessage previous,
         Microsoft.Extensions.AI.ChatMessage last,
         List<ChatMessage> prompts,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
@@ -677,6 +691,8 @@ omit optional fields, or split the operation into multiple smaller calls.
         {
             return updates;
         }
+
+        ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson([previous, last], functions);
 
         var responses = last.Contents
             .OfType<Microsoft.Extensions.AI.ToolApprovalResponseContent>()
@@ -706,7 +722,12 @@ omit optional fields, or split the operation into multiple smaller calls.
 
             if (!responses[index].Approved)
             {
-                const string rejected = "Tool call invocation was rejected by the approver and must not be retried.";
+                const string rejectedByTheApprover = "Tool call invocation was rejected by the approver and must not be retried.";
+
+                // A rejection that gives a reason (a call whose tool requires an approval by now) tells the model why.
+                var rejected = string.IsNullOrWhiteSpace(responses[index].Reason)
+                    ? rejectedByTheApprover
+                    : responses[index].Reason;
 
                 prompts.Add(new ToolChatMessage(toolCall.Id, rejected));
                 results.Add(new Microsoft.Extensions.AI.FunctionResultContent(toolCall.Id, rejected));

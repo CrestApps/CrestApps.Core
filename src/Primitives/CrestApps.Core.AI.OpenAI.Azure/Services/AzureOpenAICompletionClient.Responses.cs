@@ -37,7 +37,12 @@ public sealed partial class AzureOpenAICompletionClient
         {
             var chatClient = await CreateResponsesChatClientAsync(deployment);
             var chatOptions = GetResponsesOptions(context, requestOptions);
-            var response = await chatClient.GetResponseAsync(GetResponsesPrompts(messages, context), chatOptions, cancellationToken);
+            var prompts = GetResponsesPrompts(messages, context);
+
+            // A call that needed no approval when its round paused is not run unasked once its tool requires one.
+            ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(prompts, chatOptions.Tools);
+
+            var response = await chatClient.GetResponseAsync(prompts, chatOptions, cancellationToken);
 
             foreach (var message in response.Messages)
             {
@@ -62,11 +67,15 @@ public sealed partial class AzureOpenAICompletionClient
     {
         var chatClient = await CreateResponsesChatClientAsync(deployment);
         var chatOptions = GetResponsesOptions(context, requestOptions);
+        var prompts = GetResponsesPrompts(messages, context);
         var startTimestamp = Stopwatch.GetTimestamp();
         var receivedText = false;
 
+        // A call that needed no approval when its round paused is not run unasked once its tool requires one.
+        ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(prompts, chatOptions.Tools);
+
         await using var updates = chatClient
-            .GetStreamingResponseAsync(GetResponsesPrompts(messages, context), chatOptions, cancellationToken)
+            .GetStreamingResponseAsync(prompts, chatOptions, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
 
         while (true)

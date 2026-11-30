@@ -67,6 +67,38 @@ public sealed class ToolApprovalRequestsTests
     }
 
     /// <summary>
+    /// Verifies that the approval the run gave itself to a marked call is replaced with a rejection when the call's tool
+    /// now requires an approval, and that a marked call whose tool still needs none, and an approval a person gave,
+    /// stay approved.
+    /// </summary>
+    [Fact]
+    public void RejectApprovalsThatNowNeedAPerson_RejectsOnlyAMarkedCallWhoseToolNowAsks()
+    {
+        var nowAsks = ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval("call-send_email", new FunctionCallContent("call-send_email", "send_email"));
+        var stillNeedsNone = ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval("call-list_items", new FunctionCallContent("call-list_items", "list_items"));
+        var askedAbout = CreateRequest("delete_item");
+        var messages = new List<ChatMessage>
+        {
+            new(ChatRole.Assistant, [nowAsks, stillNeedsNone, askedAbout]),
+            new(ChatRole.User, [nowAsks.CreateResponse(approved: true, reason: null), stillNeedsNone.CreateResponse(approved: true, reason: null), askedAbout.CreateResponse(approved: true, reason: null)]),
+        };
+
+        ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(
+            messages,
+            [
+                new ApprovalRequiredAIFunction(AIFunctionFactory.Create(() => "Sent.", "send_email")),
+                AIFunctionFactory.Create(() => "Items: 7, 8", "list_items"),
+                new ApprovalRequiredAIFunction(AIFunctionFactory.Create(() => "Deleted.", "delete_item")),
+            ]);
+
+        var responses = messages[1].Contents.OfType<ToolApprovalResponseContent>().ToList();
+
+        Assert.Equal([false, true, true], responses.Select(response => response.Approved));
+        Assert.Equal("call-send_email", responses[0].RequestId);
+        Assert.Equal(ToolApprovalRequests.NowRequiresApprovalReason, responses[0].Reason);
+    }
+
+    /// <summary>
     /// Verifies that nothing is marked when the request offered no tools, so every call keeps asking.
     /// </summary>
     [Fact]

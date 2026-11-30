@@ -325,6 +325,62 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact]
+    public async Task ACallThatNeededNoApproval_IsRejected_WhenItsToolRequiresOneByTheTimeTheRunResumes()
+    {
+        using var harness = new AgentApprovalTestHarness(listRequiresApproval: true)
+        {
+            AssistantRunsTheTools = true,
+            AssistantRunsToolsWithoutAsking = true,
+        };
+        harness.Model.ListsAndDeletesInOneRound = true;
+
+        var paused = await RunFirstTurnAsync(harness);
+
+        // The profile runs delete_item without asking, so only list_items, which always asks, gets a card.
+        var outcome = Assert.IsType<RunFinishedInterruptOutcome>(Assert.IsType<RunFinishedEvent>(paused.Events[^1]).Outcome);
+
+        Assert.Equal([AgentApprovalTestHarness.ListItemsTool.TheName], outcome.Interrupts.Select(GetToolName));
+        Assert.True(paused.Activity.ToolCalls.Single(call => call.CallId == AgentApprovalTestHarness.DeleteCallId).NeedsNoApproval);
+
+        // While the card waits, the profile is switched to ask before a destructive tool runs.
+        harness.AssistantRunsToolsWithoutAsking = false;
+
+        await ResumeAsync(harness, paused, approved: true);
+
+        // list_items runs, as the person allowed. delete_item now requires an approval, so it is not run unasked; the
+        // model reads why, and a person is asked when it calls the tool again.
+        Assert.Equal(1, harness.ListTool.CallCount);
+        Assert.Equal(0, harness.DeleteTool.CallCount);
+        Assert.Contains(ToolApprovalRequests.NowRequiresApprovalReason, FindResult(harness.Model.AgentRequests[^1], AgentApprovalTestHarness.DeleteCallId));
+    }
+
+    [Fact]
+    public async Task ACallThatNeededNoApproval_InsideAnAgent_IsRejected_WhenItsToolRequiresOneByTheTimeTheAgentResumes()
+    {
+        using var harness = new AgentApprovalTestHarness(listRequiresApproval: true) { AssistantRunsToolsWithoutAsking = true };
+        harness.AgentContexts.RunsToolsWithoutAsking = true;
+        harness.Model.ListsAndDeletesInOneRound = true;
+
+        var paused = await RunFirstTurnAsync(harness);
+
+        // Both profiles run delete_item without asking, so only list_items, which always asks, gets a card.
+        var outcome = Assert.IsType<RunFinishedInterruptOutcome>(Assert.IsType<RunFinishedEvent>(paused.Events[^1]).Outcome);
+
+        Assert.Equal([AgentApprovalTestHarness.ListItemsTool.TheName], outcome.Interrupts.Select(GetToolName));
+        Assert.True(Assert.Single(paused.Activity.AgentRuns).ToolCalls.Single(call => call.CallId == AgentApprovalTestHarness.DeleteCallId).NeedsNoApproval);
+
+        // While the card waits, the agent's profile is switched to ask before a destructive tool runs.
+        harness.AgentContexts.RunsToolsWithoutAsking = false;
+
+        await ResumeAsync(harness, paused, approved: true);
+
+        // The agent runs list_items, as the person allowed, but not delete_item, which now requires an approval.
+        Assert.Equal(1, harness.ListTool.CallCount);
+        Assert.Equal(0, harness.DeleteTool.CallCount);
+        Assert.Contains(ToolApprovalRequests.NowRequiresApprovalReason, FindResult(harness.Model.AgentRequests[^1], AgentApprovalTestHarness.DeleteCallId));
+    }
+
+    [Fact]
     public void TheResume_ApprovesACallThatNeedsNoApproval_WhateverTheClientSends()
     {
         var activity = new ChatTurnToolActivity
@@ -353,6 +409,12 @@ public sealed class AgentToolApprovalTests
         Assert.Equal(
             [("list-1", true), ("ficc_delete-1", false)],
             history[^1].Contents.OfType<ToolApprovalResponseContent>().Select(response => (response.RequestId, response.Approved)));
+
+        // Only the request the server answered itself is marked, so the completion client can check it again against
+        // the tools of the run that resumes.
+        Assert.Equal(
+            [("list-1", true), ("ficc_delete-1", false)],
+            history[^2].Contents.OfType<ToolApprovalRequestContent>().Select(request => (request.RequestId, ToolApprovalRequests.NeedsNoApproval(request))));
 
         // Once list_items ran, the answers stand: answering again could run it twice.
         Assert.False(ChatTurnResume.HaveApprovedCallsStarted(activity, [], scope.Context));
