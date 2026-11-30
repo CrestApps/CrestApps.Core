@@ -32,6 +32,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Options;
 
@@ -165,7 +166,7 @@ public static class ServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Scoped<INamedSourceCatalogSource<AIProviderConnection>, ConfigurationAIProviderConnectionSource>());
 
         services.TryAddSingleton<IAITextNormalizer, DefaultAITextNormalizer>();
-        services.TryAddScoped<IOAuth2TokenService, DefaultOAuth2TokenService>();
+        services.AddCoreAIOAuth2TokenService();
         services.TryAddScoped<IConnectionAuthHeaderBuilder, DefaultConnectionAuthHeaderBuilder>();
         services.TryAddScoped<IAIProfileManager, DefaultAIProfileManager>();
         services.TryAddScoped<INamedCatalogManager<AIProfile>>(sp => sp.GetRequiredService<IAIProfileManager>());
@@ -193,6 +194,28 @@ public static class ServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Scoped<ICatalogEntryHandler<AIProviderConnection>, AIProviderConnectionCatalogHandler>());
 
         services.AddCoreAIDeploymentCapabilities();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the OAuth 2.0 token service that AI connections and MCP clients use to authenticate. Token requests do not
+    /// follow redirects, because the request form carries the client credential. A host can configure the
+    /// <see cref="DefaultOAuth2TokenService.HttpClientName"/> client before or after this call: a primary handler it sets
+    /// is kept, with its redirects turned off. A host replaces <see cref="IOAuth2MtlsHandlerFactory"/> to control how
+    /// mutual TLS token requests connect.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    public static IServiceCollection AddCoreAIOAuth2TokenService(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddMemoryCache();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddHttpClient(DefaultOAuth2TokenService.HttpClientName);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<HttpClientFactoryOptions>, OAuth2TokenHttpClientOptionsSetup>());
+        services.TryAddSingleton<IOAuth2MtlsHandlerFactory, DefaultOAuth2MtlsHandlerFactory>();
+        services.TryAddScoped<IOAuth2TokenService, DefaultOAuth2TokenService>();
 
         return services;
     }

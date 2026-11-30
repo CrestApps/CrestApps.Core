@@ -56,6 +56,7 @@ The MCP client framework:
 |---------|---------------|----------|---------|
 | `McpService` | — | Scoped | Creates MCP clients for configured connections |
 | `IOAuth2TokenService` | `DefaultOAuth2TokenService` | Scoped | OAuth2 token acquisition and caching |
+| `IOAuth2MtlsHandlerFactory` | `DefaultOAuth2MtlsHandlerFactory` | Singleton | Creates the handler for mTLS token requests |
 | `IMcpMetadataPromptGenerator` | `DefaultMcpMetadataPromptGenerator` | Singleton | Builds prompt text from remote MCP metadata |
 | `IMcpCapabilityEmbeddingCacheProvider` | `InMemoryMcpCapabilityEmbeddingCacheProvider` | Singleton | Caches capability embeddings for hybrid MCP resolution |
 | `IMcpServerMetadataCacheProvider` | `DefaultMcpServerMetadataProvider` | Scoped | Loads and caches remote MCP server metadata |
@@ -186,6 +187,38 @@ public interface IOAuth2TokenService
 ```
 
 The default implementation (`DefaultOAuth2TokenService`) caches tokens in `IMemoryCache` with a 60-second expiration buffer to prevent token expiry during active requests.
+
+Token requests do not follow redirects, because the request form carries the client credential. A token endpoint that answers with a redirect fails, and the error log names the address it redirected to. Configure that address as the token endpoint.
+
+The client credentials and private key JWT requests go through the named `HttpClient` `DefaultOAuth2TokenService.HttpClientName`. Configure that client to control where they connect, before or after the token service is registered. A primary handler you set for it is kept, with redirects turned off. That works for a `SocketsHttpHandler` or an `HttpClientHandler`, also when it is wrapped in a `DelegatingHandler`. Any other primary handler is left as it is and a warning is logged once, so make sure it does not follow redirects. The same happens to a handler instance that already sent a request with redirects turned on, because its settings can no longer change.
+
+The mTLS request presents a client certificate, so it gets a new handler for each request from `IOAuth2MtlsHandlerFactory`, not from `IHttpClientFactory`. Settings you apply to every client with `ConfigureHttpClientDefaults` do not reach it. The default, `DefaultOAuth2MtlsHandlerFactory`, returns a `SocketsHttpHandler` that presents the certificate whenever the server asks for one and does not follow redirects. Register your own factory to control where mTLS requests connect. It must return a new handler on each call, because the token service disposes it after the request:
+
+```csharp
+public sealed class GuardedOAuth2MtlsHandlerFactory : IOAuth2MtlsHandlerFactory
+{
+    public HttpMessageHandler CreateHandler(X509Certificate2 clientCertificate)
+    {
+        return new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            SslOptions =
+            {
+                ClientCertificates = [clientCertificate],
+                LocalCertificateSelectionCallback = (_, _, _, _, _) => clientCertificate,
+            },
+            ConnectCallback = ConnectToAllowedAddressAsync,
+        };
+    }
+}
+
+builder.Services.AddSingleton<IOAuth2MtlsHandlerFactory, GuardedOAuth2MtlsHandlerFactory>();
+```
+
+`ConnectToAllowedAddressAsync` stands for your own callback that resolves the host, refuses addresses it should not reach, and opens the socket. The certificate selection callback offers the certificate whatever certificate authorities the server lists. Without it, the TLS stack skips a certificate whose chain does not reach a listed authority, such as a self-signed one.
+
+`UseProxy = false` keeps the request off a proxy set for the machine, such as `HTTPS_PROXY` or the Windows system proxy. Through a proxy, `ConnectCallback` sees only the proxy's address, never the token endpoint's, so the check would pass whatever the endpoint is. If token requests have to go through a proxy, enforce the allowed addresses at the proxy. The same applies to a `ConnectCallback` you set on the named client.
 
 ## Connection Management
 
