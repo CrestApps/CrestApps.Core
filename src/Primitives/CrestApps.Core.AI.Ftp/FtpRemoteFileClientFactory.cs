@@ -57,9 +57,7 @@ public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
             throw new InvalidOperationException(violation);
         }
 
-        var port = metadata.Port ?? 21;
-        var address = await _egressPolicy.ResolveAsync(metadata.Host, port, cancellationToken);
-        var client = new PinnedAddressFtpClient(metadata.Host, port, address);
+        var client = await PinnedAddressFtpClient.CreateAsync(metadata.Host, metadata.Port ?? 21, _egressPolicy, cancellationToken);
 
         if (!string.IsNullOrEmpty(metadata.Username))
         {

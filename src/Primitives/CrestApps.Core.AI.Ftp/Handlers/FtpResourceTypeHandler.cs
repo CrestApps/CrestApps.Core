@@ -84,10 +84,7 @@ public sealed class FtpResourceTypeHandler : RemoteFileResourceHandlerBase<FtpCo
             }
         }
 
-        var port = metadata.Port ?? 21;
-        var address = await _egressPolicy.ResolveAsync(host, port, cancellationToken);
-
-        using var client = new PinnedAddressFtpClient(host, port, address);
+        using var client = await PinnedAddressFtpClient.CreateAsync(host, metadata.Port ?? 21, _egressPolicy, cancellationToken);
 
         if (!string.IsNullOrEmpty(metadata.Username))
         {

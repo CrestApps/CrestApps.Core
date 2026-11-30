@@ -57,9 +57,11 @@ get the same behavior by deriving from `RemoteFileResourceHandlerBase<TMetadata>
 
 ### Which address a remote read connects to
 
-The FTP and SFTP handlers connect to the address `IRemoteFileEgressPolicy` returns for the stored host, not to the host
-name, and an FTP passive data connection stays on that address whatever the server's answer names. A host limits where
-these reads can go by registering its own policy; see
+The FTP and SFTP handlers connect to the addresses `IRemoteFileEgressPolicy` returns for the stored host, not to the
+host name, and an FTP passive data connection stays on the address the control connection opened, whatever the server's
+answer names. When the policy refuses the connection, the read answers "This application does not allow FTP connections
+to this server." (or SFTP), and the policy's own message only goes to the log. A host limits where these reads can go
+by registering a policy; see
 [Which address a connection opens](../data-sources/file-source-connectors.md#which-address-a-connection-opens).
 
 ### Knowledge figures

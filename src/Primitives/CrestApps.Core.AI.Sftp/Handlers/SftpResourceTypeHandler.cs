@@ -69,7 +69,7 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
             return "No authentication method provided. Please provide a password or private key.";
         }
 
-        return SftpConnectionInfoFactory.GetProxyViolation(metadata);
+        return SftpConnector.GetProxyViolation(metadata);
     }
 
     /// <inheritdoc />
@@ -104,28 +104,27 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
             throw new InvalidOperationException("No authentication method could be read from the stored credentials.");
         }
 
-        var connectionInfo = await SftpConnectionInfoFactory.CreateAsync(metadata, host, proxyPassword, authMethods.ToArray(), _egressPolicy, _logger, cancellationToken);
+        var connectionInfos = await SftpConnector.CreateConnectionInfosAsync(metadata, host, proxyPassword, authMethods.ToArray(), _egressPolicy, cancellationToken);
 
-        if (metadata.ConnectionTimeout is > 0)
+        foreach (var connectionInfo in connectionInfos)
         {
-            connectionInfo.Timeout = TimeSpan.FromSeconds(metadata.ConnectionTimeout.Value);
+            if (metadata.ConnectionTimeout is > 0)
+            {
+                connectionInfo.Timeout = TimeSpan.FromSeconds(metadata.ConnectionTimeout.Value);
+            }
+
+            if (metadata.KeepAliveInterval is > 0)
+            {
+                connectionInfo.ChannelCloseTimeout = TimeSpan.FromSeconds(metadata.KeepAliveInterval.Value);
+            }
         }
 
-        if (metadata.KeepAliveInterval is > 0)
-        {
-            connectionInfo.ChannelCloseTimeout = TimeSpan.FromSeconds(metadata.KeepAliveInterval.Value);
-        }
-
-        using var client = new SftpClient(connectionInfo);
-
-        SftpHostKeys.Require(client, metadata.HostKeyFingerprint);
+        using var client = await Task.Run(() => SftpConnector.Connect(connectionInfos, metadata.HostKeyFingerprint), cancellationToken);
 
         if (metadata.KeepAliveInterval is > 0)
         {
             client.KeepAliveInterval = TimeSpan.FromSeconds(metadata.KeepAliveInterval.Value);
         }
-
-        await Task.Run(client.Connect, cancellationToken);
 
         try
         {

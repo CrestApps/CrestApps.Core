@@ -172,23 +172,35 @@ not verified. Both sample hosts have a field for it.
 
 ### Which address a connection opens
 
-An FTP or SFTP connection asks `IRemoteFileEgressPolicy` for the address of its stored host, once, and connects to that
-address only; neither client looks the name up again, so a name that changes its answer after the check cannot move the
-connection somewhere else. The same holds for the MCP resource handlers.
+An FTP or SFTP connection asks `IRemoteFileEgressPolicy` for the addresses of its stored host, once, and connects only to
+those, trying each in order. Neither client looks the name up again, so a name that changes its answer after the check
+cannot move the connection somewhere else. The same holds for the MCP resource handlers.
 
-- **FTP** opens every passive data connection to that address too, whatever address the server names in its `PASV` or
-  `EPSV` answer; the server only chooses the port. TLS still checks the server's certificate against the host name.
+- **FTP** opens every passive data connection to the address its control connection opened, whatever address the server
+  names in its `PASV` or `EPSV` answer. The server only chooses the port, and the policy is only asked about the control
+  port. An FTP server that hands out a different address for its data connections, as some load-balanced clusters do,
+  does not work. TLS still checks the server's certificate against the host name.
 - **SFTP** is given the address, and the host key fingerprint identifies the server. A connection can go through a proxy:
   set `ProxyType` (`Socks4`, `Socks5` or `Http`), `ProxyHost` and `ProxyPort`, and `ProxyUsername` and `ProxyPassword` when
-  the proxy needs them. The policy is asked for the proxy's address as well, and the proxy is asked for the server's
-  checked address, so the server's name is resolved by the host, not by the proxy. A proxy type without a proxy host and
-  port is refused, and an unknown proxy type is logged and the connection is made without a proxy.
+  the proxy needs them. The policy is asked for the proxy's addresses as well. The host resolves the server's name itself
+  and asks the proxy for a checked address, never the name. A proxy that is there to reach names the host cannot resolve
+  does not work, and a proxy's rules about host names never see the name. A SOCKS4 proxy is only asked for an IPv4
+  address. A proxy type that is not one of these, or one without a proxy host and port, is refused.
 
-The default policy, `DefaultRemoteFileEgressPolicy`, resolves the name and allows any address; a name with several
-addresses is connected through the first one the resolver returns. When people who are not administrators can edit file
-sources or MCP resources, a host usually keeps these connections off its own network. It registers its own policy, which
-resolves the name, checks the address and port, and throws to refuse the connection. This one allows only the host's
-known file servers:
+The default policy, `DefaultRemoteFileEgressPolicy`, resolves the name and allows every address. When people who are not
+administrators can edit file sources or MCP resources, a host usually keeps these connections off its own network.
+`PublicRemoteFileEgressPolicy` allows only public internet addresses. It refuses loopback, private, shared
+(`100.64.0.0/10`), link-local (`169.254.0.0/16`, `fe80::/10`), unique local (`fc00::/7`), multicast and reserved
+addresses, and checks an IPv4-mapped IPv6 address as IPv4:
+
+```csharp
+services.AddSingleton<IRemoteFileEgressPolicy, PublicRemoteFileEgressPolicy>();
+```
+
+A host with other rules registers its own policy. It resolves the name, keeps the addresses it allows, and throws
+`RemoteFileEgressDeniedException` when none are left. An MCP read then answers that the connection is not allowed; the
+exception's own message only goes to the log, so it may name addresses. This one allows only the host's known file
+servers:
 
 ```csharp
 public sealed class KnownFileServersEgressPolicy : IRemoteFileEgressPolicy
@@ -197,29 +209,26 @@ public sealed class KnownFileServersEgressPolicy : IRemoteFileEgressPolicy
 
     private readonly DefaultRemoteFileEgressPolicy _resolver = new();
 
-    public async Task<IPAddress> ResolveAsync(string host, int port, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<IPAddress>> ResolveAsync(string host, int port, CancellationToken cancellationToken = default)
     {
-        var address = await _resolver.ResolveAsync(host, port, cancellationToken);
+        var addresses = await _resolver.ResolveAsync(host, port, cancellationToken);
 
-        if (address.IsIPv4MappedToIPv6)
+        var allowed = addresses
+            .Select(address => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address)
+            .Where(_allowed.Contains)
+            .ToArray();
+
+        if (allowed.Length == 0)
         {
-            address = address.MapToIPv4();
+            throw new RemoteFileEgressDeniedException($"Connections to '{host}' are not allowed.");
         }
 
-        if (!_allowed.Contains(address))
-        {
-            throw new InvalidOperationException($"Connections to '{host}' are not allowed.");
-        }
-
-        return address;
+        return allowed;
     }
 }
 
 services.AddSingleton<IRemoteFileEgressPolicy, KnownFileServersEgressPolicy>();
 ```
-
-A policy that allows the internet instead must refuse loopback, private, link-local (`169.254.0.0/16`, `fe80::/10`) and
-shared (`100.64.0.0/10`) addresses, and compare an IPv4-mapped IPv6 address as IPv4.
 
 ## What counts as changed
 

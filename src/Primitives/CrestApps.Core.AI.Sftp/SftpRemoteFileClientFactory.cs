@@ -72,37 +72,23 @@ public sealed class SftpRemoteFileClientFactory : IRemoteFileClientFactory
             authenticationMethod = new PasswordAuthenticationMethod(metadata.Username, password ?? string.Empty);
         }
 
-        var connectionInfo = await SftpConnectionInfoFactory.CreateAsync(
+        var connectionInfos = await SftpConnector.CreateConnectionInfosAsync(
             metadata,
             metadata.Host,
             Unprotect(metadata.ProxyPassword, source.ItemId),
             [authenticationMethod],
             _egressPolicy,
-            _logger,
             cancellationToken);
 
         if (metadata.ConnectionTimeout is > 0)
         {
-            connectionInfo.Timeout = TimeSpan.FromSeconds(metadata.ConnectionTimeout.Value);
+            foreach (var connectionInfo in connectionInfos)
+            {
+                connectionInfo.Timeout = TimeSpan.FromSeconds(metadata.ConnectionTimeout.Value);
+            }
         }
 
-        var client = new SftpClient(connectionInfo);
-
-        SftpHostKeys.Require(client, metadata.HostKeyFingerprint);
-
-        try
-        {
-            client.Connect();
-        }
-        catch
-        {
-            // A refused connection still leaves a client holding a socket. A background job that retries
-            // every few minutes would otherwise leak one on every attempt, for as long as the credentials
-            // stay wrong.
-            client.Dispose();
-
-            throw;
-        }
+        var client = SftpConnector.Connect(connectionInfos, metadata.HostKeyFingerprint);
 
         return new SftpRemoteFileClient(client, metadata.MaxFileBytes is > 0 ? metadata.MaxFileBytes.Value : RemoteFileLimits.DefaultMaxFileBytes);
     }
