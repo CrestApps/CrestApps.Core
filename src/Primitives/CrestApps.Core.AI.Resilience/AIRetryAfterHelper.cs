@@ -147,9 +147,15 @@ public static class AIRetryAfterHelper
     // raw response headers are read by reflection: GetRawResponse().Headers.TryGetValue(name, out value).
     private static Func<string, string> GetClientResultHeaderReader(Exception exception)
     {
+        // Match the exception type or any of its base types, so a type derived from ClientResultException is read too.
         var type = exception.GetType();
 
-        if (!string.Equals(type.Name, ClientResultExceptionName, StringComparison.Ordinal))
+        while (type is not null && !string.Equals(type.Name, ClientResultExceptionName, StringComparison.Ordinal))
+        {
+            type = type.BaseType;
+        }
+
+        if (type is null)
         {
             return null;
         }

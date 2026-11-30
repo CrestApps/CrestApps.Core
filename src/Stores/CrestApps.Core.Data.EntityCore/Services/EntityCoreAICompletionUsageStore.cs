@@ -18,6 +18,8 @@ namespace CrestApps.Core.Data.EntityCore.Services;
 /// </remarks>
 public sealed class EntityCoreAICompletionUsageStore : IAICompletionUsageStore
 {
+    private static readonly TimeSpan _writeTimeout = TimeSpan.FromSeconds(30);
+
     private readonly CrestAppsEntityDbContext _dbContext;
     private readonly IServiceScopeFactory _scopeFactory;
 
@@ -64,7 +66,11 @@ public sealed class EntityCoreAICompletionUsageStore : IAICompletionUsageStore
             InteractionId = record.InteractionId,
         });
 
-        await dbContext.SaveChangesAsync(CancellationToken.None);
+        // Bounded, so a database locked by the caller's own open transaction (a single-writer database such as SQLite)
+        // fails the write instead of hanging the AI call.
+        using var timeout = new CancellationTokenSource(_writeTimeout);
+
+        await dbContext.SaveChangesAsync(timeout.Token);
     }
 
     /// <summary>

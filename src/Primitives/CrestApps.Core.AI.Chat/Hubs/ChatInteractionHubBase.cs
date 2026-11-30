@@ -240,6 +240,28 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         await interactionManager.UpdateAsync(storedInteraction, cancellationToken: CancellationToken.None);
     }
 
+    private async Task TrySaveInteractionChangesAsync(
+        IServiceProvider services,
+        ICatalogManager<ChatInteraction> interactionManager,
+        ChatInteraction interaction,
+        AIInvocationContext invocationContext)
+    {
+        if (interactionManager is null || interaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await SaveInteractionChangesAsync(interactionManager, interaction, invocationContext);
+            await CommitChangesAsync(services);
+        }
+        catch (Exception saveException)
+        {
+            Logger.LogWarning(saveException, "The changes a handler made to the chat interaction could not be saved.");
+        }
+    }
+
     /// <summary>
     /// Resolves the deployment settings for speech services. Override in another
     /// host to read from its preferred settings source.
@@ -1787,6 +1809,9 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         var startTimestamp = Stopwatch.GetTimestamp();
         var outcome = CrestAppsTelemetry.OutcomeOk;
         string responseHandler = null;
+        ICatalogManager<ChatInteraction> turnInteractionManager = null;
+        ChatInteraction turnInteraction = null;
+        AIInvocationContext turnInvocationContext = null;
 
         try
         {
@@ -1807,6 +1832,10 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
                 return;
             }
+
+            turnInteractionManager = interactionManager;
+            turnInteraction = interaction;
+            turnInvocationContext = invocationScope.Context;
 
             if (!await AuthorizeAsync(services, interaction))
             {
@@ -1988,6 +2017,10 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         }
         catch (Exception ex)
         {
+            // A handler may have changed the interaction (for example a conversation summary that cost a model call).
+            // The turn did not reach its final save, so the change is saved here instead of being lost.
+            await TrySaveInteractionChangesAsync(services, turnInteractionManager, turnInteraction, turnInvocationContext);
+
             if (ex is OperationCanceledException || (ex is TaskCanceledException && cancellationToken.IsCancellationRequested))
             {
                 outcome = CrestAppsTelemetry.OutcomeCancelled;

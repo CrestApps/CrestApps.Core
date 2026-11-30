@@ -187,18 +187,26 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             return;
         }
 
-        try
+        // Each session is recorded on its own, so one that fails does not drop the tokens of the others.
+        foreach (var entry in usage)
         {
-            foreach (var entry in usage)
+            try
             {
                 await chatSessionEventService.RecordCompletionUsageAsync(entry.SessionId, entry.InputTokens, entry.OutputTokens, CancellationToken.None);
             }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "The tokens of a chat turn could not be added to the metrics of chat session {SessionId}.", entry.SessionId);
+            }
+        }
 
+        try
+        {
             await CommitChangesAsync(services);
         }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "The tokens of a chat turn could not be added to the chat session metrics.");
+            Logger.LogWarning(ex, "The tokens of a chat turn could not be committed to the chat session metrics.");
         }
     }
 
@@ -3028,7 +3036,10 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             var fullResponse = builder.ToString();
 
             // Validate the complete response through output security filter, then the profile's guardrails.
-            var blockedContent = await ValidateOutputAsync(services, profile, chatSession.SessionId, prompt, fullResponse, handlerContext, cancellationToken);
+            // A token that is already cancelled here means the caller left as the answer finished streaming; the answer was
+            // generated and billed, so it is still checked and saved. A caller that leaves while the check waits on a throttled
+            // guardrail model stops the check, and the answer is then not saved.
+            var blockedContent = await ValidateOutputAsync(services, profile, chatSession.SessionId, prompt, fullResponse, handlerContext, cancellationToken.IsCancellationRequested ? CancellationToken.None : cancellationToken);
 
             if (blockedContent is not null)
             {

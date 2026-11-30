@@ -21,6 +21,8 @@ namespace CrestApps.Core.Data.YesSql.Services;
 /// </remarks>
 public sealed class YesSqlAICompletionUsageStore : IAICompletionUsageStore
 {
+    private static readonly TimeSpan _writeTimeout = TimeSpan.FromSeconds(30);
+
     private readonly ISession _session;
     private readonly IStore _store;
     private readonly string _collectionName;
@@ -56,10 +58,14 @@ public sealed class YesSqlAICompletionUsageStore : IAICompletionUsageStore
     {
         ArgumentNullException.ThrowIfNull(record);
 
+        // The write ignores the caller's token but is bounded, so a database that is locked by the caller's own open
+        // transaction (a single-writer database such as SQLite) fails the write instead of hanging the AI call.
+        using var timeout = new CancellationTokenSource(_writeTimeout);
+
         await using var session = _store.CreateSession();
 
-        await session.SaveAsync(record, false, _collectionName, CancellationToken.None);
-        await session.SaveChangesAsync(CancellationToken.None);
+        await session.SaveAsync(record, false, _collectionName, timeout.Token);
+        await session.SaveChangesAsync(timeout.Token);
     }
 
     /// <summary>
