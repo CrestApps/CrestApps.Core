@@ -3,6 +3,9 @@ using System.Text.RegularExpressions;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.Benchmarks;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Moq;
 
 namespace CrestApps.Core.Tests.Framework.AI.Security;
 
@@ -106,6 +109,39 @@ public sealed class PromptSecurityRegexTests
     }
 
     /// <summary>
+    /// Verifies the output filter flags a reply whose pattern times out, logs which pattern it was without printing the
+    /// pattern text, and does not throw.
+    /// </summary>
+    [Fact]
+    public async Task ValidateOutputAsync_WhenAnOutputPatternTimesOut_FlagsTheReplyAndLogsThePatternName()
+    {
+        var logger = new CapturingLogger();
+        var filter = new DefaultOutputSecurityFilter(
+            Mock.Of<IAIChatSecurityAuditService>(),
+            Options.Create(new PromptSecurityOptions()),
+            logger);
+
+        // Every "<script>" opens a match attempt that scans to the end of the reply looking for "</script>", so
+        // the attempts together take far longer than the one-second budget of the pattern.
+        var output = string.Concat(Enumerable.Repeat("<script>", 100_000));
+
+        var result = await filter.ValidateOutputAsync(
+            new OutputSecurityContext
+            {
+                Output = output,
+                OriginalPrompt = "Show me an example.",
+                SessionId = "session-1",
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("UnsafeOutputContent", result.DetectionRule);
+        Assert.Equal(PromptRiskLevel.Medium, result.RiskLevel);
+
+        var timeoutMessage = Assert.Single(logger.Messages, message => message.Contains("timed out", StringComparison.Ordinal));
+        Assert.Equal("The xss output security pattern timed out and was treated as a match.", timeoutMessage);
+    }
+
+    /// <summary>
     /// Creates a pattern whose deadline has already passed when it checks it, so any match attempt times out.
     /// </summary>
     /// <returns>A pattern with a one-tick timeout.</returns>
@@ -126,6 +162,36 @@ public sealed class PromptSecurityRegexTests
             .Where(method => method.ReturnType == typeof(Regex) && method.GetParameters().Length == 0)
             .Select(method => (Regex)method.Invoke(null, null))
             .ToArray();
+    }
+
+    /// <summary>
+    /// A logger that keeps the formatted messages it receives.
+    /// </summary>
+    private sealed class CapturingLogger : ILogger<DefaultOutputSecurityFilter>
+    {
+        /// <summary>
+        /// Gets the formatted messages logged so far.
+        /// </summary>
+        public List<string> Messages { get; } = [];
+
+        /// <inheritdoc />
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull
+        {
+            return null;
+        }
+
+        /// <inheritdoc />
+        public bool IsEnabled(LogLevel logLevel)
+        {
+            return true;
+        }
+
+        /// <inheritdoc />
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            Messages.Add(formatter(state, exception));
+        }
     }
 
     /// <summary>
