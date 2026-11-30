@@ -1,7 +1,9 @@
 using System.Text.Json;
 using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.A2A.Services;
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
@@ -55,11 +57,25 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
         try
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
-            var localProfiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+            var invocationContext = AIInvocationScope.Current;
+
+            // A sub-agent never calls other agents (AgentToolRegistryProvider offers it none), so it is told of no local
+            // agent, itself included. Its completion context is still its caller's, so RunningAgentName names the caller.
+            var localProfiles = invocationContext?.AgentInvocationDepth > 0
+                ? null
+                : await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+            var completionContext = invocationContext?.CompletionContext;
+
             if (localProfiles is not null)
             {
                 foreach (var profile in localProfiles)
                 {
+                    // An agent run directly is never listed to itself, matching AgentToolRegistryProvider.
+                    if (completionContext.IsRunningAgent(profile.Name))
+                    {
+                        continue;
+                    }
+
                     agents.Add(new { name = profile.DisplayText ?? profile.Name, id = profile.Name, description = profile.Description, source = "local", });
                 }
             }
