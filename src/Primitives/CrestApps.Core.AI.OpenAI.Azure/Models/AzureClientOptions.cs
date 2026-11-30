@@ -49,4 +49,10 @@ public sealed class AzureClientOptions
     /// Gets or sets the maximum retry delay applied by the Azure OpenAI SDK retry policy.
     /// </summary>
     public TimeSpan? MaxRetryDelay { get; set; } = TimeSpan.FromSeconds(32);
+
+    /// <summary>
+    /// Gets or sets the time limit for each try of an Azure OpenAI SDK request. When <see langword="null"/>,
+    /// the SDK default (100 seconds) is used.
+    /// </summary>
+    public TimeSpan? NetworkTimeout { get; set; }
 }

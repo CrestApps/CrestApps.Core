@@ -65,6 +65,12 @@ That produces an approximate retry schedule like this:
 
 The exact delay varies because jitter is enabled by default.
 
+When the provider asks for a delay, the policy waits as long as it asks instead of using that schedule. It reads the
+`retry-after-ms`, `x-ms-retry-after-ms` and `Retry-After` headers of the failed response (the OpenAI and Azure OpenAI
+SDKs throw a `ClientResultException` that carries it). The delay is never longer than `MaxRetryDelay`. A failure with
+no such header, such as an `HttpRequestException`, uses the schedule. `AIRetryAfterHelper` reads the same headers for
+a pipeline of your own.
+
 Each retry is counted on the `crestapps.core.ai.resilience.retries` metric, by client kind and attempt, so a provider
 that keeps rate limiting shows up on a dashboard before it shows up as slow answers. See
 [Observability](./observability.md).

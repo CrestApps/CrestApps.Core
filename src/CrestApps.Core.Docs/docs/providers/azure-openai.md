@@ -70,6 +70,7 @@ Use `CrestApps:AI:AzureClient` for Azure SDK settings shared by all Azure OpenAI
         "BackoffType": "Exponential",
         "UseJitter": true,
         "MaxRetryDelay": "00:00:32",
+        "NetworkTimeout": null,
         "EnableLogging": false,
         "EnableMessageLogging": false,
         "EnableMessageContentLogging": false
@@ -90,6 +91,20 @@ The Azure SDK retry defaults now match the framework resilience defaults:
 | `MaxRetryDelay` | `00:00:32` |
 
 That produces an approximate schedule of `1-2`, `2-4`, `4-8`, `8-16`, and `16-32` seconds across retries.
+
+When Azure OpenAI asks for a delay, the retry policy waits as long as it asks instead of using that schedule. It reads
+the `retry-after-ms` header first, then `x-ms-retry-after-ms`, then `Retry-After` (a number of seconds or an HTTP date).
+The delay is never longer than `MaxRetryDelay`. A throttled deployment usually sends `Retry-After`, so the retries come
+when the deployment has capacity again instead of failing early and using up the attempts.
+
+`NetworkTimeout` limits how long each try of a request can take. When it is not set, the SDK default of 100 seconds is
+used. A host that answers people (a chat, a webhook) can set a shorter value, so a request that hangs is retried or
+fails instead of keeping the caller waiting.
+
+These retries happen inside the Azure OpenAI SDK, below the framework's own [rate-limit retries](../core/ai-resilience.md),
+which also wait for `Retry-After`. Each SDK attempt that the framework retries runs its SDK retries again, so under
+throttling one call can make up to `(MaxRetryAttempts + 1) × (MaxRateLimitRetries + 1)` requests. A host that answers
+people should keep `MaxRetryAttempts` low (for example `1` or `2`).
 
 ## Azure-Specific Behavior
 

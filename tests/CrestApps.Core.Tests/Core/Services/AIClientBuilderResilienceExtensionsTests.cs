@@ -1,7 +1,9 @@
 #pragma warning disable MEAI001
+using System.ClientModel;
 using System.Net;
 using CrestApps.Core.AI.Resilience;
 using CrestApps.Core.AI.Resilience.Models;
+using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -69,6 +71,35 @@ public sealed class AIClientBuilderResilienceExtensionsTests
         Assert.Single(updates);
         Assert.Equal("done", updates[0].Text);
         innerClient.Verify(client => client.GetStreamingResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task UseDefaultResilience_WhenProviderSendsRetryAfter_WaitsForServerDelayInsteadOfBackoff()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, "done"));
+        var innerClient = new Mock<IChatClient>(MockBehavior.Strict);
+        innerClient
+            .SetupSequence(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ClientResultException(new TestPipelineResponse(429, ("retry-after-ms", "1"))))
+            .ReturnsAsync(response);
+
+        // The configured backoff is far longer than the test timeout, so only the server delay lets the test finish.
+        var client = innerClient.Object
+            .AsBuilder()
+            .UseDefaultResilience(options =>
+            {
+                options.RateLimitRetryDelay = TimeSpan.FromMinutes(10);
+                options.MaxRetryDelay = TimeSpan.FromMinutes(10);
+                options.UseJitter = false;
+            })
+            .Build(_serviceProvider);
+
+        var result = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hello")], cancellationToken: cancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+
+        Assert.Equal("done", result.Text);
+        innerClient.Verify(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]

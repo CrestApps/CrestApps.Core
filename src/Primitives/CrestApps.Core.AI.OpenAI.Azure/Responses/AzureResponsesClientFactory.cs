@@ -71,7 +71,10 @@ internal static class AzureResponsesClientFactory
         var backoffType = options?.BackoffType ?? AzureRetryBackoffType.Exponential;
         var useJitter = options?.UseJitter ?? true;
         var maxRetryDelay = options?.MaxRetryDelay ?? TimeSpan.FromSeconds(32);
-        var cacheKey = $"{endpoint.AbsoluteUri}|{authType}|{identityId}|{apiKeyHash}|{enableLogging}|{enableMessageLogging}|{enableMessageContentLogging}|{enableDefaultRetryPolicy}|{maxRetryAttempts}|{retryDelay}|{backoffType}|{useJitter}|{maxRetryDelay}";
+        var networkTimeout = options?.NetworkTimeout is { } configuredNetworkTimeout && configuredNetworkTimeout > TimeSpan.Zero
+            ? configuredNetworkTimeout
+            : (TimeSpan?)null;
+        var cacheKey = $"{endpoint.AbsoluteUri}|{authType}|{identityId}|{apiKeyHash}|{enableLogging}|{enableMessageLogging}|{enableMessageContentLogging}|{enableDefaultRetryPolicy}|{maxRetryAttempts}|{retryDelay}|{backoffType}|{useJitter}|{maxRetryDelay}|{networkTimeout}";
 
         var client = clientCache.GetOrAdd(cacheKey, () =>
         {
@@ -87,6 +90,11 @@ internal static class AzureResponsesClientFactory
                     EnableMessageContentLogging = enableMessageContentLogging,
                 },
             };
+
+            if (networkTimeout is { } timeout)
+            {
+                clientOptions.NetworkTimeout = timeout;
+            }
 
             if (enableDefaultRetryPolicy)
             {
