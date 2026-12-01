@@ -2,6 +2,56 @@ function clampWidgetValue(value, min, max) {
     return Math.min(Math.max(value, min), max);
 }
 
+// The widget either floats over the page as a small window next to its toggle button (the default), or docks to
+// one side of the viewport at full height as an offcanvas panel, which leaves far more room for the conversation.
+var WIDGET_DISPLAY_MODE_FLOATING = 'floating';
+var WIDGET_DISPLAY_MODE_OFFCANVAS = 'offcanvas';
+
+function normalizeWidgetDisplayMode(value) {
+    var normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+    return normalized === WIDGET_DISPLAY_MODE_OFFCANVAS ? WIDGET_DISPLAY_MODE_OFFCANVAS : WIDGET_DISPLAY_MODE_FLOATING;
+}
+
+// The edge an offcanvas panel docks to. "end" is the right edge in a left-to-right page and the left edge in a
+// right-to-left one, the same convention Bootstrap's offcanvas uses.
+function normalizeWidgetOffcanvasPlacement(value) {
+    var normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+    return normalized === 'start' ? 'start' : 'end';
+}
+
+function applyWidgetDisplayMode(container, toggleButton, displayMode, placement) {
+    var isOffcanvas = displayMode === WIDGET_DISPLAY_MODE_OFFCANVAS;
+
+    if (container) {
+        container.classList.toggle('ai-chat-widget-offcanvas', isOffcanvas);
+        container.classList.toggle('ai-chat-widget-offcanvas-start', isOffcanvas && placement === 'start');
+        container.classList.toggle('ai-chat-widget-offcanvas-end', isOffcanvas && placement !== 'start');
+        container.setAttribute('data-display-mode', displayMode);
+
+        if (isOffcanvas) {
+            // A floating layout restored before the mode changed must not pull the docked panel off its edge.
+            container.style.removeProperty('left');
+            container.style.removeProperty('top');
+            container.style.removeProperty('right');
+            container.style.removeProperty('bottom');
+            container.style.removeProperty('height');
+        }
+    }
+
+    if (toggleButton) {
+        toggleButton.classList.toggle('ai-chat-widget-toggle-offcanvas', isOffcanvas);
+
+        if (isOffcanvas) {
+            toggleButton.style.removeProperty('left');
+            toggleButton.style.removeProperty('top');
+            toggleButton.style.removeProperty('right');
+            toggleButton.style.removeProperty('bottom');
+        }
+    }
+}
+
 window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function () {
     function parsePixelValue(value) {
         if (typeof value === 'number' && Number.isFinite(value)) {
@@ -34,7 +84,14 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         app.widgetViewportResizeHandler = null;
         app.widgetDefaultWidth = null;
         app.widgetDefaultHeight = null;
+        app.widgetOffcanvasResizerElement = null;
         app.widgetIsInitialized = false;
+        app.widgetDisplayMode = normalizeWidgetDisplayMode(config.widget.displayMode);
+        app.widgetOffcanvasPlacement = normalizeWidgetOffcanvasPlacement(config.widget.offcanvasPlacement);
+
+        app.isWidgetOffcanvas = function () {
+            return this.widgetDisplayMode === WIDGET_DISPLAY_MODE_OFFCANVAS;
+        };
 
         app.getStoredWidgetLayout = function () {
             if (!this.chatWidgetLayoutKey || !config.widget.persistLayout) {
@@ -65,6 +122,12 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
 
             if (partialLayout.position !== undefined) {
                 nextLayout.position = Object.assign({}, currentLayout.position || {}, partialLayout.position || {});
+            }
+
+            // The docked panel keeps its own width, so switching between the two modes never hands one the
+            // other's size.
+            if (partialLayout.offcanvas !== undefined) {
+                nextLayout.offcanvas = Object.assign({}, currentLayout.offcanvas || {}, partialLayout.offcanvas || {});
             }
 
             localStorage.setItem(this.chatWidgetLayoutKey, JSON.stringify(nextLayout));
@@ -205,6 +268,142 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
             return 8;
         };
 
+        app.getOffcanvasMinWidth = function () {
+            return parsePixelValue(config.widget.minWidth) || 320;
+        };
+
+        app.getOffcanvasMaxWidth = function () {
+            // Always leave a strip of the page visible so the panel can still be told apart from a full page.
+            return Math.max(this.getOffcanvasMinWidth(), window.innerWidth - 48);
+        };
+
+        app.getOffcanvasDefaultWidth = function () {
+            if (this.widgetContainerElement) {
+                var cssWidth = parsePixelValue(window.getComputedStyle(this.widgetContainerElement).getPropertyValue('--ai-widget-offcanvas-width'));
+
+                if (Number.isFinite(cssWidth) && cssWidth > 0) {
+                    return cssWidth;
+                }
+            }
+
+            return 420;
+        };
+
+        app.applyOffcanvasWidth = function (width) {
+            if (!this.widgetContainerElement) {
+                return;
+            }
+
+            if (!Number.isFinite(width)) {
+                this.widgetContainerElement.style.removeProperty('width');
+                return;
+            }
+
+            var clampedWidth = Math.round(clampWidgetValue(width, this.getOffcanvasMinWidth(), this.getOffcanvasMaxWidth()));
+            this.widgetContainerElement.style.width = clampedWidth + 'px';
+        };
+
+        app.persistOffcanvasWidth = function () {
+            if (!this.widgetContainerElement || !config.widget.enableResizing || !config.widget.persistLayout) {
+                return;
+            }
+
+            var inlineWidth = parsePixelValue(this.widgetContainerElement.style.width);
+            var isDefault = !Number.isFinite(inlineWidth) || Math.abs(inlineWidth - this.getOffcanvasDefaultWidth()) <= 1;
+
+            this.saveStoredWidgetLayout({ offcanvas: { width: isDefault ? null : Math.round(inlineWidth) } });
+        };
+
+        app.attachOffcanvasResizer = function () {
+            if (!this.widgetContainerElement || this.widgetOffcanvasResizerElement) {
+                return;
+            }
+
+            var self = this;
+            var container = this.widgetContainerElement;
+            var resizer = document.createElement('div');
+            var activePointerId = null;
+            var startX = 0;
+            var startWidth = 0;
+            var growsTowardLeft = true;
+            var keyboardStep = 24;
+
+            resizer.className = 'ai-chat-widget-offcanvas-resizer';
+            resizer.setAttribute('role', 'separator');
+            resizer.setAttribute('aria-orientation', 'vertical');
+            resizer.setAttribute('aria-label', 'Resize chat panel');
+            resizer.setAttribute('title', 'Drag to resize');
+            resizer.tabIndex = 0;
+            container.appendChild(resizer);
+            this.widgetOffcanvasResizerElement = resizer;
+
+            function finishResize() {
+                container.classList.remove('ai-chat-widget-resizing');
+                self.persistOffcanvasWidth();
+                self.updateWidgetResetSizeButtonVisibility();
+            }
+
+            function onPointerMove(event) {
+                if (activePointerId === null || event.pointerId !== activePointerId) {
+                    return;
+                }
+
+                var delta = growsTowardLeft ? startX - event.clientX : event.clientX - startX;
+                self.applyOffcanvasWidth(startWidth + delta);
+            }
+
+            function stopResizing(event) {
+                if (activePointerId === null || (event && event.pointerId !== activePointerId)) {
+                    return;
+                }
+
+                activePointerId = null;
+                document.removeEventListener('pointermove', onPointerMove);
+                document.removeEventListener('pointerup', stopResizing);
+                document.removeEventListener('pointercancel', stopResizing);
+                finishResize();
+            }
+
+            resizer.addEventListener('pointerdown', function (event) {
+                if (event.button !== 0) {
+                    return;
+                }
+
+                var rect = container.getBoundingClientRect();
+
+                // Work the direction out from where the panel sits rather than from the placement, so the handle
+                // behaves the same in a right-to-left page, where "end" is the left edge.
+                growsTowardLeft = rect.left + (rect.width / 2) >= window.innerWidth / 2;
+                startX = event.clientX;
+                startWidth = rect.width;
+                activePointerId = event.pointerId;
+                container.classList.add('ai-chat-widget-resizing');
+
+                if (resizer.setPointerCapture) {
+                    resizer.setPointerCapture(event.pointerId);
+                }
+
+                document.addEventListener('pointermove', onPointerMove);
+                document.addEventListener('pointerup', stopResizing);
+                document.addEventListener('pointercancel', stopResizing);
+                event.preventDefault();
+            });
+
+            resizer.addEventListener('keydown', function (event) {
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+                    return;
+                }
+
+                var rect = container.getBoundingClientRect();
+                var anchoredRight = rect.left + (rect.width / 2) >= window.innerWidth / 2;
+                var towardPage = anchoredRight ? event.key === 'ArrowLeft' : event.key === 'ArrowRight';
+
+                self.applyOffcanvasWidth(rect.width + (towardPage ? keyboardStep : -keyboardStep));
+                finishResize();
+                event.preventDefault();
+            });
+        };
+
         app.isWidgetPanelVisible = function () {
             if (!this.widgetContainerElement) {
                 return false;
@@ -215,7 +414,7 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         };
 
         app.persistWidgetPanelPosition = function () {
-            if (!this.widgetContainerElement || !config.widget.persistLayout) {
+            if (!this.widgetContainerElement || !config.widget.persistLayout || this.isWidgetOffcanvas()) {
                 return;
             }
 
@@ -233,7 +432,7 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         };
 
         app.persistWidgetTogglePosition = function () {
-            if (!this.widgetToggleButtonElement || !config.widget.persistLayout) {
+            if (!this.widgetToggleButtonElement || !config.widget.persistLayout || this.isWidgetOffcanvas()) {
                 return;
             }
 
@@ -243,6 +442,11 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         };
 
         app.persistWidgetPanelSize = function () {
+            if (this.isWidgetOffcanvas()) {
+                this.persistOffcanvasWidth();
+                return;
+            }
+
             if (!this.widgetContainerElement || !config.widget.enableResizing || !config.widget.persistLayout) {
                 return;
             }
@@ -263,7 +467,8 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
                 persistLayout = true;
             }
 
-            if (!this.widgetContainerElement || !this.widgetToggleButtonElement) {
+            // The docked panel and the toggle button are not linked: each keeps its own place.
+            if (!this.widgetContainerElement || !this.widgetToggleButtonElement || this.isWidgetOffcanvas()) {
                 return;
             }
 
@@ -289,7 +494,7 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
                 persistLayout = true;
             }
 
-            if (!this.widgetContainerElement || !this.widgetToggleButtonElement) {
+            if (!this.widgetContainerElement || !this.widgetToggleButtonElement || this.isWidgetOffcanvas()) {
                 return;
             }
 
@@ -320,6 +525,14 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
                 return;
             }
 
+            if (this.isWidgetOffcanvas()) {
+                var inlineWidth = parsePixelValue(this.widgetContainerElement.style.width);
+                var isWidened = Number.isFinite(inlineWidth) && Math.abs(inlineWidth - this.getOffcanvasDefaultWidth()) > 1;
+
+                this.widgetResetSizeButtonElement.classList.toggle('d-none', !isWidened);
+                return;
+            }
+
             var defaultSize = this.getWidgetDefaultSize();
             var currentSize = this.getElementSize(this.widgetContainerElement, defaultSize.width, defaultSize.height);
             var isResized =
@@ -336,6 +549,13 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
                 return;
             }
 
+            if (this.isWidgetOffcanvas()) {
+                this.applyOffcanvasWidth(null);
+                this.persistOffcanvasWidth();
+                this.updateWidgetResetSizeButtonVisibility();
+                return;
+            }
+
             this.widgetContainerElement.style.removeProperty('width');
             this.widgetContainerElement.style.removeProperty('height');
             this.persistWidgetPanelSize();
@@ -345,6 +565,20 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
 
         app.restoreWidgetLayout = function () {
             var storedLayout = this.getStoredWidgetLayout();
+
+            if (this.isWidgetOffcanvas()) {
+                var storedWidth = Number(storedLayout.offcanvas && storedLayout.offcanvas.width);
+
+                if (this.widgetContainerElement && config.widget.enableResizing && storedLayout.offcanvas && Number.isFinite(storedWidth) && storedWidth > 0) {
+                    this.applyOffcanvasWidth(storedWidth);
+                }
+                else {
+                    this.applyOffcanvasWidth(null);
+                }
+
+                this.updateWidgetResetSizeButtonVisibility();
+                return;
+            }
 
             if (this.widgetContainerElement && config.widget.enableResizing) {
                 if (Number.isFinite(storedLayout.panel && storedLayout.panel.width)) {
@@ -504,6 +738,16 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         };
 
         app.constrainWidgetElementsToViewport = function () {
+            if (this.isWidgetOffcanvas()) {
+                var currentWidth = this.widgetContainerElement ? parsePixelValue(this.widgetContainerElement.style.width) : null;
+
+                if (Number.isFinite(currentWidth)) {
+                    this.applyOffcanvasWidth(currentWidth);
+                }
+
+                return;
+            }
+
             if (this.widgetContainerElement && this.widgetContainerElement.style.left && this.isWidgetPanelVisible()) {
                 var panelDefaultSize = this.getWidgetDefaultSize();
                 var panelSize = this.getElementSize(this.widgetContainerElement, panelDefaultSize.width, panelDefaultSize.height);
@@ -579,7 +823,13 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
             app.clearStoredWidgetDocuments();
             app.documents = [];
 
-            if (config.widget.enableResizing) {
+        applyWidgetDisplayMode(chatWidgetContainer, app.widgetToggleButtonElement, app.widgetDisplayMode, app.widgetOffcanvasPlacement);
+
+        if (config.widget.enableResizing && app.isWidgetOffcanvas()) {
+            // A docked panel is always full height, so only its width can change, from the edge facing the page.
+            app.attachOffcanvasResizer();
+        }
+        else if (config.widget.enableResizing) {
             chatWidgetContainer.classList.add('ai-chat-widget-resizable');
             chatWidgetContainer.style.minWidth = (parsePixelValue(config.widget.minWidth) || 320) + 'px';
             chatWidgetContainer.style.minHeight = (parsePixelValue(config.widget.minHeight) || 420) + 'px';
@@ -598,13 +848,16 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         var dragHandleSelector = config.widget.dragHandleSelector || '.ai-chat-widget-header';
         var dragHandle = chatWidgetContainer.querySelector(dragHandleSelector);
 
-        if (config.widget.enableDragging && dragHandle) {
+        // A docked panel stays on its edge, and its toggle stays in the corner where the panel opens.
+        var enableDragging = config.widget.enableDragging && !app.isWidgetOffcanvas();
+
+        if (enableDragging && dragHandle) {
             dragHandle.classList.add('ai-chat-widget-drag-handle');
             chatWidgetContainer.classList.add('ai-chat-widget-draggable');
             app.attachDraggableWidgetElement(chatWidgetContainer, dragHandle, 'panel', false);
         }
 
-        if (config.widget.enableDragging && app.widgetToggleButtonElement) {
+        if (enableDragging && app.widgetToggleButtonElement) {
             app.widgetToggleButtonElement.classList.add('ai-chat-widget-draggable');
             app.attachDraggableWidgetElement(app.widgetToggleButtonElement, app.widgetToggleButtonElement, 'toggle', true);
         }
@@ -812,6 +1065,8 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
         var enableDragging = parseBooleanAttributeValue(getAttributeValue(element, 'data-coreai-chat-widget-enable-dragging'));
         var enableResizing = parseBooleanAttributeValue(getAttributeValue(element, 'data-coreai-chat-widget-enable-resizing'));
         var persistLayout = parseBooleanAttributeValue(getAttributeValue(element, 'data-coreai-chat-widget-persist-layout'));
+        var displayMode = getAttributeValue(element, 'data-coreai-chat-widget-display-mode');
+        var offcanvasPlacement = getAttributeValue(element, 'data-coreai-chat-widget-offcanvas-placement');
 
         return {
             shellSelector: getAttributeValue(element, 'data-coreai-chat-widget-shell-selector'),
@@ -827,6 +1082,8 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             closedStateValue: getAttributeValue(element, 'data-coreai-chat-widget-closed-state-value'),
             openIconHtml: getAttributeValue(element, 'data-coreai-chat-widget-open-icon-html'),
             closedIconHtml: getAttributeValue(element, 'data-coreai-chat-widget-closed-icon-html'),
+            displayMode: displayMode || undefined,
+            offcanvasPlacement: offcanvasPlacement || undefined,
             chatConfig: chatConfig ? Object.assign({}, chatConfig, {
                 initialPrompt: profileInitialPrompt || chatConfig.initialPrompt,
                 realtimeVoiceName: profileRealtimeVoiceName || chatConfig.realtimeVoiceName,
@@ -840,6 +1097,8 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
                     enableDragging: enableDragging === null ? undefined : enableDragging,
                     enableResizing: enableResizing === null ? undefined : enableResizing,
                     persistLayout: persistLayout === null ? undefined : persistLayout,
+                    displayMode: displayMode || undefined,
+                    offcanvasPlacement: offcanvasPlacement || undefined,
                 })
             }) : null
         };
@@ -885,6 +1144,16 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
         var openStateValue = options.openStateValue || 'open';
         var closedStateValue = options.closedStateValue || 'closed';
 
+        chatConfig.widget = chatConfig.widget || {};
+        var displayMode = normalizeWidgetDisplayMode(options.displayMode || chatConfig.widget.displayMode);
+        var offcanvasPlacement = normalizeWidgetOffcanvasPlacement(options.offcanvasPlacement || chatConfig.widget.offcanvasPlacement);
+        var isOffcanvas = displayMode === WIDGET_DISPLAY_MODE_OFFCANVAS;
+        chatConfig.widget.displayMode = displayMode;
+        chatConfig.widget.offcanvasPlacement = offcanvasPlacement;
+
+        // Applied before the chat app mounts so the panel never paints in the other mode's place first.
+        applyWidgetDisplayMode(widgetContainer, toggleButton, displayMode, offcanvasPlacement);
+
         if (profileInput && options.profile && options.profile.id) {
             profileInput.setAttribute('data-profile-id', options.profile.id);
         }
@@ -904,7 +1173,7 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
                 shell.dataset.initialOpen = isOpen ? 'true' : 'false';
             }
 
-            if (widgetContainer && toggleButton) {
+            if (widgetContainer && toggleButton && !isOffcanvas) {
                 var toggleSize = 52;
                 var panelWidth = Number.isFinite(Number(panelLayout.width))
                     ? Number(panelLayout.width)
@@ -1082,6 +1351,10 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             widgetContainer.style.display = isOpen ? 'flex' : 'none';
             widgetContainer.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
             toggleButton.innerHTML = isOpen ? options.openIconHtml : options.closedIconHtml;
+            toggleButton.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+
+            // The docked panel covers the corner the toggle sits in, and its header has its own close button.
+            toggleButton.classList.toggle('ai-chat-widget-toggle-hidden', isOffcanvas && isOpen);
             localStorage.setItem(widgetOpenStateKey, isOpen ? openStateValue : closedStateValue);
 
             if (isOpen && typeof window.renderPendingCharts === 'function') {

@@ -65,7 +65,9 @@
 				defaultWidth: null,
 				defaultHeight: null,
 				minWidth: 320,
-				minHeight: 420
+				minHeight: 420,
+				displayMode: "floating",
+				offcanvasPlacement: "end"
 			},
 			messageTemplate: `
         <div class="ai-chat-messages">

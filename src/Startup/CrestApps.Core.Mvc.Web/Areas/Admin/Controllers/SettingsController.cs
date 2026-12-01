@@ -159,6 +159,7 @@ public sealed class SettingsController : Controller
             AdminWidgetPrimaryColor = string.IsNullOrWhiteSpace(adminWidgetSettings.PrimaryColor)
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : adminWidgetSettings.PrimaryColor,
+            AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -490,6 +491,9 @@ public sealed class SettingsController : Controller
             PrimaryColor = string.IsNullOrWhiteSpace(model.AdminWidgetPrimaryColor)
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : model.AdminWidgetPrimaryColor.Trim(),
+            DisplayMode = Enum.IsDefined(model.AdminWidgetDisplayMode)
+                ? model.AdminWidgetDisplayMode
+                : AIChatAdminWidgetDisplayMode.Floating,
         });
 
         _siteSettings.Set(new PromptSecurityOptions

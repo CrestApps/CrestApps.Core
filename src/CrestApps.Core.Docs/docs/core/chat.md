@@ -1036,6 +1036,33 @@ The AI Chat widget supports draggable and resizable floating shells through dedi
 
 When `enableDragging` is on, both the widget window and its floating toggle button can be repositioned. When `enableResizing` is on, the widget can be resized from the browser resize handle and the optional reset-size button can restore the default dimensions. Set either flag to `false` to opt out for a specific host.
 
+### Widget display mode
+
+The widget can be shown in one of two styles, chosen with `data-coreai-chat-widget-display-mode` on the shell element (or `widget.displayMode` in a JSON config):
+
+| Value | What it does |
+|-------|--------------|
+| `floating` (default) | A small window floats above the page next to its toggle button. It can be dragged and resized as described above. |
+| `offcanvas` | A full-height panel docks to the edge of the screen, which leaves much more room for the conversation. The toggle button stays in its corner and is hidden while the panel is open; the panel's close button closes it. |
+
+```html
+<div
+  id="ai-chat-admin-widget-shell"
+  data-coreai-chat-widget-container-selector="#widget-panel"
+  data-coreai-chat-widget-state-name="support-chat"
+  data-coreai-chat-widget-toggle-button-selector="#widget-toggle"
+  data-coreai-chat-widget-display-mode="offcanvas"
+  data-coreai-chat-widget-offcanvas-placement="end">
+  ...
+</div>
+```
+
+An offcanvas panel docks to the `end` of the screen by default: the right edge in a left-to-right page and the left edge in a right-to-left one. Set `data-coreai-chat-widget-offcanvas-placement="start"` (or `widget.offcanvasPlacement`) to dock it to the other edge. It does not overlay a backdrop, so the page behind it stays usable.
+
+The panel is `420px` wide by default; set the `--ai-widget-offcanvas-width` CSS custom property to change that. When `enableResizing` is on, users can drag the panel's inner edge (or focus it and use the arrow keys) to make it wider or narrower, and the reset-size button restores the default width. Dragging is turned off in this mode because the panel stays on its edge. With `persistLayout` on, the chosen width is remembered in `localStorage` separately from the floating window's size and position, so switching between the two modes never mixes their layouts. On screens narrower than `576px` the panel takes the full width.
+
+The MVC and Blazor sample hosts expose this as **Settings > Admin widget > Display style**.
+
 ### Assistant name and avatar
 
 A chat surface can show who the assistant is. Two optional settings change the look of assistant messages; leave

@@ -367,7 +367,16 @@
                             <option value="">No profile (Disable)</option>
                         </select>
                         <span asp-validation-for="AdminWidgetProfileId" class="text-danger"></span>
-                        <div class="form-text">Select the chat profile used by the floating admin widget. Leave this empty to disable the widget completely.</div>
+                        <div class="form-text">Select the chat profile used by the admin widget. Leave this empty to disable the widget completely.</div>
+                    </div>
+
+                    <div class="mb-3" data-admin-widget-options="true">
+                        <label asp-for="AdminWidgetDisplayMode" class="form-label">Display style</label>
+                        <select asp-for="AdminWidgetDisplayMode" class="form-select">
+                            <option value="@CrestApps.Core.Mvc.Web.Areas.AIChat.Models.AIChatAdminWidgetDisplayMode.Floating">Floating</option>
+                            <option value="@CrestApps.Core.Mvc.Web.Areas.AIChat.Models.AIChatAdminWidgetDisplayMode.Offcanvas">Offcanvas</option>
+                        </select>
+                        <div class="form-text"><strong>Floating</strong> (default) opens a small window above the page that can be dragged and resized. <strong>Offcanvas</strong> opens a full-height panel at the end of the screen for more room; drag its inner edge to make it wider.</div>
                     </div>
 
                     <div class="mb-3" data-admin-widget-options="true">

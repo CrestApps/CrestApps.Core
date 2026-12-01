@@ -4,6 +4,7 @@ using CrestApps.Core.AI.Documents.Models;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Security;
+using CrestApps.Core.Blazor.Web.Models;
 
 namespace CrestApps.Core.Blazor.Web.ViewModels;
 
@@ -143,6 +144,8 @@ public sealed class SettingsViewModel
     public string AdminWidgetProfileId { get; set; }
 
     public string AdminWidgetPrimaryColor { get; set; }
+
+    public AIChatAdminWidgetDisplayMode AdminWidgetDisplayMode { get; set; } = AIChatAdminWidgetDisplayMode.Floating;
 
     // Prompt security settings.
     public bool SecurityEnabled { get; set; } = true;
