@@ -49,9 +49,9 @@ public class AdminChatWidgetMountTests
     {
         var component = ReadAll("src/Startup/CrestApps.Core.Blazor.Web/Components/Shared/ChatWidget.razor");
 
-        // The widget shell id is what window.openAIChatWidgetManager.initialize binds to.
+        // ai-chat-widget.js auto-initializes any shell that declares its widget container through data attributes.
         Assert.Contains("ai-chat-admin-widget-shell", component);
-        Assert.Contains("openAIChatWidgetManager.initialize", component);
+        Assert.Contains("data-coreai-chat-widget-container-selector", component);
     }
 
     [Fact]
@@ -65,6 +65,34 @@ public class AdminChatWidgetMountTests
         Assert.Contains("data-coreai-chat-realtime-voice-name", blazorWidget);
         Assert.Contains("data-coreai-chat-widget-profile-realtime-voice-name", widgetScript);
         Assert.Contains("realtimeVoiceName: profileRealtimeVoiceName", widgetScript);
+    }
+
+    [Fact]
+    public void Both_chat_widget_hosts_forward_the_display_mode_setting()
+    {
+        var mvcWidget = ReadAll("src/Startup/CrestApps.Core.Mvc.Web/Areas/AIChat/Views/Shared/_ChatWidget.cshtml");
+        var blazorWidget = ReadAll("src/Startup/CrestApps.Core.Blazor.Web/Components/Shared/ChatWidget.razor");
+        var widgetScript = ReadAll("src/Resources/CrestApps.AI.Resources/Assets/js/ai-chat-widget.js");
+        var widgetStyles = ReadAll("src/Resources/CrestApps.AI.Resources/Assets/css/chat-widget.css");
+
+        Assert.Contains("data-coreai-chat-widget-display-mode", mvcWidget);
+        Assert.Contains("data-coreai-chat-widget-display-mode", blazorWidget);
+
+        // Blazor binds the widget script to a shell once, so the shell must be replaced when the mode changes.
+        Assert.Contains("@key=\"_widgetKey\"", blazorWidget);
+        Assert.Contains("data-coreai-chat-widget-display-mode", widgetScript);
+        Assert.Contains("data-coreai-chat-widget-offcanvas-placement", widgetScript);
+        Assert.Contains(".ai-chat-widget-container.ai-chat-widget-offcanvas", widgetStyles);
+    }
+
+    [Fact]
+    public void Both_admin_widget_settings_store_the_display_mode_by_name()
+    {
+        var mvcSettings = ReadAll("src/Startup/CrestApps.Core.Mvc.Web/Areas/AIChat/Models/AIChatAdminWidgetSettings.cs");
+        var blazorSettings = ReadAll("src/Startup/CrestApps.Core.Blazor.Web/Models/AIChatAdminWidgetSettings.cs");
+
+        Assert.Contains("JsonStringEnumConverter<AIChatAdminWidgetDisplayMode>", mvcSettings);
+        Assert.Contains("JsonStringEnumConverter<AIChatAdminWidgetDisplayMode>", blazorSettings);
     }
 
     [Fact]

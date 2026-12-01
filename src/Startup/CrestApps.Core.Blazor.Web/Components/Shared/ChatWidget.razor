@@ -21,7 +21,7 @@
     <div id="ai-chat-admin-widget-shell"
          class="ai-chat-admin-widget-shell"
          style="@_widgetShellStyle"
-         @key="_profile.ItemId"
+         @key="_widgetKey"
          data-coreai-chat-widget-shell-selector="#ai-chat-admin-widget-shell"
          data-coreai-chat-widget-container-selector="#widget-panel"
          data-coreai-chat-widget-toggle-button-selector="#widget-toggle"
@@ -50,6 +50,7 @@
          data-coreai-chat-widget-enable-dragging="true"
          data-coreai-chat-widget-enable-resizing="true"
          data-coreai-chat-widget-persist-layout="true"
+         data-coreai-chat-widget-display-mode="@_displayMode"
          data-coreai-chat-signalr-hub-url="/hubs/ai-chat"
          data-coreai-chat-app-element-selector="#widget-chat-app"
          data-coreai-chat-container-element-selector="#widget-chat-container"
@@ -242,6 +243,11 @@
     private bool _allowImageUploads;
     private string _lastProfileId;
     private string _widgetStateName;
+    private string _displayMode = "floating";
+
+    // The widget script binds to a shell once, so a change of display mode must replace the shell (like a change of
+    // profile does) for the new mode to take effect without a page reload.
+    private string _widgetKey;
 
     protected override async Task OnInitializedAsync()
     {
@@ -342,6 +348,8 @@
         _widgetShellStyle = string.IsNullOrWhiteSpace(widgetStyle) ? "visibility:hidden;" : $"{widgetStyle}visibility:hidden;";
 
         _widgetStateName = "blazor-admin-chat-widget-" + _profile.ItemId;
+        _displayMode = adminWidgetSettings.GetDisplayModeAttributeValue();
+        _widgetKey = _profile.ItemId + ":" + _displayMode;
     }
 
     public void Dispose()

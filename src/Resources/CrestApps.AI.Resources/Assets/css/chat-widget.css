@@ -6,6 +6,7 @@
     --ai-widget-primary-rgb: var(--bs-secondary-rgb, 108, 117, 125);
     --ai-widget-width: 380px;
     --ai-widget-height: 520px;
+    --ai-widget-offcanvas-width: 420px;
 }
 
 .ai-chat-widget-toggle {
@@ -60,6 +61,98 @@
 
 .ai-chat-widget-container.open {
     display: flex;
+}
+
+/* ── Offcanvas display mode ──
+   The panel docks to one edge of the viewport at full height instead of floating next to its toggle. "end" is the
+   right edge in a left-to-right page and the left edge in a right-to-left one; logical properties do the flip. */
+.ai-chat-widget-container.ai-chat-widget-offcanvas {
+    top: 0;
+    bottom: 0;
+    left: auto;
+    right: auto;
+    inset-inline-end: 0;
+    width: var(--ai-widget-offcanvas-width);
+    max-width: 100vw;
+    height: auto;
+    border-width: 0;
+    border-inline-start-width: 1px;
+    border-radius: 0;
+    box-shadow: -8px 0 32px rgba(var(--bs-body-color-rgb, 33, 37, 41), 0.18);
+}
+
+.ai-chat-widget-container.ai-chat-widget-offcanvas.ai-chat-widget-offcanvas-start {
+    inset-inline-end: auto;
+    inset-inline-start: 0;
+    border-inline-start-width: 0;
+    border-inline-end-width: 1px;
+    box-shadow: 8px 0 32px rgba(var(--bs-body-color-rgb, 33, 37, 41), 0.18);
+}
+
+.ai-chat-widget-container.ai-chat-widget-offcanvas-end.open {
+    animation: ai-chat-widget-offcanvas-in-end 0.2s ease-out;
+}
+
+.ai-chat-widget-container.ai-chat-widget-offcanvas-start.open {
+    animation: ai-chat-widget-offcanvas-in-start 0.2s ease-out;
+}
+
+[dir="rtl"] .ai-chat-widget-container.ai-chat-widget-offcanvas-end.open {
+    animation-name: ai-chat-widget-offcanvas-in-start;
+}
+
+[dir="rtl"] .ai-chat-widget-container.ai-chat-widget-offcanvas-start.open {
+    animation-name: ai-chat-widget-offcanvas-in-end;
+}
+
+@keyframes ai-chat-widget-offcanvas-in-end {
+    from { transform: translateX(100%); }
+    to { transform: translateX(0); }
+}
+
+@keyframes ai-chat-widget-offcanvas-in-start {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(0); }
+}
+
+/* Only the width of a docked panel can change, from the edge that faces the page. */
+.ai-chat-widget-offcanvas-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    inset-inline-start: 0;
+    width: 6px;
+    z-index: 11;
+    cursor: ew-resize;
+    touch-action: none;
+    background: transparent;
+    transition: background-color 0.15s;
+}
+
+.ai-chat-widget-offcanvas-start .ai-chat-widget-offcanvas-resizer {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+}
+
+.ai-chat-widget-offcanvas-resizer:hover,
+.ai-chat-widget-offcanvas-resizer:focus-visible,
+.ai-chat-widget-resizing .ai-chat-widget-offcanvas-resizer {
+    background: rgba(var(--ai-widget-primary-rgb, 108, 117, 125), 0.45);
+    outline: none;
+}
+
+.ai-chat-widget-container.ai-chat-widget-resizing {
+    user-select: none;
+}
+
+.ai-chat-widget-toggle.ai-chat-widget-toggle-hidden {
+    display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ai-chat-widget-container.ai-chat-widget-offcanvas.open {
+        animation: none;
+    }
 }
 
 .ai-chat-widget-header {
@@ -637,6 +730,18 @@ img.medium-zoom-image--opened {
         height: calc(100vh - 6rem);
         right: 0.5rem;
         bottom: 4.5rem;
+    }
+
+    /* On a phone a docked panel takes the whole screen; a width dragged out on a larger screen does not apply. */
+    .ai-chat-widget-container.ai-chat-widget-offcanvas {
+        width: 100vw !important;
+        height: auto;
+        bottom: 0;
+        border-width: 0;
+    }
+
+    .ai-chat-widget-offcanvas-resizer {
+        display: none;
     }
 }
 

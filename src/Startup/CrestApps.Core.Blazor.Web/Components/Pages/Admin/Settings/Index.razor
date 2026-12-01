@@ -470,7 +470,16 @@ else
                             {
                                 <span class="text-danger">@widgetProfileErr</span>
                             }
-                            <div class="form-text">Select the chat profile used by the floating admin widget. Leave this empty to disable the widget completely.</div>
+                            <div class="form-text">Select the chat profile used by the admin widget. Leave this empty to disable the widget completely.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="widgetDisplayMode" class="form-label">Display style</label>
+                            <select id="widgetDisplayMode" class="form-select" @bind="_model.AdminWidgetDisplayMode">
+                                <option value="@AIChatAdminWidgetDisplayMode.Floating">Floating</option>
+                                <option value="@AIChatAdminWidgetDisplayMode.Offcanvas">Offcanvas</option>
+                            </select>
+                            <div class="form-text"><strong>Floating</strong> (default) opens a small window above the page that can be dragged and resized. <strong>Offcanvas</strong> opens a full-height panel at the end of the screen for more room; drag its inner edge to make it wider.</div>
                         </div>
 
                         <div class="mb-3">
@@ -1139,6 +1148,7 @@ else
             AdminWidgetPrimaryColor = string.IsNullOrWhiteSpace(adminWidgetSettings.PrimaryColor)
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : adminWidgetSettings.PrimaryColor,
+            AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -1729,6 +1739,9 @@ else
             PrimaryColor = string.IsNullOrWhiteSpace(_model.AdminWidgetPrimaryColor)
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : _model.AdminWidgetPrimaryColor.Trim(),
+            DisplayMode = Enum.IsDefined(_model.AdminWidgetDisplayMode)
+                ? _model.AdminWidgetDisplayMode
+                : AIChatAdminWidgetDisplayMode.Floating,
         });
 
         ChatRateLimitTierTextFormatter.TryParse(_model.SecurityAnonymousMessageRateLimitTiers, out var anonymousMessageTiers, out _);

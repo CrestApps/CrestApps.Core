@@ -102,7 +102,11 @@ window.coreAIChatManager = function () {
             defaultWidth: null,
             defaultHeight: null,
             minWidth: 320,
-            minHeight: 420
+            minHeight: 420,
+            // 'floating' (default) or 'offcanvas'. See ai-chat-widget.js.
+            displayMode: 'floating',
+            // Where an offcanvas panel docks: 'end' (default) or 'start'.
+            offcanvasPlacement: 'end'
         },
         messageTemplate: `
         <div class="ai-chat-messages">

@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Documents.Models;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Security;
+using CrestApps.Core.Mvc.Web.Areas.AIChat.Models;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc.Rendering;
 
@@ -174,6 +175,8 @@ public sealed class SettingsViewModel
     public string AdminWidgetProfileId { get; set; }
 
     public string AdminWidgetPrimaryColor { get; set; }
+
+    public AIChatAdminWidgetDisplayMode AdminWidgetDisplayMode { get; set; } = AIChatAdminWidgetDisplayMode.Floating;
 
     // Prompt security settings.
     public bool SecurityEnabled { get; set; } = true;
