@@ -52,6 +52,84 @@ function applyWidgetDisplayMode(container, toggleButton, displayMode, placement)
     }
 }
 
+// The size the page's stylesheets give an element, without the width and height the user dragged it to.
+function getWidgetStyleSheetSize(element) {
+    if (!element) {
+        return { width: null, height: null };
+    }
+
+    var inlineWidth = element.style.width;
+    var inlineHeight = element.style.height;
+    element.style.removeProperty('width');
+    element.style.removeProperty('height');
+
+    var computedStyle = window.getComputedStyle(element);
+    var width = parseFloat(computedStyle.width);
+    var height = parseFloat(computedStyle.height);
+
+    element.style.width = inlineWidth;
+    element.style.height = inlineHeight;
+
+    return {
+        width: Number.isFinite(width) && width > 0 ? width : null,
+        height: Number.isFinite(height) && height > 0 ? height : null
+    };
+}
+
+// While a docked panel is open, the page root says which edge it covers and how wide it is, so the host page can make
+// room for it with CSS alone, from the first paint on. For example:
+//   html[data-ai-chat-widget-offcanvas="end"] body { padding-inline-end: var(--ai-chat-widget-offcanvas-inset); }
+function publishWidgetOffcanvasInset(container) {
+    var root = document.documentElement;
+    if (!container || !root) {
+        return;
+    }
+
+    var isOpen = container.classList.contains('open') && container.classList.contains('ai-chat-widget-offcanvas');
+    if (!isOpen) {
+        root.removeAttribute('data-ai-chat-widget-offcanvas');
+        root.style.removeProperty('--ai-chat-widget-offcanvas-inset');
+        return;
+    }
+
+    root.setAttribute('data-ai-chat-widget-offcanvas', container.classList.contains('ai-chat-widget-offcanvas-start') ? 'start' : 'end');
+    root.style.setProperty('--ai-chat-widget-offcanvas-inset', Math.round(container.getBoundingClientRect().width) + 'px');
+}
+
+// Shows or hides the panel and sets its toggle button to match. It does not save the state, and it does not play the
+// slide-in: that is only for a panel the user opens, not for one put back the way it was left.
+function applyWidgetOpenState(container, toggleButton, isOpen, iconHtml) {
+    if (!container) {
+        return;
+    }
+
+    var isOffcanvas = container.classList.contains('ai-chat-widget-offcanvas');
+
+    container.classList.toggle('open', isOpen);
+    container.style.display = isOpen ? 'flex' : 'none';
+    container.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+
+    if (!isOpen) {
+        container.classList.remove('ai-chat-widget-opening');
+    }
+
+    if (toggleButton) {
+        var html = isOpen ? iconHtml.open : iconHtml.closed;
+        if (typeof html === 'string' && html) {
+            toggleButton.innerHTML = html;
+        }
+
+        toggleButton.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+
+        // The docked panel covers the corner the toggle sits in, and its header has its own close button.
+        toggleButton.classList.toggle('ai-chat-widget-toggle-hidden', isOffcanvas && isOpen);
+    }
+
+    if (isOffcanvas) {
+        publishWidgetOffcanvasInset(container);
+    }
+}
+
 window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function () {
     function parsePixelValue(value) {
         if (typeof value === 'number' && Number.isFinite(value)) {
@@ -296,11 +374,13 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
 
             if (!Number.isFinite(width)) {
                 this.widgetContainerElement.style.removeProperty('width');
-                return;
+            }
+            else {
+                var clampedWidth = Math.round(clampWidgetValue(width, this.getOffcanvasMinWidth(), this.getOffcanvasMaxWidth()));
+                this.widgetContainerElement.style.width = clampedWidth + 'px';
             }
 
-            var clampedWidth = Math.round(clampWidgetValue(width, this.getOffcanvasMinWidth(), this.getOffcanvasMaxWidth()));
-            this.widgetContainerElement.style.width = clampedWidth + 'px';
+            publishWidgetOffcanvasInset(this.widgetContainerElement);
         };
 
         app.persistOffcanvasWidth = function () {
@@ -817,8 +897,10 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
             app.widgetContainerElement = chatWidgetContainer;
         app.widgetToggleButtonElement = config.widget.toggleButtonSelector ? document.querySelector(config.widget.toggleButtonSelector) : null;
         app.widgetResetSizeButtonElement = config.widget.resetSizeButtonSelector ? document.querySelector(config.widget.resetSizeButtonSelector) : null;
-        app.widgetDefaultWidth = parsePixelValue(config.widget.defaultWidth) || parsePixelValue(window.getComputedStyle(chatWidgetContainer).width) || 380;
-            app.widgetDefaultHeight = parsePixelValue(config.widget.defaultHeight) || parsePixelValue(window.getComputedStyle(chatWidgetContainer).height) || 520;
+        // The panel may already be open at the size the user left it, so its default comes from the stylesheets.
+        var styleSheetSize = getWidgetStyleSheetSize(chatWidgetContainer);
+        app.widgetDefaultWidth = parsePixelValue(config.widget.defaultWidth) || styleSheetSize.width || 380;
+            app.widgetDefaultHeight = parsePixelValue(config.widget.defaultHeight) || styleSheetSize.height || 520;
             app.widgetIsInitialized = true;
             app.clearStoredWidgetDocuments();
             app.documents = [];
@@ -1084,6 +1166,9 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             closedIconHtml: getAttributeValue(element, 'data-coreai-chat-widget-closed-icon-html'),
             displayMode: displayMode || undefined,
             offcanvasPlacement: offcanvasPlacement || undefined,
+            // Also read before the chat configuration exists, to put the widget back the way the user left it.
+            enableResizing: enableResizing === null ? undefined : enableResizing,
+            persistLayout: persistLayout === null ? undefined : persistLayout,
             chatConfig: chatConfig ? Object.assign({}, chatConfig, {
                 initialPrompt: profileInitialPrompt || chatConfig.initialPrompt,
                 realtimeVoiceName: profileRealtimeVoiceName || chatConfig.realtimeVoiceName,
@@ -1102,6 +1187,155 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
                 })
             }) : null
         };
+    }
+
+    function resolveElementOptions(element) {
+        var jsonOptions = parseJsonAttribute(element, 'data-coreai-chat-widget-config', 'CoreAI chat widget config');
+        var attributeOptions = buildOptionsFromDataAttributes(element);
+        if (!jsonOptions && !attributeOptions) {
+            return null;
+        }
+
+        return Object.assign({}, jsonOptions || {}, attributeOptions || {});
+    }
+
+    function firstDefined(first, second) {
+        return first === undefined || first === null ? second : first;
+    }
+
+    // What decides how the widget looks before its chat starts: its elements, where it keeps its state, its display
+    // mode and whether it remembers its size. None of it needs the chat app or its libraries.
+    function resolveRestoreSettings(options) {
+        var chatConfig = options.chatConfig;
+        if (!chatConfig && options.configElementSelector) {
+            var configElement = document.querySelector(options.configElementSelector);
+            chatConfig = configElement ? parseJsonAttribute(configElement, 'data-config', 'AI chat widget config') : null;
+        }
+
+        var widget = (chatConfig && chatConfig.widget) || {};
+        var widgetStateName = options.widgetStateName || widget.chatWidgetStateName;
+        if (!widgetStateName) {
+            return null;
+        }
+
+        var minWidth = parseFloat(widget.minWidth);
+
+        return {
+            shell: options.shellSelector ? document.querySelector(options.shellSelector) : null,
+            container: options.widgetContainerSelector ? document.querySelector(options.widgetContainerSelector) : null,
+            toggleButton: options.toggleButtonSelector ? document.querySelector(options.toggleButtonSelector) : null,
+            openStateKey: options.widgetOpenStateKey || (widgetStateName + 'Open'),
+            layoutKey: widgetStateName + 'Layout',
+            openStateValue: options.openStateValue || 'open',
+            iconHtml: { open: options.openIconHtml, closed: options.closedIconHtml },
+            displayMode: normalizeWidgetDisplayMode(options.displayMode || widget.displayMode),
+            placement: normalizeWidgetOffcanvasPlacement(options.offcanvasPlacement || widget.offcanvasPlacement),
+            restoreSize: firstDefined(options.enableResizing, widget.enableResizing) === true &&
+                firstDefined(options.persistLayout, widget.persistLayout) === true,
+            offcanvasMinWidth: Number.isFinite(minWidth) && minWidth > 0 ? minWidth : 320,
+        };
+    }
+
+    function restoreFloatingLayout(settings, layout) {
+        var container = settings.container;
+        var toggleButton = settings.toggleButton;
+        var position = layout.position || {};
+        var panelLayout = layout.panel || {};
+        var storedWidth = Number(panelLayout.width);
+        var storedHeight = Number(panelLayout.height);
+        var hasStoredSize = Number.isFinite(storedWidth) && storedWidth > 0 && Number.isFinite(storedHeight) && storedHeight > 0;
+
+        if (settings.restoreSize && hasStoredSize) {
+            container.style.width = storedWidth + 'px';
+            container.style.height = storedHeight + 'px';
+        }
+
+        var styleSheetSize = getWidgetStyleSheetSize(container);
+        var panelWidth = Number.isFinite(storedWidth) && storedWidth > 0 ? storedWidth : Math.round(styleSheetSize.width || 380);
+        var panelHeight = Number.isFinite(storedHeight) && storedHeight > 0 ? storedHeight : Math.round(styleSheetSize.height || 520);
+        var toggleSize = 52;
+        var toggleGap = 8;
+        var viewportPadding = 8;
+        var toggleLeft = Number(position.left);
+        var toggleTop = Number(position.top);
+        var maxLeft = Math.max(viewportPadding, window.innerWidth - toggleSize - viewportPadding);
+        var maxTop = Math.max(viewportPadding, window.innerHeight - toggleSize - viewportPadding);
+
+        if (Number.isFinite(Number(position.leftRatio))) {
+            toggleLeft = viewportPadding + Math.max(0, maxLeft - viewportPadding) * Number(position.leftRatio);
+        }
+
+        if (Number.isFinite(Number(position.topRatio))) {
+            toggleTop = viewportPadding + Math.max(0, maxTop - viewportPadding) * Number(position.topRatio);
+        }
+
+        if (!Number.isFinite(toggleLeft) || !Number.isFinite(toggleTop)) {
+            return;
+        }
+
+        toggleLeft = Math.round(clampWidgetValue(toggleLeft, viewportPadding, maxLeft));
+        toggleTop = Math.round(clampWidgetValue(toggleTop, viewportPadding, maxTop));
+
+        toggleButton.style.left = toggleLeft + 'px';
+        toggleButton.style.top = toggleTop + 'px';
+        toggleButton.style.right = 'auto';
+        toggleButton.style.bottom = 'auto';
+
+        container.style.left = (toggleLeft + toggleSize - panelWidth) + 'px';
+        container.style.top = (toggleTop - panelHeight - toggleGap) + 'px';
+        container.style.right = 'auto';
+        container.style.bottom = 'auto';
+    }
+
+    function restoreOffcanvasWidth(settings, layout) {
+        var storedWidth = Number(layout.offcanvas && layout.offcanvas.width);
+
+        if (!settings.restoreSize || !Number.isFinite(storedWidth) || storedWidth <= 0) {
+            settings.container.style.removeProperty('width');
+            return;
+        }
+
+        // The same bounds the resizer keeps: never narrower than the minimum, and a strip of the page stays visible.
+        var maxWidth = Math.max(settings.offcanvasMinWidth, window.innerWidth - 48);
+        settings.container.style.width = Math.round(clampWidgetValue(storedWidth, settings.offcanvasMinWidth, maxWidth)) + 'px';
+    }
+
+    // Puts the widget back the way the user left it (floating or docked, open or closed, its size and position) and
+    // shows it. It only reads the page and the browser's storage, so it can run the moment the widget's markup is
+    // parsed, before the page first paints and long before the chat app loads. Running it again changes nothing.
+    function restoreWidgetState(options) {
+        var settings = resolveRestoreSettings(options);
+        if (!settings || !settings.container || !settings.toggleButton) {
+            return null;
+        }
+
+        var isOpen = false;
+        applyWidgetDisplayMode(settings.container, settings.toggleButton, settings.displayMode, settings.placement);
+
+        try {
+            isOpen = localStorage.getItem(settings.openStateKey) === settings.openStateValue;
+
+            var storedLayout = localStorage.getItem(settings.layoutKey);
+            var layout = storedLayout ? JSON.parse(storedLayout) || {} : {};
+
+            if (settings.displayMode === WIDGET_DISPLAY_MODE_OFFCANVAS) {
+                restoreOffcanvasWidth(settings, layout);
+            }
+            else {
+                restoreFloatingLayout(settings, layout);
+            }
+        }
+        catch (error) {
+            console.warn('Failed to restore the widget state.', error);
+        }
+
+        applyWidgetOpenState(settings.container, settings.toggleButton, isOpen, settings.iconHtml);
+
+        if (settings.shell) {
+            settings.shell.style.visibility = '';
+        }
+
+        return { isOpen: isOpen };
     }
 
     function initialize(options) {
@@ -1140,14 +1374,12 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
         var profileInput = options.inputSelector ? document.querySelector(options.inputSelector) : null;
         var widgetStateName = options.widgetStateName || chatConfig.widget.chatWidgetStateName;
         var widgetOpenStateKey = options.widgetOpenStateKey || (widgetStateName + 'Open');
-        var widgetLayoutKey = widgetStateName + 'Layout';
         var openStateValue = options.openStateValue || 'open';
         var closedStateValue = options.closedStateValue || 'closed';
 
         chatConfig.widget = chatConfig.widget || {};
         var displayMode = normalizeWidgetDisplayMode(options.displayMode || chatConfig.widget.displayMode);
         var offcanvasPlacement = normalizeWidgetOffcanvasPlacement(options.offcanvasPlacement || chatConfig.widget.offcanvasPlacement);
-        var isOffcanvas = displayMode === WIDGET_DISPLAY_MODE_OFFCANVAS;
         chatConfig.widget.displayMode = displayMode;
         chatConfig.widget.offcanvasPlacement = offcanvasPlacement;
 
@@ -1158,95 +1390,13 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             profileInput.setAttribute('data-profile-id', options.profile.id);
         }
 
-        try {
-            var storedLayout = localStorage.getItem(widgetLayoutKey);
-            var layout = storedLayout ? JSON.parse(storedLayout) || {} : {};
-            var position = layout.position || {};
-            var panelLayout = layout.panel || {};
-            var toggleLeft = Number(position.left);
-            var toggleTop = Number(position.top);
-            var isOpen = localStorage.getItem(widgetOpenStateKey) === openStateValue;
-            var viewportPadding = 8;
-
-            if (shell) {
-                shell.dataset.deferReveal = isOpen ? 'true' : 'false';
-                shell.dataset.initialOpen = isOpen ? 'true' : 'false';
-            }
-
-            if (widgetContainer && toggleButton && !isOffcanvas) {
-                var toggleSize = 52;
-                var panelWidth = Number.isFinite(Number(panelLayout.width))
-                    ? Number(panelLayout.width)
-                    : Math.round(parseFloat(window.getComputedStyle(widgetContainer).width) || 380);
-                var panelHeight = Number.isFinite(Number(panelLayout.height))
-                    ? Number(panelLayout.height)
-                    : Math.round(parseFloat(window.getComputedStyle(widgetContainer).height) || 520);
-                var maxLeft = Math.max(viewportPadding, window.innerWidth - toggleSize - viewportPadding);
-                var maxTop = Math.max(viewportPadding, window.innerHeight - toggleSize - viewportPadding);
-                if (Number.isFinite(Number(position.leftRatio))) {
-                    toggleLeft = viewportPadding + Math.max(0, maxLeft - viewportPadding) * Number(position.leftRatio);
-                }
-                if (Number.isFinite(Number(position.topRatio))) {
-                    toggleTop = viewportPadding + Math.max(0, maxTop - viewportPadding) * Number(position.topRatio);
-                }
-                if (Number.isFinite(toggleLeft) && Number.isFinite(toggleTop)) {
-                    toggleLeft = Math.round(clampWidgetValue(toggleLeft, viewportPadding, maxLeft));
-                    toggleTop = Math.round(clampWidgetValue(toggleTop, viewportPadding, maxTop));
-                }
-
-                if (Number.isFinite(toggleLeft) && Number.isFinite(toggleTop)) {
-                toggleButton.style.left = toggleLeft + 'px';
-                toggleButton.style.top = toggleTop + 'px';
-                toggleButton.style.right = 'auto';
-                toggleButton.style.bottom = 'auto';
-
-                    var toggleGap = 8;
-                widgetContainer.style.left = (toggleLeft + toggleSize - panelWidth) + 'px';
-                widgetContainer.style.top = (toggleTop - panelHeight - toggleGap) + 'px';
-                widgetContainer.style.right = 'auto';
-                widgetContainer.style.bottom = 'auto';
-                }
-            }
-
-            if (widgetContainer) {
-                widgetContainer.classList.remove('open');
-                widgetContainer.style.display = 'none';
-                widgetContainer.setAttribute('aria-hidden', 'true');
-            }
-
-            if (toggleButton) {
-                toggleButton.innerHTML = isOpen ? options.openIconHtml : options.closedIconHtml;
-            }
-        }
-        catch (error) {
-            console.warn('Failed to restore widget layout before initialization.', error);
-        }
-        finally {
-            if (shell && shell.dataset.deferReveal !== 'true') {
-                shell.style.visibility = '';
-            }
-        }
+        // Usually done already, the moment the widget's markup was parsed. Doing it again changes nothing, and it
+        // covers a widget added to the page after it loaded.
+        var restoredState = restoreWidgetState(Object.assign({}, options, { chatConfig: chatConfig })) || { isOpen: false };
 
         var widgetApp = window.coreAIChatManager.initialize(chatConfig);
         if (options.applySessionProfilePatch !== false && window.crestAppsAIChat && window.crestAppsAIChat.patchSessionProfileSync) {
             window.crestAppsAIChat.patchSessionProfileSync(widgetApp);
-        }
-
-        function revealShell() {
-            if (!shell) {
-                return;
-            }
-
-            shell.style.visibility = '';
-            shell.dataset.deferReveal = 'false';
-        }
-
-        function syncOpenPanelPosition() {
-            if (!widgetApp || typeof widgetApp.syncPanelPositionToToggle !== 'function') {
-                return;
-            }
-
-            widgetApp.syncPanelPositionToToggle(false);
         }
 
         function updateTtsPlaybackButtons() {
@@ -1267,78 +1417,10 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             requestAnimationFrame(updateTtsPlaybackButtons);
         }
 
-        function revealShellWhenStable(initialOpen) {
-            if (!shell || shell.dataset.deferReveal !== 'true' || !initialOpen) {
-                revealShell();
-                return;
-            }
-
-            var hasRevealed = false;
-            var resizeObserver = null;
-
-            function finalizeReveal() {
-                if (hasRevealed) {
-                    return;
-                }
-
-                hasRevealed = true;
-
-                if (resizeObserver) {
-                    resizeObserver.disconnect();
-                }
-
-                requestAnimationFrame(function () {
-                    syncOpenPanelPosition();
-                    requestAnimationFrame(function () {
-                        revealShell();
-                    });
-                });
-            }
-
-            if (typeof ResizeObserver === 'undefined') {
-                window.setTimeout(finalizeReveal, 0);
-                return;
-            }
-
-            var lastWidth = 0;
-            var lastHeight = 0;
-            var stablePasses = 0;
-
-            resizeObserver = new ResizeObserver(function (entries) {
-                var entry = entries && entries[0];
-                if (!entry) {
-                    return;
-                }
-
-                var width = Math.round(entry.contentRect.width);
-                var height = Math.round(entry.contentRect.height);
-                if (!width || !height) {
-                    return;
-                }
-
-                syncOpenPanelPosition();
-
-                if (width === lastWidth && height === lastHeight) {
-                    stablePasses++;
-                }
-                else {
-                    lastWidth = width;
-                    lastHeight = height;
-                    stablePasses = 0;
-                }
-
-                if (stablePasses >= 1) {
-                    finalizeReveal();
-                }
-            });
-
-            resizeObserver.observe(widgetContainer);
-            window.setTimeout(finalizeReveal, 150);
-        }
-
         function setWidgetOpen(isOpen) {
+            var isCurrentlyOpen = widgetContainer.classList.contains('open');
+
             if (widgetApp) {
-                var isCurrentlyOpen = widgetContainer.classList.contains('open');
                 if (isOpen && !isCurrentlyOpen && typeof widgetApp.syncPanelPositionToToggle === 'function') {
                     widgetApp.syncPanelPositionToToggle();
                 }
@@ -1347,14 +1429,12 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
                 }
             }
 
-            widgetContainer.classList.toggle('open', isOpen);
-            widgetContainer.style.display = isOpen ? 'flex' : 'none';
-            widgetContainer.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
-            toggleButton.innerHTML = isOpen ? options.openIconHtml : options.closedIconHtml;
-            toggleButton.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            applyWidgetOpenState(widgetContainer, toggleButton, isOpen, { open: options.openIconHtml, closed: options.closedIconHtml });
 
-            // The docked panel covers the corner the toggle sits in, and its header has its own close button.
-            toggleButton.classList.toggle('ai-chat-widget-toggle-hidden', isOffcanvas && isOpen);
+            if (isOpen && !isCurrentlyOpen) {
+                widgetContainer.classList.add('ai-chat-widget-opening');
+            }
+
             localStorage.setItem(widgetOpenStateKey, isOpen ? openStateValue : closedStateValue);
 
             if (isOpen && typeof window.renderPendingCharts === 'function') {
@@ -1362,9 +1442,17 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             }
         }
 
-        var initialOpen = shell && shell.dataset.initialOpen === 'true';
-        setWidgetOpen(initialOpen);
-        revealShellWhenStable(initialOpen);
+        setWidgetOpen(restoredState.isOpen);
+
+        if (shell) {
+            shell.style.visibility = '';
+        }
+
+        widgetContainer.addEventListener('animationend', function (event) {
+            if (event.target === widgetContainer) {
+                widgetContainer.classList.remove('ai-chat-widget-opening');
+            }
+        });
 
         if (widgetApp && typeof widgetApp.$watch === 'function') {
             widgetApp.$watch('ttsPlayingMessageIndex', function () {
@@ -1399,13 +1487,10 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             return element ? element.__coreAIChatWidgetApp || null : null;
         }
 
-        var jsonOptions = parseJsonAttribute(element, 'data-coreai-chat-widget-config', 'CoreAI chat widget config');
-        var attributeOptions = buildOptionsFromDataAttributes(element);
-        if (!jsonOptions && !attributeOptions) {
+        var options = resolveElementOptions(element);
+        if (!options) {
             return null;
         }
-
-        var options = Object.assign({}, jsonOptions || {}, attributeOptions || {});
 
         var widgetApp = initialize(options);
         if (!widgetApp) {
@@ -1453,6 +1538,85 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
         });
     }
 
+    // Returns false while the widget's elements are not all in the page yet, so the caller tries again.
+    function restoreWidgetFromElement(element) {
+        if (element.dataset.coreAiChatWidgetRestored === 'true' || element.dataset.coreAiChatWidgetInitialized === 'true') {
+            return true;
+        }
+
+        var options = resolveElementOptions(element);
+        if (!options) {
+            return true;
+        }
+
+        if (!restoreWidgetState(options)) {
+            return false;
+        }
+
+        element.dataset.coreAiChatWidgetRestored = 'true';
+
+        return true;
+    }
+
+    // The chat starts once the page and its libraries have loaded, but how the widget looks only needs its markup
+    // and the browser's storage. So while the page is parsed, each widget is put back the way the user left it as
+    // soon as its markup arrives, before the browser first paints it: a refresh never shows it closed and then
+    // opening. This needs the script in the <head>; loaded later, it restores the widgets parsed so far right away.
+    function restoreWidgetsWhileLoading() {
+        var widgetSelector = '[data-coreai-chat-widget-config],[data-coreai-chat-widget-container-selector]';
+        var pending = [];
+
+        function collect(root) {
+            if (typeof root.matches === 'function' && root.matches(widgetSelector) && pending.indexOf(root) < 0) {
+                pending.push(root);
+            }
+
+            root.querySelectorAll(widgetSelector).forEach(function (element) {
+                if (pending.indexOf(element) < 0) {
+                    pending.push(element);
+                }
+            });
+        }
+
+        function restorePending() {
+            pending = pending.filter(function (element) {
+                return !restoreWidgetFromElement(element);
+            });
+        }
+
+        collect(document);
+        restorePending();
+
+        if (document.readyState !== 'loading' || typeof MutationObserver === 'undefined') {
+            return;
+        }
+
+        // Observer callbacks run before the browser renders again, so each widget is restored before it is seen.
+        // A widget's settings element can arrive before the elements it names, so it is retried until they exist.
+        var observer = new MutationObserver(function (mutations) {
+            mutations.forEach(function (mutation) {
+                mutation.addedNodes.forEach(function (node) {
+                    if (node && node.nodeType === 1) {
+                        collect(node);
+                    }
+                });
+            });
+
+            restorePending();
+        });
+
+        observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+        });
+
+        document.addEventListener('DOMContentLoaded', function () {
+            observer.disconnect();
+        }, { once: true });
+    }
+
+    restoreWidgetsWhileLoading();
+
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', startAutoInitialization, { once: true });
     } else {
@@ -1462,5 +1626,6 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
     return {
         initialize: initialize,
         initializeFromElement: initializeFromElement,
+        restoreWidgetState: restoreWidgetState,
     };
 }();
