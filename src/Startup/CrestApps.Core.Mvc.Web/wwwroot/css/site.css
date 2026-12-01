@@ -111,3 +111,15 @@ main.app-content {
     min-width: 0;
     word-break: break-word;
 }
+
+/* While the admin chat widget is open as a side panel, the page makes room for it. The widget script publishes the
+   panel's edge and width on the page root before the first paint, so a refresh lays the page out right away. */
+@media (min-width: 768px) {
+    html[data-ai-chat-widget-offcanvas="end"] body {
+        padding-inline-end: var(--ai-chat-widget-offcanvas-inset, 0px);
+    }
+
+    html[data-ai-chat-widget-offcanvas="start"] body {
+        padding-inline-start: var(--ai-chat-widget-offcanvas-inset, 0px);
+    }
+}

@@ -1063,6 +1063,43 @@ The panel is `420px` wide by default; set the `--ai-widget-offcanvas-width` CSS 
 
 The MVC and Blazor sample hosts expose this as **Settings > Admin widget > Display style**.
 
+### Keep the widget's state across page loads
+
+The widget remembers in `localStorage` whether it was open, and with `persistLayout` on, its size and position. On the next page it comes back that way before the browser first paints the page, not closed and then opening once the chat has loaded. How the widget looks only needs its markup and that storage, so `ai-chat-widget.js` restores it the moment its markup is parsed. The chat itself still starts once the page has loaded.
+
+For that, load `ai-chat-widget.js` in the `<head>`. It has no dependencies until the chat starts, so the rest of the chat scripts can stay at the end of the page:
+
+```html
+<head>
+  <script src="/_content/CrestApps.AI.Resources/scripts/ai-chat-widget.js"></script>
+</head>
+```
+
+Loaded later, the script restores the widgets already in the page as soon as it runs. Keep `visibility:hidden` on the widget's shell element in that case: the script shows the shell once the widget is in its saved state.
+
+The offcanvas panel slides in only when the user opens it, never when a page load restores it.
+
+While an offcanvas panel is open, the page root says which edge it covers and how wide it is, so the page can make room for it with CSS alone, from the first paint on:
+
+| On `<html>` | Value |
+|-------------|-------|
+| `data-ai-chat-widget-offcanvas` | `end` or `start`, while the panel is open; removed when it closes. |
+| `--ai-chat-widget-offcanvas-inset` | The panel's width in pixels, updated as the user resizes it. |
+
+```css
+@media (min-width: 768px) {
+  html[data-ai-chat-widget-offcanvas="end"] body {
+    padding-inline-end: var(--ai-chat-widget-offcanvas-inset, 0px);
+  }
+
+  html[data-ai-chat-widget-offcanvas="start"] body {
+    padding-inline-start: var(--ai-chat-widget-offcanvas-inset, 0px);
+  }
+}
+```
+
+The MVC sample host loads the script in its layout's `<head>` and uses the CSS above.
+
 ### Assistant name and avatar
 
 A chat surface can show who the assistant is. Two optional settings change the look of assistant messages; leave

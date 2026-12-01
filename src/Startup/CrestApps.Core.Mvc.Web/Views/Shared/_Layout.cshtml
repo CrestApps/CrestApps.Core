@@ -12,6 +12,10 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@@crestapps/bootstrap-select@1.2.1/dist/css/bootstrap-select.min.css" />
     <link rel="stylesheet" href="~/css/site.css" />
     <link rel="icon" href="~/favicon.ico" type="image/x-icon" />
+    @* In the head, the chat widget script puts the admin widget back the way the user left it (open or closed, docked
+       or floating) as soon as its markup is parsed, before the page first paints. The chat itself starts once the
+       page has loaded. *@
+    <script src="~/_content/CrestApps.AI.Resources/scripts/ai-chat-widget.js" asp-append-version="true"></script>
 </head>
 <body>
     <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
