@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Hosting;
@@ -167,7 +168,10 @@ public sealed class RemoteAddressProtector : IRemoteAddressProtector
 
         var trimmedAddress = address.Trim();
 
-        if (!IPAddress.TryParse(trimmedAddress, out var ipAddress))
+        // IPAddress also reads shorthand IPv4 forms ("10.1" is 10.0.0.1, a leading zero is octal), so a value that isn't an
+        // IPv4 address written the standard way is kept as it came. IPv6 addresses, which have many valid spellings, are
+        // kept in their standard form.
+        if (!IPAddress.TryParse(trimmedAddress, out var ipAddress) || (ipAddress.AddressFamily == AddressFamily.InterNetwork && !string.Equals(ipAddress.ToString(), trimmedAddress, StringComparison.Ordinal)))
         {
             return trimmedAddress;
         }

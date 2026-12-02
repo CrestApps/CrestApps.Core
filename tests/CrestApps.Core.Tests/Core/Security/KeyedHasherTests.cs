@@ -1,6 +1,9 @@
 using CrestApps.Core.Security;
 using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.Tests.Core.Security;
 
@@ -9,14 +12,14 @@ public sealed class KeyedHasherTests
     private const string Purpose = "CrestApps.Tests.Purpose";
 
     [Fact]
-    public async Task Hash_IsAnHmacSha256OfThePurposeAndTheValueInUpperCaseHex()
+    public void Hash_IsAnHmacSha256OfThePurposeAndTheValueInUpperCaseHex()
     {
         // The expected value was computed outside this code, with .NET's HMACSHA256 over "purpose\nvalue" and the key
         // 0x00..0x1F. It is the format other hosts' existing hashes use, so they keep matching once they share the hasher.
         var dataProtectionProvider = new EphemeralDataProtectionProvider();
         var keyStore = new RecordingKeyedHashKeyStore();
 
-        await keyStore.SaveProtectedKeyAsync(RecordingKeyedHashKeyStore.Protect(dataProtectionProvider, [.. Enumerable.Range(0, 32).Select(index => (byte)index)]), TestContext.Current.CancellationToken);
+        keyStore.Seed(RecordingKeyedHashKeyStore.Protect(dataProtectionProvider, [.. Enumerable.Range(0, 32).Select(index => (byte)index)]));
 
         var hash = keyStore.CreateHasher(dataProtectionProvider).Hash(Purpose, "203.0.113.5");
 
@@ -32,6 +35,16 @@ public sealed class KeyedHasherTests
         Assert.Equal(hasher.Hash("first", "203.0.113.5"), hasher.Hash("first", "203.0.113.5"));
     }
 
+    [Fact]
+    public void Hash_RefusesAPurposeWithALineBreak()
+    {
+        // The line break separates the purpose from the value: ("a\nb", "c") and ("a", "b\nc") would hash the same.
+        var keyStore = new RecordingKeyedHashKeyStore();
+
+        Assert.Throws<ArgumentException>(() => keyStore.CreateHasher(new EphemeralDataProtectionProvider()).Hash("a\nb", "c"));
+        Assert.Empty(keyStore.AddedKeys);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -40,7 +53,7 @@ public sealed class KeyedHasherTests
         var keyStore = new RecordingKeyedHashKeyStore();
 
         Assert.Null(keyStore.CreateHasher(new EphemeralDataProtectionProvider()).Hash(Purpose, value));
-        Assert.Empty(keyStore.SavedKeys);
+        Assert.Empty(keyStore.AddedKeys);
     }
 
     [Fact]
@@ -54,7 +67,7 @@ public sealed class KeyedHasherTests
         await hasher.EnsureKeyAsync(TestContext.Current.CancellationToken);
         hasher.Hash(Purpose, "203.0.113.5");
 
-        var protectedKey = Assert.Single(keyStore.SavedKeys);
+        var protectedKey = Assert.Single(keyStore.AddedKeys);
         var key = Convert.FromBase64String(dataProtectionProvider.CreateProtector(KeyedHasher.KeyProtectionPurpose).Unprotect(protectedKey));
 
         Assert.Equal(32, key.Length);
@@ -73,7 +86,7 @@ public sealed class KeyedHasherTests
         await later.EnsureKeyAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(first, later.Hash(Purpose, "203.0.113.5"));
-        Assert.Single(keyStore.SavedKeys);
+        Assert.Single(keyStore.AddedKeys);
     }
 
     [Fact]
@@ -88,7 +101,7 @@ public sealed class KeyedHasherTests
     }
 
     [Fact]
-    public async Task EnsureKeyAsync_WhenAnotherInstanceSavedAKeyFirst_UsesThatOne()
+    public async Task EnsureKeyAsync_WhenAnotherInstanceSavedAKeyAtTheSameMoment_UsesTheKeyTheStoreKept()
     {
         var dataProtectionProvider = new EphemeralDataProtectionProvider();
         var otherInstanceKey = new byte[32];
@@ -103,7 +116,7 @@ public sealed class KeyedHasherTests
         await hasher.EnsureKeyAsync(TestContext.Current.CancellationToken);
 
         var otherInstanceStore = new RecordingKeyedHashKeyStore();
-        await otherInstanceStore.SaveProtectedKeyAsync(RecordingKeyedHashKeyStore.Protect(dataProtectionProvider, otherInstanceKey), TestContext.Current.CancellationToken);
+        otherInstanceStore.Seed(RecordingKeyedHashKeyStore.Protect(dataProtectionProvider, otherInstanceKey));
 
         Assert.Equal(otherInstanceStore.CreateHasher(dataProtectionProvider).Hash(Purpose, "203.0.113.5"), hasher.Hash(Purpose, "203.0.113.5"));
     }
@@ -112,8 +125,7 @@ public sealed class KeyedHasherTests
     public async Task EnsureKeyAsync_WhenTheDataProtectionKeyRingWasLost_ExplainsItAndMakesNoNewKey()
     {
         var keyStore = new RecordingKeyedHashKeyStore();
-
-        await keyStore.SaveProtectedKeyAsync(RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]), TestContext.Current.CancellationToken);
+        keyStore.Seed(RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]));
 
         var hasher = keyStore.CreateHasher(new EphemeralDataProtectionProvider());
 
@@ -121,7 +133,28 @@ public sealed class KeyedHasherTests
 
         Assert.Contains("data protection", exception.Message, StringComparison.Ordinal);
         Assert.Throws<InvalidOperationException>(() => hasher.Hash(Purpose, "203.0.113.5"));
-        Assert.Single(keyStore.SavedKeys);
+        Assert.Empty(keyStore.AddedKeys);
+    }
+
+    [Fact]
+    public async Task Hash_AfterAFailedLoad_WaitsBeforeTryingTheStoreAgain()
+    {
+        var timeProvider = new ManualTimeProvider();
+        var keyStore = new RecordingKeyedHashKeyStore { ReadFailure = new TimeoutException("The database is down.") };
+        var hasher = keyStore.CreateHasher(new EphemeralDataProtectionProvider(), timeProvider);
+
+        Assert.Throws<TimeoutException>(() => hasher.Hash(Purpose, "203.0.113.5"));
+        Assert.Throws<InvalidOperationException>(() => hasher.Hash(Purpose, "203.0.113.5"));
+        Assert.Equal(1, keyStore.Reads);
+
+        // An explicit load, as a host does when it activates, doesn't wait.
+        await Assert.ThrowsAsync<TimeoutException>(() => hasher.EnsureKeyAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(2, keyStore.Reads);
+
+        keyStore.ReadFailure = null;
+        timeProvider.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.NotNull(hasher.Hash(Purpose, "203.0.113.5"));
     }
 
     [Fact]
@@ -132,7 +165,103 @@ public sealed class KeyedHasherTests
 
         var hashes = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => hasher.Hash(Purpose, "203.0.113.5"), TestContext.Current.CancellationToken)));
 
-        Assert.Single(keyStore.SavedKeys);
+        Assert.Single(keyStore.AddedKeys);
         Assert.Single(hashes.Distinct());
+    }
+
+    [Fact]
+    public void Hash_OnASynchronizationContextThatIsBlocked_DoesNotDeadlock()
+    {
+        // A Blazor Server circuit blocks its synchronization context while a component waits. Loading the key on it would
+        // deadlock if the store's awaits came back to that context.
+        var hasher = new RecordingKeyedHashKeyStore { YieldOnRead = true }.CreateHasher(new EphemeralDataProtectionProvider());
+        string hash = null;
+
+        var caller = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new SingleThreadBlockedContext());
+            hash = hasher.Hash(Purpose, "203.0.113.5");
+        });
+
+        caller.Start();
+
+        Assert.True(caller.Join(TimeSpan.FromSeconds(10)), "Loading the key deadlocked on the caller's synchronization context.");
+        Assert.NotNull(hash);
+    }
+
+    [Fact]
+    public async Task StartupLoad_WhenTheKeyCanNotBeDecrypted_LogsAnErrorThatSaysWhy()
+    {
+        var keyStore = new RecordingKeyedHashKeyStore();
+        keyStore.Seed(RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]));
+
+        var loggerProvider = new CapturingLoggerProvider();
+        await using var services = new ServiceCollection()
+            .AddLogging(logging => logging.AddProvider(loggerProvider))
+            .AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider())
+            .AddCoreKeyedHasher()
+            .AddSingleton<IKeyedHashKeyStore>(keyStore)
+            .BuildServiceProvider();
+
+        foreach (var hostedService in services.GetServices<IHostedService>().Where(service => service.GetType().Name == "KeyedHashKeyInitializer"))
+        {
+            await hostedService.StartAsync(TestContext.Current.CancellationToken);
+        }
+
+        var entry = Assert.Single(loggerProvider.Entries);
+
+        Assert.Equal(LogLevel.Error, entry.Level);
+        Assert.Contains("data protection", entry.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _utcNow = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan delta) => _utcNow += delta;
+    }
+
+    // Runs nothing that is posted to it, as a context whose only thread is blocked waiting.
+    private sealed class SingleThreadBlockedContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object state)
+        {
+        }
+
+        public override void Send(SendOrPostCallback d, object state)
+        {
+        }
+    }
+
+    private sealed class CapturingLoggerProvider : ILoggerProvider
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => new CapturingLogger(categoryName, this);
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class CapturingLogger(string categoryName, CapturingLoggerProvider provider) : ILogger
+        {
+            public IDisposable BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+            {
+                if (categoryName.StartsWith("CrestApps.Core.Security", StringComparison.Ordinal))
+                {
+                    lock (provider.Entries)
+                    {
+                        provider.Entries.Add((logLevel, formatter(state, exception)));
+                    }
+                }
+            }
+        }
     }
 }

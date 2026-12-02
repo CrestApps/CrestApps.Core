@@ -63,7 +63,7 @@ public sealed class DefaultAIVisitorIdentityResolver : IAIVisitorIdentityResolve
             return new AIVisitorIdentity();
         }
 
-        var userId = httpContext.User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? httpContext.User?.Identity?.Name;
+        var userId = ResolveUserId(httpContext);
         var isAuthenticated = !string.IsNullOrWhiteSpace(userId);
 
         return new AIVisitorIdentity
@@ -74,6 +74,30 @@ public sealed class DefaultAIVisitorIdentityResolver : IAIVisitorIdentityResolve
             RemoteAddressHash = ResolveRemoteAddressHash(httpContext),
         };
     }
+
+    /// <summary>
+    /// Resolves only the visitor identifier for the active request context, without capturing the remote address, so a
+    /// caller that needs only the visitor never depends on the keyed hasher's key.
+    /// </summary>
+    /// <returns>The visitor identifier, or <see langword="null"/> when there is no request.</returns>
+    public string ResolveVisitorId()
+    {
+        var httpContext = _httpContextAccessor.HttpContext;
+
+        if (httpContext is null)
+        {
+            return null;
+        }
+
+        var userId = ResolveUserId(httpContext);
+
+        return string.IsNullOrWhiteSpace(userId)
+            ? ResolveAnonymousVisitorId(httpContext)
+            : userId;
+    }
+
+    private static string ResolveUserId(HttpContext httpContext)
+        => httpContext.User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? httpContext.User?.Identity?.Name;
 
     // Resolving twice in one request (the session manager stamps the owner, an endpoint checks it) must give one visitor:
     // a new id is generated and written as a cookie each time none is found, and the second would replace the first.

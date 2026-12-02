@@ -103,7 +103,7 @@ public static class ServiceCollectionExtensions
 
         services.AddScoped(sp => sp.GetRequiredService<IStore>().CreateSession());
         services.AddScoped<IStoreCommitter, YesSqlStoreCommitter>();
-        services.Replace(ServiceDescriptor.Scoped<IKeyedHashKeyStore, YesSqlKeyedHashKeyStore>());
+        services.Replace(ServiceDescriptor.Singleton<IKeyedHashKeyStore, YesSqlKeyedHashKeyStore>());
         services.AddCatalogManagers();
 
         return services;

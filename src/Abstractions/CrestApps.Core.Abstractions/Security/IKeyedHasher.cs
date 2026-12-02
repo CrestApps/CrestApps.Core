@@ -9,21 +9,26 @@ namespace CrestApps.Core.Security;
 /// <remarks>
 /// The hash is <c>HMACSHA256(key, UTF8(purpose + "\n" + value))</c> in upper-case hexadecimal. The key is loaded once and
 /// kept in memory: a hosted service loads it when the application starts, so a hash is made without waiting for the store,
-/// even on a synchronous path such as a rate limiter's partition. A host that runs no hosted services calls
-/// <see cref="EnsureKeyAsync"/> itself; otherwise its first hash waits for the store once.
+/// even on a synchronous path such as a rate limiter's partition. A host that runs no hosted services, such as an Orchard
+/// Core tenant, calls <see cref="EnsureKeyAsync"/> when it activates; otherwise its first hash waits for the store once.
+/// When the key can't be loaded, <see cref="Hash"/> throws, and tries the store again only after a short delay.
 /// </remarks>
 public interface IKeyedHasher
 {
     /// <summary>
     /// Returns the keyed hash of a value for a purpose; the same value gives another hash for another purpose.
     /// </summary>
-    /// <param name="purpose">What the hash is for, such as <c>CrestApps.Core.AI.VisitorIdentity.RemoteAddress</c>.</param>
+    /// <param name="purpose">
+    /// What the hash is for, such as <c>CrestApps.Core.AI.VisitorIdentity.RemoteAddress</c>. It can't contain a line break,
+    /// which separates it from the value.
+    /// </param>
     /// <param name="value">The value, already normalized by the caller.</param>
     /// <returns>The hash in upper-case hexadecimal, or <see langword="null"/> for an empty value.</returns>
     string Hash(string purpose, string value);
 
     /// <summary>
-    /// Loads the key, and makes it when the store has none yet.
+    /// Loads the key, and makes it when the store has none yet. Unlike <see cref="Hash"/>, it tries the store even right
+    /// after a failed load.
     /// </summary>
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <returns>A task that completes when the key is loaded.</returns>

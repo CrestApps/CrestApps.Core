@@ -86,6 +86,18 @@ public sealed class RemoteAddressProtectorTests
     }
 
     [Theory]
+    [InlineData("10.1")]
+    [InlineData("010.0.0.1")]
+    [InlineData("0x7f.0.0.1")]
+    [InlineData("unknown")]
+    public void Store_KeepsAValueThatIsNotAStandardIPv4AddressAsItCame(string value)
+    {
+        // IPAddress reads "10.1" as 10.0.0.1 and a leading zero as octal: such a value is not rewritten into an address
+        // the client never used.
+        Assert.Equal(value, _protector.Store(Purpose, value, RemoteAddressStorageMode.PlainText).Value);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]

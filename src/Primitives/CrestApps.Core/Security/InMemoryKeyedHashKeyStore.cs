@@ -26,24 +26,29 @@ internal sealed class InMemoryKeyedHashKeyStore : IKeyedHashKeyStore
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <returns>The protected key, or <see langword="null"/> when none was saved yet.</returns>
     public Task<string?> GetProtectedKeyAsync(CancellationToken cancellationToken = default)
-        => Task.FromResult(_protectedKey);
+        => Task.FromResult(Volatile.Read(ref _protectedKey));
 
     /// <summary>
-    /// Keeps a newly made protected key in memory.
+    /// Keeps a newly made protected key in memory, unless one is already kept.
     /// </summary>
     /// <param name="protectedKey">The protected key.</param>
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
-    /// <returns>A completed task.</returns>
-    public Task SaveProtectedKeyAsync(string protectedKey, CancellationToken cancellationToken = default)
+    /// <returns>The protected key the store keeps.</returns>
+    public Task<string> AddProtectedKeyAsync(string protectedKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(protectedKey);
+
+        var keptKey = Interlocked.CompareExchange(ref _protectedKey, protectedKey, null);
+
+        if (keptKey is not null)
+        {
+            return Task.FromResult(keptKey);
+        }
 
         _logger.LogWarning(
             "No {KeyStore} is registered, so the key of the keyed hashes is kept in memory only, and hashes made before a restart stop matching after it. Register the YesSql or EntityCore data store, or a key store of your own.",
             nameof(IKeyedHashKeyStore));
 
-        Interlocked.CompareExchange(ref _protectedKey, protectedKey, null);
-
-        return Task.CompletedTask;
+        return Task.FromResult(protectedKey);
     }
 }

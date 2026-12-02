@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Chat.Security;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.Security;
@@ -73,6 +74,41 @@ public sealed class DefaultAIVisitorIdentityResolverTests
         var protector = _dataProtectionProvider.CreateProtector(ApplicationName, "CrestApps.Core.AI.VisitorIdentity.RemoteAddress");
 
         Assert.Equal("192.0.2.21", protector.Unprotect(identity.RemoteAddress));
+    }
+
+    [Fact]
+    public async Task VisitorCookieMiddleware_WhenTheHashKeyCanNotBeLoaded_StillServesTheAnonymousPage()
+    {
+        // The middleware runs on every anonymous page and needs only the visitor cookie, so a key that can't be loaded
+        // fails the chat, which hashes the address, and nothing else.
+        var httpContext = CreateHttpContext(isHttps: true);
+        httpContext.Request.Method = HttpMethods.Get;
+        var resolver = CreateResolverWithBrokenKey(httpContext);
+        var nextCalled = false;
+        var middleware = new AIAnonymousVisitorCookieMiddleware(_ =>
+        {
+            nextCalled = true;
+
+            return Task.CompletedTask;
+        });
+
+        await middleware.InvokeAsync(httpContext, resolver);
+
+        Assert.True(nextCalled);
+        Assert.Single(httpContext.Response.Headers.SetCookie);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve());
+    }
+
+    [Fact]
+    public void ResolveVisitorId_GivesTheSameVisitorAsResolveInTheSameRequest()
+    {
+        var httpContext = CreateHttpContext(isHttps: true);
+        var resolver = CreateResolver(new AIVisitorIdentityOptions(), httpContext);
+
+        var visitorId = resolver.ResolveVisitorId();
+
+        Assert.Equal(visitorId, resolver.Resolve().VisitorId);
+        Assert.Single(httpContext.Response.Headers.SetCookie);
     }
 
     [Theory]
@@ -357,6 +393,29 @@ public sealed class DefaultAIVisitorIdentityResolverTests
             }),
             _keyedHasher,
             _remoteAddressProtector);
+    }
+
+    private static DefaultAIVisitorIdentityResolver CreateResolverWithBrokenKey(HttpContext httpContext)
+    {
+        var brokenHasher = new UnavailableKeyedHasher();
+
+        return new(
+            new HttpContextAccessor
+            {
+                HttpContext = httpContext,
+            },
+            Options.Create(new AIVisitorIdentityOptions()),
+            brokenHasher,
+            new RemoteAddressProtector(brokenHasher, _dataProtectionProvider, new TestHostEnvironment()));
+    }
+
+    private sealed class UnavailableKeyedHasher : IKeyedHasher
+    {
+        public string Hash(string purpose, string value)
+            => throw new InvalidOperationException("The key of the keyed hashes is not available.");
+
+        public Task EnsureKeyAsync(CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("The key of the keyed hashes is not available.");
     }
 
     private sealed class TestHostEnvironment : IHostEnvironment

@@ -225,16 +225,26 @@ can't be turned back into the address. The key is never written to options or si
 copied between environments.
 
 A hosted service loads the key when the application starts, so the hash is made without waiting for the database, even
-on a synchronous path such as a rate limiter's partition. A host that runs no hosted services calls
-`IKeyedHasher.EnsureKeyAsync()` itself; otherwise its first hash waits for the store once.
+on a synchronous path such as a rate limiter's partition. A host that runs no hosted services, such as an Orchard Core
+tenant, calls `IKeyedHasher.EnsureKeyAsync()` when it activates; otherwise its first hash waits for the store once.
+
+When the key can't be loaded, `Hash` throws, and it tries the store again only after 30 seconds, so a database that is
+down doesn't hold every request. The AI chat then refuses to start sessions rather than letting them through without a
+network-address limit, but the rest of the site is unaffected: the anonymous visitor cookie middleware resolves only the
+visitor id (`IAIVisitorIdentityResolver.ResolveVisitorId()`), which needs no key.
 
 ### Where the key is kept
 
-`AddCoreYesSqlDataStore` and `AddCoreEntityCoreDataStore` register a key store. Each keeps the key as one document in
-the store's existing document table, so neither adds a table. A host with its own persistence implements
-`IKeyedHashKeyStore` and registers it with `services.Replace(...)`. `GetProtectedKeyAsync` must always return the first
-key saved, so that instances that start at the same moment agree on one key. Without a key store, the key lives in
-memory, a warning is logged, and hashes stop matching after a restart.
+`AddCoreYesSqlDataStore` and `AddCoreEntityCoreDataStore` register a key store, and neither adds a table. The YesSql
+store keeps the key as one document, and adds it in a serializable transaction that starts with the read. The
+EntityCore store keeps it as a catalog record with a fixed id, which the catalog's unique index lets in only once.
+Either way, when several instances start at the same moment on an empty database, the database keeps one key and refuses
+the others, and every instance then reads the one that was kept.
+
+A host with its own persistence implements `IKeyedHashKeyStore` and registers it with `services.Replace(...)`.
+`AddProtectedKeyAsync` must add the key in one atomic step: it returns the key the store keeps, or throws when another
+instance's key was saved first. Without a key store, the key lives in memory, a warning is logged, and hashes stop
+matching after a restart.
 
 The key is protected by Data Protection, so the host must persist its Data Protection key ring, and share it between
 instances, for the key to stay readable after a restart. When it can't be decrypted, hashing fails with an

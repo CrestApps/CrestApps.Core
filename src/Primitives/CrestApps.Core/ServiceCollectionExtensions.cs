@@ -80,6 +80,7 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddDataProtection();
+        services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IKeyedHashKeyStore, InMemoryKeyedHashKeyStore>();
         services.TryAddSingleton<IKeyedHasher, KeyedHasher>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, KeyedHashKeyInitializer>());

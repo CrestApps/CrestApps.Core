@@ -5,68 +5,116 @@ using Microsoft.Extensions.DependencyInjection;
 namespace CrestApps.Core.Tests.Support;
 
 /// <summary>
-/// Keeps the keyed hash key in memory and records every key saved, so a test sees how often a key was made. Like the real
-/// stores, it always returns the first key saved.
+/// Keeps the keyed hash key in memory and records what the hasher asked of it, so a test sees how often a key was made or
+/// read. Like the real stores, it keeps only the first key added.
 /// </summary>
 internal sealed class RecordingKeyedHashKeyStore : IKeyedHashKeyStore
 {
-    private readonly List<string> _savedKeys = [];
+    private readonly Lock _lock = new();
+    private readonly List<string> _addedKeys = [];
+    private string _protectedKey;
+    private int _reads;
 
     /// <summary>
-    /// Gets every protected key saved, in order.
+    /// Gets every protected key the hasher tried to add, in order.
     /// </summary>
-    public IReadOnlyList<string> SavedKeys
+    public IReadOnlyList<string> AddedKeys
     {
         get
         {
-            lock (_savedKeys)
+            lock (_lock)
             {
-                return [.. _savedKeys];
+                return [.. _addedKeys];
             }
         }
     }
 
     /// <summary>
-    /// Gets or sets a key another instance saves between this instance's first read and its save.
+    /// Gets how many times the key was read.
+    /// </summary>
+    public int Reads => Volatile.Read(ref _reads);
+
+    /// <summary>
+    /// Gets or sets a key another instance saves between this instance's first read and its add. The add then fails, as a
+    /// database refuses the second of two keys saved at the same moment.
     /// </summary>
     public string KeySavedByAnotherInstance { get; set; }
 
-    public Task<string> GetProtectedKeyAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Gets or sets an exception every read throws, as a store that can't be reached does.
+    /// </summary>
+    public Exception ReadFailure { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a read completes asynchronously, as a real database does.
+    /// </summary>
+    public bool YieldOnRead { get; set; }
+
+    /// <summary>
+    /// Keeps a key, as if it had been saved earlier.
+    /// </summary>
+    /// <param name="protectedKey">The protected key.</param>
+    public void Seed(string protectedKey)
     {
-        lock (_savedKeys)
+        lock (_lock)
         {
-            return Task.FromResult(_savedKeys.Count > 0 ? _savedKeys[0] : null);
+            _protectedKey = protectedKey;
         }
     }
 
-    public Task SaveProtectedKeyAsync(string protectedKey, CancellationToken cancellationToken = default)
+    public async Task<string> GetProtectedKeyAsync(CancellationToken cancellationToken = default)
     {
-        lock (_savedKeys)
-        {
-            if (KeySavedByAnotherInstance is not null)
-            {
-                _savedKeys.Add(KeySavedByAnotherInstance);
-                KeySavedByAnotherInstance = null;
-            }
+        Interlocked.Increment(ref _reads);
 
-            _savedKeys.Add(protectedKey);
+        if (YieldOnRead)
+        {
+            await Task.Yield();
         }
 
-        return Task.CompletedTask;
+        if (ReadFailure is not null)
+        {
+            throw ReadFailure;
+        }
+
+        lock (_lock)
+        {
+            return _protectedKey;
+        }
+    }
+
+    public Task<string> AddProtectedKeyAsync(string protectedKey, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            _addedKeys.Add(protectedKey);
+
+            if (KeySavedByAnotherInstance is not null)
+            {
+                _protectedKey = KeySavedByAnotherInstance;
+                KeySavedByAnotherInstance = null;
+
+                throw new InvalidOperationException("Another instance saved its key first.");
+            }
+
+            _protectedKey ??= protectedKey;
+
+            return Task.FromResult(_protectedKey);
+        }
     }
 
     /// <summary>
     /// Creates a <see cref="KeyedHasher"/> that keeps its key in this store.
     /// </summary>
     /// <param name="dataProtectionProvider">The data protection provider that protects the key.</param>
+    /// <param name="timeProvider">The time provider, or the system clock.</param>
     /// <returns>The hasher.</returns>
-    public KeyedHasher CreateHasher(IDataProtectionProvider dataProtectionProvider)
+    public KeyedHasher CreateHasher(IDataProtectionProvider dataProtectionProvider, TimeProvider timeProvider = null)
     {
         var services = new ServiceCollection()
             .AddSingleton<IKeyedHashKeyStore>(this)
             .BuildServiceProvider();
 
-        return new KeyedHasher(services.GetRequiredService<IServiceScopeFactory>(), dataProtectionProvider);
+        return new KeyedHasher(services.GetRequiredService<IServiceScopeFactory>(), dataProtectionProvider, timeProvider ?? TimeProvider.System);
     }
 
     /// <summary>

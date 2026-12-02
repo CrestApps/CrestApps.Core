@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -36,10 +37,15 @@ internal sealed class KeyedHashKeyInitializer : IHostedService
         {
             await _keyedHasher.EnsureKeyAsync(cancellationToken);
         }
+        catch (InvalidOperationException ex) when (ex.InnerException is CryptographicException)
+        {
+            // Trying again won't help until the data protection keys are back, so this is an error, not a passing failure.
+            _logger.LogError(ex, "The key of the keyed hashes can't be decrypted, so remote addresses can't be hashed until the data protection keys that protected it are available again.");
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // A store that isn't reachable yet must not stop the application from starting: the first hash loads the key.
-            _logger.LogWarning(ex, "The key of the keyed hashes could not be loaded at startup; the first hash will load it.");
+            // A store that isn't reachable yet must not stop the application from starting: a later hash loads the key.
+            _logger.LogWarning(ex, "The key of the keyed hashes could not be loaded at startup; a later hash will load it.");
         }
     }
 
