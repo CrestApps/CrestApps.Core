@@ -29,6 +29,9 @@ Every feature in the framework shares common concerns like OData filter validati
 |---------|---------------|----------|---------|
 | `IODataValidator` | `ODataFilterValidator` | Scoped | Validates OData `$filter` expressions |
 
+`AddCoreRemoteAddressProtector()` adds the keyed hasher and the remote address protector; see
+[Keyed Hashing and Remote Addresses](#keyed-hashing-and-remote-addresses).
+
 ## OData Filter Examples
 
 OData filters are used by data source backends to narrow search results. The `IODataValidator` service validates filter expressions before they are translated and sent to the backend.
@@ -173,3 +176,66 @@ public interface IODataValidator
     bool IsValidFilter(string filter);
 }
 ```
+
+## Keyed Hashing and Remote Addresses
+
+A feature that records the network address a request came from, such as the AI chat's visitor identity, keeps it
+through one shared helper, so every feature offers the same choices and hashes the same way.
+
+```csharp
+builder.Services.AddCoreRemoteAddressProtector();
+```
+
+`AddCoreAIChatInteractions()` calls it for you.
+
+| Service | Implementation | Lifetime | Purpose |
+|---------|---------------|----------|---------|
+| `IKeyedHasher` | `KeyedHasher` | Singleton | Hashes a personal value with a random key, so it can be matched later without being kept |
+| `IRemoteAddressProtector` | `RemoteAddressProtector` | Singleton | Keeps an address as a `RemoteAddressStorageMode` says, and reads, matches or converts it later |
+| `IKeyedHashKeyStore` | `YesSqlKeyedHashKeyStore`, `EntityCoreKeyedHashKeyStore`, or an in-memory fallback | Scoped (data stores) | Keeps the hasher's key |
+
+`RemoteAddressStorageMode` has four values:
+
+- `Disabled` keeps nothing.
+- `Hashed` keeps only a keyed hash. It can confirm that an address is the one recorded, but can't show it.
+- `PlainText` keeps the address as it is.
+- `Encrypted` keeps the address encrypted with ASP.NET Core Data Protection.
+
+An IPv4 address mapped to IPv6 (`::ffff:203.0.113.5`) is kept as the IPv4 address.
+
+```csharp
+var stored = remoteAddressProtector.Store("MyFeature.SignUpAddress", address, RemoteAddressStorageMode.Hashed);
+
+// Later, without ever having kept the address itself:
+var sameVisitor = remoteAddressProtector.Matches("MyFeature.SignUpAddress", stored, otherAddress);
+```
+
+`StoredRemoteAddress` holds the mode together with the value, so a record can be read back with `Reveal`, matched with
+`Matches`, or kept another way with `Convert` after the setting changes. A hash stays a hash, because it can't give the
+address back. The purpose separates features: a hash or a cipher made for one purpose never matches or decrypts for
+another.
+
+### How the hash is made
+
+The hash is an HMAC-SHA256 of `purpose + "\n" + value`, in upper-case hexadecimal. Its key is 256 random bits, made the
+first time it is needed and kept by the `IKeyedHashKeyStore`, protected by Data Protection with the purpose
+`CrestApps.Core.KeyedHashKey`. A fixed salt can't protect an IPv4 address, which has only 2^32 values: anybody who
+knows the salt can hash every address and look a hash up. With a random key that never leaves your database, a hash
+can't be turned back into the address. The key is never written to options or site settings, which are exported and
+copied between environments.
+
+A hosted service loads the key when the application starts, so the hash is made without waiting for the database, even
+on a synchronous path such as a rate limiter's partition. A host that runs no hosted services calls
+`IKeyedHasher.EnsureKeyAsync()` itself; otherwise its first hash waits for the store once.
+
+### Where the key is kept
+
+`AddCoreYesSqlDataStore` and `AddCoreEntityCoreDataStore` register a key store. Each keeps the key as one document in
+the store's existing document table, so neither adds a table. A host with its own persistence implements
+`IKeyedHashKeyStore` and registers it with `services.Replace(...)`. `GetProtectedKeyAsync` must always return the first
+key saved, so that instances that start at the same moment agree on one key. Without a key store, the key lives in
+memory, a warning is logged, and hashes stop matching after a restart.
+
+The key is protected by Data Protection, so the host must persist its Data Protection key ring, and share it between
+instances, for the key to stay readable after a restart. When it can't be decrypted, hashing fails with an
+`InvalidOperationException` that says so, rather than making a new key.

@@ -28,6 +28,7 @@ using CrestApps.Core.Data.YesSql.Indexes.WebCrawlers;
 using CrestApps.Core.Data.YesSql.Services;
 using CrestApps.Core.Infrastructure.Indexing;
 using CrestApps.Core.Models;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -102,6 +103,7 @@ public static class ServiceCollectionExtensions
 
         services.AddScoped(sp => sp.GetRequiredService<IStore>().CreateSession());
         services.AddScoped<IStoreCommitter, YesSqlStoreCommitter>();
+        services.Replace(ServiceDescriptor.Scoped<IKeyedHashKeyStore, YesSqlKeyedHashKeyStore>());
         services.AddCatalogManagers();
 
         return services;

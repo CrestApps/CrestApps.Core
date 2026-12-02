@@ -133,6 +133,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IRealtimeIceServerProvider, OptionsRealtimeIceServerProvider>();
         services.AddOptions<AIVisitorIdentityOptions>();
         services.AddOptions<AIChatEndpointRateLimitingOptions>();
+        services.AddCoreRemoteAddressProtector();
         services.AddSingleton<IAIVisitorIdentityResolver, DefaultAIVisitorIdentityResolver>();
         services.AddCoreAIChatNotifications();
         services.AddCoreAIChatSessionProcessing();

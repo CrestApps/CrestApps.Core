@@ -1,10 +1,7 @@
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 using CrestApps.Core.AI.Security;
-using Microsoft.AspNetCore.DataProtection;
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Chat.Security;
@@ -16,7 +13,12 @@ namespace CrestApps.Core.AI.Chat.Security;
 /// </summary>
 public sealed class DefaultAIVisitorIdentityResolver : IAIVisitorIdentityResolver
 {
-    private const string RemoteAddressProtectionPurpose = "CrestApps.Core.AI.VisitorIdentity.RemoteAddress";
+    // The stored address keeps the purpose it was always encrypted with, so the addresses encrypted before the shared
+    // protector stay readable.
+    private const string RemoteAddressPurpose = "CrestApps.Core.AI.VisitorIdentity.RemoteAddress";
+
+    // The throttle hash is of the network key (an IPv6 /64), not of the address, so it has a purpose of its own.
+    private const string RemoteAddressHashPurpose = "CrestApps.Core.AI.VisitorIdentity.RemoteAddressHash";
 
     private const string UnknownRemoteAddress = "unknown";
 
@@ -26,27 +28,26 @@ public sealed class DefaultAIVisitorIdentityResolver : IAIVisitorIdentityResolve
 
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IOptions<AIVisitorIdentityOptions> _options;
-    private readonly IHostEnvironment _hostEnvironment;
-    private readonly IDataProtector _remoteAddressProtector;
+    private readonly IKeyedHasher _keyedHasher;
+    private readonly IRemoteAddressProtector _remoteAddressProtector;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultAIVisitorIdentityResolver"/> class.
     /// </summary>
     /// <param name="httpContextAccessor">The HTTP context accessor.</param>
     /// <param name="options">The visitor identity options.</param>
-    /// <param name="hostEnvironment">The host environment.</param>
+    /// <param name="keyedHasher">The keyed hasher of the throttle hash.</param>
+    /// <param name="remoteAddressProtector">The protector of the stored remote address.</param>
     public DefaultAIVisitorIdentityResolver(
         IHttpContextAccessor httpContextAccessor,
         IOptions<AIVisitorIdentityOptions> options,
-        IHostEnvironment hostEnvironment,
-        IDataProtectionProvider dataProtectionProvider)
+        IKeyedHasher keyedHasher,
+        IRemoteAddressProtector remoteAddressProtector)
     {
         _httpContextAccessor = httpContextAccessor;
         _options = options;
-        _hostEnvironment = hostEnvironment;
-        _remoteAddressProtector = dataProtectionProvider.CreateProtector(
-            _hostEnvironment.ApplicationName,
-            RemoteAddressProtectionPurpose);
+        _keyedHasher = keyedHasher;
+        _remoteAddressProtector = remoteAddressProtector;
     }
 
     /// <summary>
@@ -167,44 +168,27 @@ public sealed class DefaultAIVisitorIdentityResolver : IAIVisitorIdentityResolve
 
     private string ResolveRemoteAddressHash(HttpContext httpContext)
     {
-        var options = _options.Value;
+        var remoteAddressMode = _options.Value.RemoteAddressMode;
 
-        if (options.RemoteAddressMode != AIVisitorRemoteAddressMode.Hashed &&
-            options.RemoteAddressMode != AIVisitorRemoteAddressMode.Encrypted)
+        if (remoteAddressMode != RemoteAddressStorageMode.Hashed && remoteAddressMode != RemoteAddressStorageMode.Encrypted)
         {
             return null;
         }
 
-        var remoteAddress = ResolveRemoteAddressKey(httpContext);
-
-        if (string.IsNullOrWhiteSpace(remoteAddress))
-        {
-            return null;
-        }
-
-        var payload = $"{_hostEnvironment.ApplicationName}|{options.RemoteAddressHashSalt}|{remoteAddress.Trim()}";
-        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
-
-        return Convert.ToHexString(hashBytes);
+        return _keyedHasher.Hash(RemoteAddressHashPurpose, ResolveRemoteAddressKey(httpContext));
     }
 
+    // Hashed keeps no address beside the throttle hash; only PlainText and Encrypted keep one.
     private string ResolveStoredRemoteAddress(HttpContext httpContext)
     {
-        var remoteAddress = ResolveRemoteAddress(httpContext);
+        var remoteAddressMode = _options.Value.RemoteAddressMode;
 
-        if (string.IsNullOrWhiteSpace(remoteAddress))
+        if (remoteAddressMode != RemoteAddressStorageMode.PlainText && remoteAddressMode != RemoteAddressStorageMode.Encrypted)
         {
             return null;
         }
 
-        var normalizedRemoteAddress = remoteAddress.Trim();
-
-        return _options.Value.RemoteAddressMode switch
-        {
-            AIVisitorRemoteAddressMode.PlainText => normalizedRemoteAddress,
-            AIVisitorRemoteAddressMode.Encrypted => _remoteAddressProtector.Protect(normalizedRemoteAddress),
-            _ => null,
-        };
+        return _remoteAddressProtector.Store(RemoteAddressPurpose, ResolveRemoteAddress(httpContext), remoteAddressMode)?.Value;
     }
 
     // The raw X-Forwarded-For header is never read: any client can send it, so trusting it lets a caller pick the

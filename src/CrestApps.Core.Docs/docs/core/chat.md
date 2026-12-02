@@ -24,7 +24,7 @@ builder.Services.AddCrestAppsCore(crestApps => crestApps
         .AddChatInteractions(chatInteractions => chatInteractions
             .ConfigureVisitorIdentity(options =>
             {
-                options.RemoteAddressMode = AIVisitorRemoteAddressMode.Hashed;
+                options.RemoteAddressMode = RemoteAddressStorageMode.Hashed;
             })
             .ConfigureChatRateLimiting(options =>
             {
