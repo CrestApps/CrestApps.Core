@@ -669,6 +669,36 @@ Because of those limits, keep this detector paired with:
 - retrieval hardening
 - tenant-aware auditing and monitoring
 
+## Card and bank numbers in tool arguments
+
+A tool that moves money or credit often takes free text: a payment reference, a note, a reason. A person may paste
+a card or bank account number into the chat, and the model may pass it on in that text, where it would be stored
+with the payment. `AIMoneyArguments` (namespace `CrestApps.Core.AI.Security`, in `CrestApps.Core.AI`) lets such a
+tool refuse the text before it records anything:
+
+```csharp
+var refusal = AIMoneyArguments.RefuseAccountNumbers("Nothing was recorded", reference, note);
+
+if (refusal is not null)
+{
+    return refusal;
+}
+```
+
+`RefuseAccountNumbers` returns `null` when every text is clean, or a sentence that starts with the words you pass
+and tells the model to use a check number or a short transfer reference instead. Blank texts are ignored. It counts
+three kinds of number, each checked so that ordinary references such as `FY25 payment for March`,
+`Wire ref 2025-11-20-0001` or `Paid from the account ending 4321` are accepted:
+
+| Check | What counts |
+|-------|-------------|
+| `ContainsCardNumber` | A run of 13 to 19 digits, together or in groups split by single spaces or dashes, that passes the Luhn check card numbers carry (`IsValidLuhn`). |
+| `ContainsIban` | An IBAN written in capitals, together or in groups split by single spaces, that passes its mod-97 check (`IsValidIban`). |
+| `ContainsBankDetails` | Domestic bank details, which carry no check digits: bank wording (routing, ABA, BSB, transit, sort code, account number, bank account) followed right away by a run of six or more digits. |
+
+`ContainsAccountNumber` runs all three. Like the other built-in security patterns, a pattern that takes longer than
+one second to match counts as a match, so the check fails closed.
+
 ## File upload security scanning
 
 CrestApps.Core provides an extensibility point for scanning uploaded files (documents and images) before they are stored or processed. This helps protect against malicious file uploads in AI chat sessions.

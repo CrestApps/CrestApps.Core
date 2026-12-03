@@ -1,4 +1,5 @@
 using System.Reflection;
+using CrestApps.Core.AI.Agents;
 using CrestApps.Core.AI.Capabilities;
 using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Clients;
@@ -170,6 +171,10 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<IConnectionAuthHeaderBuilder, DefaultConnectionAuthHeaderBuilder>();
         services.TryAddScoped<IAIProfileManager, DefaultAIProfileManager>();
         services.TryAddScoped<INamedCatalogManager<AIProfile>>(sp => sp.GetRequiredService<IAIProfileManager>());
+
+        // The agents defined in code with AddAIAgent are listed as On demand agent profiles.
+        services.AddOptions<AIAgentOptions>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IAIProfileProvider, CodeDefinedAIAgentProvider>());
 
         if (!services.Any(descriptor => descriptor.ServiceType == typeof(EmbeddedResourceAIProfileTemplateProvider)))
         {
