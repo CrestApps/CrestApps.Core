@@ -206,6 +206,28 @@ public sealed class CodeDefinedAIAgentProviderTests
         Assert.Contains("Never guess an id", systemMessage, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("stock-agent")]
+    [InlineData("stock_agent")]
+    [InlineData("StockAgent2")]
+    public void AnAgentName_OfLettersDigitsDashesAndUnderscores_IsAccepted(string name)
+    {
+        Assert.Equal(name, new AIAgentDefinition(name).Name);
+        Assert.True(AIAgentDefinition.IsValidName(name));
+    }
+
+    [Theory]
+    [InlineData("stock agent")]
+    [InlineData("stock.agent")]
+    [InlineData("stock/agent")]
+    [InlineData("agént")]
+    public void AnAgentName_WithAnyOtherCharacter_IsRefused(string name)
+    {
+        Assert.False(AIAgentDefinition.IsValidName(name));
+        Assert.Throws<ArgumentException>(nameof(name), () => new AIAgentDefinition(name));
+        Assert.Throws<ArgumentException>(nameof(name), () => new AIAgentOptions().GetOrAdd(name));
+    }
+
     [Fact]
     public void TheDefaultSharedRules_AreNeutral()
     {

@@ -216,8 +216,9 @@ agent profile with:
 - `FunctionInvocationMetadata.Names` set to the agent's tools that are registered, under their registered names;
 - a system message made of a line that introduces the agent, its `Instructions`, and the shared rules.
 
-Profiles store the agents they pick by name, so the name never changes. Calling `AddAIAgent` again with the same name
-configures the same agent. A stored profile with the same name takes precedence, as for every provided profile.
+Profiles store the agents they pick by name, so the name never changes. The model calls the agent by its name, as a
+tool, so the name is letters, digits, `-` and `_` only; any other character throws an `ArgumentException`
+(`AIAgentDefinition.IsValidName` checks a name). Calling `AddAIAgent` again with the same name configures the same agent. A stored profile with the same name takes precedence, as for every provided profile.
 
 An agent is left out when it has no `Description`, or when none of its own tools is registered. Tools added with
 `AddSupportingTools`, such as a search other agents also carry, don't list an agent by themselves. Name tools from

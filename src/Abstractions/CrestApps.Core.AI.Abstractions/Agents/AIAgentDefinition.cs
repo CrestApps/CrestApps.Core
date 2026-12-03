@@ -9,10 +9,17 @@ public sealed class AIAgentDefinition
     /// <summary>
     /// Initializes a new instance of the <see cref="AIAgentDefinition"/> class.
     /// </summary>
-    /// <param name="name">The technical name of the agent.</param>
+    /// <param name="name">The technical name of the agent: letters, digits, <c>-</c> and <c>_</c> only.</param>
+    /// <exception cref="ArgumentException">The name is empty or holds any other character.</exception>
     public AIAgentDefinition(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        // The model calls the agent by its name, as a tool, and model providers accept only these characters there.
+        if (!IsValidName(name))
+        {
+            throw new ArgumentException($"The agent name '{name}' is not valid. Use letters, digits, '-' and '_' only.", nameof(name));
+        }
 
         Name = name;
     }
@@ -94,5 +101,28 @@ public sealed class AIAgentDefinition
         }
 
         return this;
+    }
+
+    /// <summary>
+    /// Returns whether a name may be the technical name of an agent: ASCII letters, digits, <c>-</c> and <c>_</c> only.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <returns><see langword="true"/> when the name is valid.</returns>
+    public static bool IsValidName(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        foreach (var character in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
