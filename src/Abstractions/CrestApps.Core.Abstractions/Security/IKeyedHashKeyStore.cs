@@ -32,4 +32,20 @@ public interface IKeyedHashKeyStore
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <returns>The protected key the store keeps.</returns>
     Task<string> AddProtectedKeyAsync(string protectedKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Replaces a saved key that can't be decrypted any more with a newly made one, as one atomic step: the key is replaced
+    /// only while the store still keeps the one that can't be decrypted, so when two instances replace it at the same
+    /// moment, the store keeps exactly one of their keys.
+    /// </summary>
+    /// <remarks>
+    /// When the store keeps another key, because another instance replaced it first, the store returns that key, or throws
+    /// when the database refused this replacement (a deadlock or a serialization failure); the hasher then reads the key the
+    /// store kept.
+    /// </remarks>
+    /// <param name="unreadableProtectedKey">The saved protected key that can't be decrypted.</param>
+    /// <param name="protectedKey">The newly made protected key.</param>
+    /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+    /// <returns>The protected key the store keeps, or <see langword="null"/> when it keeps none any more.</returns>
+    Task<string> ReplaceProtectedKeyAsync(string unreadableProtectedKey, string protectedKey, CancellationToken cancellationToken = default);
 }

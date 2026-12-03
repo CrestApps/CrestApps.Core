@@ -122,9 +122,56 @@ public sealed class KeyedHasherTests
     }
 
     [Fact]
-    public async Task EnsureKeyAsync_WhenTheDataProtectionKeyRingWasLost_ExplainsItAndMakesNoNewKey()
+    public async Task EnsureKeyAsync_WhenTheDataProtectionKeyRingWasLost_ReplacesTheKeyInTheStore()
     {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
         var keyStore = new RecordingKeyedHashKeyStore();
+        keyStore.Seed(RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]));
+
+        var hasher = keyStore.CreateHasher(dataProtectionProvider);
+
+        await hasher.EnsureKeyAsync(TestContext.Current.CancellationToken);
+
+        var hash = hasher.Hash(Purpose, "203.0.113.5");
+
+        Assert.Single(keyStore.ReplacementKeys);
+        Assert.Empty(keyStore.AddedKeys);
+
+        // The new key is the one the store keeps, so a restarted instance hashes the same way.
+        Assert.Equal(hash, keyStore.CreateHasher(dataProtectionProvider).Hash(Purpose, "203.0.113.5"));
+    }
+
+    [Fact]
+    public async Task EnsureKeyAsync_WhenAnotherInstanceReplacedTheUnreadableKeyFirst_UsesTheKeyItKept()
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var otherInstanceKey = new byte[32];
+        otherInstanceKey.AsSpan().Fill(7);
+
+        var keyStore = new RecordingKeyedHashKeyStore
+        {
+            KeyReplacedByAnotherInstance = RecordingKeyedHashKeyStore.Protect(dataProtectionProvider, otherInstanceKey),
+        };
+        keyStore.Seed(RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]));
+
+        var hasher = keyStore.CreateHasher(dataProtectionProvider);
+
+        await hasher.EnsureKeyAsync(TestContext.Current.CancellationToken);
+
+        var otherInstanceStore = new RecordingKeyedHashKeyStore();
+        otherInstanceStore.Seed(RecordingKeyedHashKeyStore.Protect(dataProtectionProvider, otherInstanceKey));
+
+        Assert.Equal(otherInstanceStore.CreateHasher(dataProtectionProvider).Hash(Purpose, "203.0.113.5"), hasher.Hash(Purpose, "203.0.113.5"));
+    }
+
+    [Fact]
+    public async Task EnsureKeyAsync_WhenTheKeyThatReplacedItCanNotBeDecryptedEither_ExplainsIt()
+    {
+        // Another instance, whose data protection keys aren't shared with this one, replaced the key at the same moment.
+        var keyStore = new RecordingKeyedHashKeyStore
+        {
+            KeyReplacedByAnotherInstance = RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]),
+        };
         keyStore.Seed(RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]));
 
         var hasher = keyStore.CreateHasher(new EphemeralDataProtectionProvider());
@@ -133,7 +180,6 @@ public sealed class KeyedHasherTests
 
         Assert.Contains("data protection", exception.Message, StringComparison.Ordinal);
         Assert.Throws<InvalidOperationException>(() => hasher.Hash(Purpose, "203.0.113.5"));
-        Assert.Empty(keyStore.AddedKeys);
     }
 
     [Fact]
@@ -190,7 +236,7 @@ public sealed class KeyedHasherTests
     }
 
     [Fact]
-    public async Task StartupLoad_WhenTheKeyCanNotBeDecrypted_LogsAnErrorThatSaysWhy()
+    public async Task StartupLoad_WhenTheKeyCanNotBeDecrypted_ReplacesItAndLogsAnErrorThatSaysWhy()
     {
         var keyStore = new RecordingKeyedHashKeyStore();
         keyStore.Seed(RecordingKeyedHashKeyStore.Protect(new EphemeralDataProtectionProvider(), new byte[32]));
@@ -212,6 +258,9 @@ public sealed class KeyedHasherTests
 
         Assert.Equal(LogLevel.Error, entry.Level);
         Assert.Contains("data protection", entry.Message, StringComparison.Ordinal);
+        Assert.Contains("replaced", entry.Message, StringComparison.Ordinal);
+        Assert.Single(keyStore.ReplacementKeys);
+        Assert.NotNull(services.GetRequiredService<IKeyedHasher>().Hash(Purpose, "203.0.113.5"));
     }
 
     private sealed class ManualTimeProvider : TimeProvider

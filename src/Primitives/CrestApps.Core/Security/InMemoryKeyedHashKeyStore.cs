@@ -9,6 +9,7 @@ namespace CrestApps.Core.Security;
 internal sealed class InMemoryKeyedHashKeyStore : IKeyedHashKeyStore
 {
     private readonly ILogger<InMemoryKeyedHashKeyStore> _logger;
+    private readonly Lock _lock = new();
     private string? _protectedKey;
 
     /// <summary>
@@ -26,7 +27,12 @@ internal sealed class InMemoryKeyedHashKeyStore : IKeyedHashKeyStore
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <returns>The protected key, or <see langword="null"/> when none was saved yet.</returns>
     public Task<string?> GetProtectedKeyAsync(CancellationToken cancellationToken = default)
-        => Task.FromResult(Volatile.Read(ref _protectedKey));
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_protectedKey);
+        }
+    }
 
     /// <summary>
     /// Keeps a newly made protected key in memory, unless one is already kept.
@@ -38,11 +44,14 @@ internal sealed class InMemoryKeyedHashKeyStore : IKeyedHashKeyStore
     {
         ArgumentException.ThrowIfNullOrEmpty(protectedKey);
 
-        var keptKey = Interlocked.CompareExchange(ref _protectedKey, protectedKey, null);
-
-        if (keptKey is not null)
+        lock (_lock)
         {
-            return Task.FromResult(keptKey);
+            if (_protectedKey is not null)
+            {
+                return Task.FromResult(_protectedKey);
+            }
+
+            _protectedKey = protectedKey;
         }
 
         _logger.LogWarning(
@@ -50,5 +59,28 @@ internal sealed class InMemoryKeyedHashKeyStore : IKeyedHashKeyStore
             nameof(IKeyedHashKeyStore));
 
         return Task.FromResult(protectedKey);
+    }
+
+    /// <summary>
+    /// Replaces a kept key that can't be decrypted any more with a newly made one, only while it is still the key kept.
+    /// </summary>
+    /// <param name="unreadableProtectedKey">The kept protected key that can't be decrypted.</param>
+    /// <param name="protectedKey">The newly made protected key.</param>
+    /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+    /// <returns>The protected key the store keeps, or <see langword="null"/> when it keeps none.</returns>
+    public Task<string?> ReplaceProtectedKeyAsync(string unreadableProtectedKey, string protectedKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(unreadableProtectedKey);
+        ArgumentException.ThrowIfNullOrEmpty(protectedKey);
+
+        lock (_lock)
+        {
+            if (_protectedKey == unreadableProtectedKey)
+            {
+                _protectedKey = protectedKey;
+            }
+
+            return Task.FromResult(_protectedKey);
+        }
     }
 }

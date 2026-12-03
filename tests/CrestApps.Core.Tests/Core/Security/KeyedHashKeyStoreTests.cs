@@ -50,6 +50,49 @@ public sealed class KeyedHashKeyStoreTests
     }
 
     [Fact]
+    public async Task YesSqlStore_ReplacesOnlyTheKeyThatCanNotBeDecrypted()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        using var database = new TemporarySqliteDatabase();
+        using var store = await StoreFactory.CreateAndInitializeAsync(new Configuration().UseSqLite(database.ConnectionString));
+        var keyStore = new YesSqlKeyedHashKeyStore(store, Options.Create(new YesSqlStoreOptions()));
+
+        Assert.Null(await keyStore.ReplaceProtectedKeyAsync("unreadable", "new", cancellationToken));
+
+        await keyStore.AddProtectedKeyAsync("unreadable", cancellationToken);
+
+        Assert.Equal("unreadable", await keyStore.ReplaceProtectedKeyAsync("another", "new", cancellationToken));
+        Assert.Equal("new", await keyStore.ReplaceProtectedKeyAsync("unreadable", "new", cancellationToken));
+        Assert.Equal("new", await keyStore.ReplaceProtectedKeyAsync("unreadable", "newer", cancellationToken));
+        Assert.Equal("new", await keyStore.GetProtectedKeyAsync(cancellationToken));
+        Assert.Equal(1, await CountYesSqlKeysAsync(store, cancellationToken));
+    }
+
+    [Fact]
+    public async Task YesSqlStore_WhenTwoInstancesReplaceTheKeyAtOnce_KeepsOne()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        using var database = new TemporarySqliteDatabase();
+        using var firstStore = await StoreFactory.CreateAndInitializeAsync(new Configuration().UseSqLite(database.ConnectionString));
+        using var secondStore = await StoreFactory.CreateAndInitializeAsync(new Configuration().UseSqLite(database.ConnectionString));
+        var firstKeyStore = new YesSqlKeyedHashKeyStore(firstStore, Options.Create(new YesSqlStoreOptions()));
+
+        await firstKeyStore.AddProtectedKeyAsync("unreadable", cancellationToken);
+
+        var keptKeys = await ReplaceAtOnceAsync(
+            firstKeyStore,
+            new YesSqlKeyedHashKeyStore(secondStore, Options.Create(new YesSqlStoreOptions())),
+            cancellationToken);
+
+        Assert.Single(keptKeys.Distinct());
+        Assert.NotEqual("unreadable", keptKeys[0]);
+        Assert.Equal(keptKeys[0], await firstKeyStore.GetProtectedKeyAsync(cancellationToken));
+        Assert.Equal(1, await CountYesSqlKeysAsync(firstStore, cancellationToken));
+    }
+
+    [Fact]
     public async Task EntityCoreStore_KeepsTheFirstKeyAddedForLaterUnitsOfWork()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -100,6 +143,67 @@ public sealed class KeyedHashKeyStoreTests
     }
 
     [Fact]
+    public async Task EntityCoreStore_ReplacesOnlyTheKeyThatCanNotBeDecrypted()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        using var database = new TemporarySqliteDatabase();
+        await using var services = await CreateEntityCoreServicesAsync(database, new EphemeralDataProtectionProvider());
+
+        async Task<string> ReplaceAsync(string unreadableProtectedKey, string protectedKey)
+        {
+            await using var scope = services.CreateAsyncScope();
+
+            return await scope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>().ReplaceProtectedKeyAsync(unreadableProtectedKey, protectedKey, cancellationToken);
+        }
+
+        Assert.Null(await ReplaceAsync("unreadable", "new"));
+
+        await using (var scope = services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>().AddProtectedKeyAsync("unreadable", cancellationToken);
+        }
+
+        Assert.Equal("unreadable", await ReplaceAsync("another", "new"));
+        Assert.Equal("new", await ReplaceAsync("unreadable", "new"));
+        Assert.Equal("new", await ReplaceAsync("unreadable", "newer"));
+
+        await using (var scope = services.CreateAsyncScope())
+        {
+            Assert.Equal("new", await scope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>().GetProtectedKeyAsync(cancellationToken));
+        }
+    }
+
+    [Fact]
+    public async Task EntityCoreStore_WhenTwoInstancesReplaceTheKeyAtOnce_KeepsOne()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        using var database = new TemporarySqliteDatabase();
+        await using var firstInstance = await CreateEntityCoreServicesAsync(database, new EphemeralDataProtectionProvider());
+        await using var secondInstance = await CreateEntityCoreServicesAsync(database, new EphemeralDataProtectionProvider());
+
+        await using (var scope = firstInstance.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>().AddProtectedKeyAsync("unreadable", cancellationToken);
+        }
+
+        await using var firstScope = firstInstance.CreateAsyncScope();
+        await using var secondScope = secondInstance.CreateAsyncScope();
+
+        var keptKeys = await ReplaceAtOnceAsync(
+            firstScope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>(),
+            secondScope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>(),
+            cancellationToken);
+
+        await using var readScope = firstInstance.CreateAsyncScope();
+
+        Assert.Single(keptKeys.Distinct());
+        Assert.NotEqual("unreadable", keptKeys[0]);
+        Assert.Equal(keptKeys[0], await readScope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>().GetProtectedKeyAsync(cancellationToken));
+    }
+
+    [Fact]
     public async Task KeyedHasher_AfterARestart_FindsTheKeyItMadeInTheDatabase()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -124,6 +228,38 @@ public sealed class KeyedHashKeyStoreTests
     }
 
     [Fact]
+    public async Task KeyedHasher_AfterARestartThatLostTheDataProtectionKeys_ReplacesTheKeyInTheDatabase()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var newDataProtectionProvider = new EphemeralDataProtectionProvider();
+
+        using var database = new TemporarySqliteDatabase();
+
+        string hashBeforeRestart;
+        string hashAfterRestart;
+
+        await using (var services = await CreateEntityCoreServicesAsync(database, new EphemeralDataProtectionProvider()))
+        {
+            var hasher = services.GetRequiredService<IKeyedHasher>();
+
+            await hasher.EnsureKeyAsync(cancellationToken);
+            hashBeforeRestart = hasher.Hash("CrestApps.Tests.Purpose", "203.0.113.5");
+        }
+
+        await using (var services = await CreateEntityCoreServicesAsync(database, newDataProtectionProvider))
+        {
+            hashAfterRestart = services.GetRequiredService<IKeyedHasher>().Hash("CrestApps.Tests.Purpose", "203.0.113.5");
+        }
+
+        await using (var services = await CreateEntityCoreServicesAsync(database, newDataProtectionProvider))
+        {
+            Assert.Equal(hashAfterRestart, services.GetRequiredService<IKeyedHasher>().Hash("CrestApps.Tests.Purpose", "203.0.113.5"));
+        }
+
+        Assert.NotEqual(hashBeforeRestart, hashAfterRestart);
+    }
+
+    [Fact]
     public void DataStores_ReplaceTheInMemoryKeyStoreWhicheverIsRegisteredFirst()
     {
         AssertSingleKeyStore<YesSqlKeyedHashKeyStore>(new ServiceCollection().AddCoreKeyedHasher().AddCoreYesSqlDataStore(configuration => configuration));
@@ -132,18 +268,32 @@ public sealed class KeyedHashKeyStoreTests
         AssertSingleKeyStore<EntityCoreKeyedHashKeyStore>(new ServiceCollection().AddCoreEntityCoreDataStore(options => options.UseSqlite("Data Source=:memory:")).AddCoreKeyedHasher());
     }
 
+    private static Task<string[]> AddAtOnceAsync(IKeyedHashKeyStore firstStore, IKeyedHashKeyStore secondStore, CancellationToken cancellationToken)
+    {
+        return SaveAtOnceAsync(firstStore, secondStore, (keyStore, protectedKey) => keyStore.AddProtectedKeyAsync(protectedKey, cancellationToken), cancellationToken);
+    }
+
+    private static Task<string[]> ReplaceAtOnceAsync(IKeyedHashKeyStore firstStore, IKeyedHashKeyStore secondStore, CancellationToken cancellationToken)
+    {
+        return SaveAtOnceAsync(firstStore, secondStore, (keyStore, protectedKey) => keyStore.ReplaceProtectedKeyAsync("unreadable", protectedKey, cancellationToken), cancellationToken);
+    }
+
     // Each instance either gets the key the store kept, or is refused and reads it, as the keyed hasher does.
-    private static async Task<string[]> AddAtOnceAsync(IKeyedHashKeyStore firstStore, IKeyedHashKeyStore secondStore, CancellationToken cancellationToken)
+    private static async Task<string[]> SaveAtOnceAsync(
+        IKeyedHashKeyStore firstStore,
+        IKeyedHashKeyStore secondStore,
+        Func<IKeyedHashKeyStore, string, Task<string>> saveAsync,
+        CancellationToken cancellationToken)
     {
         using var start = new ManualResetEventSlim();
 
-        async Task<string> AddAsync(IKeyedHashKeyStore keyStore, string protectedKey)
+        async Task<string> SaveAsync(IKeyedHashKeyStore keyStore, string protectedKey)
         {
             start.Wait(cancellationToken);
 
             try
             {
-                return await keyStore.AddProtectedKeyAsync(protectedKey, cancellationToken);
+                return await saveAsync(keyStore, protectedKey);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -151,15 +301,15 @@ public sealed class KeyedHashKeyStoreTests
             }
         }
 
-        var adds = new[]
+        var saves = new[]
         {
-            Task.Run(() => AddAsync(firstStore, "first"), cancellationToken),
-            Task.Run(() => AddAsync(secondStore, "second"), cancellationToken),
+            Task.Run(() => SaveAsync(firstStore, "first"), cancellationToken),
+            Task.Run(() => SaveAsync(secondStore, "second"), cancellationToken),
         };
 
         start.Set();
 
-        return await Task.WhenAll(adds);
+        return await Task.WhenAll(saves);
     }
 
     private static async Task<int> CountYesSqlKeysAsync(IStore store, CancellationToken cancellationToken)

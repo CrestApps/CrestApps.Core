@@ -10,8 +10,9 @@ namespace CrestApps.Core.Data.YesSql.Services;
 /// without an index, so the store adds no table.
 /// </summary>
 /// <remarks>
-/// Each call uses a session of its own, so a key is added in a serializable transaction that starts with the read: two
-/// instances that both find no key can't both save one, because the database makes one of them wait, or fails it.
+/// Each call uses a session of its own, so a key is added or replaced in a serializable transaction that starts with the
+/// read: two instances that both find no key, or the same key, can't both save one, because the database makes one of them
+/// wait, or fails it.
 /// </remarks>
 public sealed class YesSqlKeyedHashKeyStore : IKeyedHashKeyStore
 {
@@ -66,6 +67,38 @@ public sealed class YesSqlKeyedHashKeyStore : IKeyedHashKeyStore
         }
 
         await session.SaveAsync(new KeyedHashKeyDocument { ProtectedKey = protectedKey }, false, _collectionName, cancellationToken);
+        await session.SaveChangesAsync(cancellationToken);
+
+        return protectedKey;
+    }
+
+    /// <summary>
+    /// Replaces a saved key that can't be decrypted any more with a newly made one, in one serializable transaction, only
+    /// while the store still keeps the key that can't be decrypted.
+    /// </summary>
+    /// <param name="unreadableProtectedKey">The saved protected key that can't be decrypted.</param>
+    /// <param name="protectedKey">The newly made protected key.</param>
+    /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+    /// <returns>The protected key the store keeps, or <see langword="null"/> when it keeps none any more.</returns>
+    public async Task<string> ReplaceProtectedKeyAsync(string unreadableProtectedKey, string protectedKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(unreadableProtectedKey);
+        ArgumentException.ThrowIfNullOrEmpty(protectedKey);
+
+        await using var session = _store.CreateSession();
+
+        await session.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
+        var document = await session.Query<KeyedHashKeyDocument>(collection: _collectionName).FirstOrDefaultAsync(cancellationToken);
+
+        if (document?.ProtectedKey != unreadableProtectedKey)
+        {
+            return document?.ProtectedKey;
+        }
+
+        document.ProtectedKey = protectedKey;
+
+        await session.SaveAsync(document, false, _collectionName, cancellationToken);
         await session.SaveChangesAsync(cancellationToken);
 
         return protectedKey;

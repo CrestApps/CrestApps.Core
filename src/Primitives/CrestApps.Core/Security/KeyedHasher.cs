@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.Security;
 
@@ -9,6 +10,11 @@ namespace CrestApps.Core.Security;
 /// The <see cref="IKeyedHasher"/>: an HMAC-SHA256 of the purpose and the value with a random 256-bit key made once, kept
 /// in the <see cref="IKeyedHashKeyStore"/> protected by data protection, and held in memory once loaded.
 /// </summary>
+/// <remarks>
+/// When the data protection keys that protected the stored key are lost, the key can never be decrypted again. The hashes
+/// serve rate limiting and abuse controls, which don't need them to outlive the key, so the key is then replaced with a new
+/// one and an error is logged: the hashes stop matching once, as they did on upgrade, and the hashing keeps working.
+/// </remarks>
 public sealed class KeyedHasher : IKeyedHasher
 {
     /// <summary>
@@ -24,6 +30,7 @@ public sealed class KeyedHasher : IKeyedHasher
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly IDataProtector _keyProtector;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<KeyedHasher> _logger;
     private readonly SemaphoreSlim _keyLock = new(1, 1);
     private volatile byte[]? _key;
     private volatile FailedLoad? _failedLoad;
@@ -34,14 +41,17 @@ public sealed class KeyedHasher : IKeyedHasher
     /// <param name="serviceScopeFactory">The scope factory, so the key store is read and written in a scope of its own.</param>
     /// <param name="dataProtectionProvider">The data protection provider that protects the key.</param>
     /// <param name="timeProvider">The time provider, which spaces out attempts after a failed load.</param>
+    /// <param name="logger">The logger, which reports a key that had to be replaced.</param>
     public KeyedHasher(
         IServiceScopeFactory serviceScopeFactory,
         IDataProtectionProvider dataProtectionProvider,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        ILogger<KeyedHasher> logger)
     {
         _serviceScopeFactory = serviceScopeFactory;
         _keyProtector = dataProtectionProvider.CreateProtector(KeyProtectionPurpose);
         _timeProvider = timeProvider;
+        _logger = logger;
     }
 
     /// <summary>
@@ -72,7 +82,8 @@ public sealed class KeyedHasher : IKeyedHasher
     }
 
     /// <summary>
-    /// Loads the key, and makes it when the store has none yet, even right after a failed load.
+    /// Loads the key, makes it when the store has none yet, and replaces it when it can't be decrypted, even right after a
+    /// failed load.
     /// </summary>
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <returns>A task that completes when the key is loaded.</returns>
@@ -115,7 +126,7 @@ public sealed class KeyedHasher : IKeyedHasher
 
             var protectedKey = await ReadProtectedKeyAsync(cancellationToken) ?? await AddProtectedKeyAsync(cancellationToken);
 
-            _key = Unprotect(protectedKey);
+            _key = TryUnprotect(protectedKey) ?? await ReplaceUnreadableKeyAsync(protectedKey, cancellationToken);
             _failedLoad = null;
 
             return _key;
@@ -145,7 +156,7 @@ public sealed class KeyedHasher : IKeyedHasher
 
     private async Task<string> AddProtectedKeyAsync(CancellationToken cancellationToken)
     {
-        var newProtectedKey = _keyProtector.Protect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(KeySizeInBytes)));
+        var newProtectedKey = MakeProtectedKey();
 
         try
         {
@@ -162,18 +173,54 @@ public sealed class KeyedHasher : IKeyedHasher
         }
     }
 
-    private byte[] Unprotect(string protectedKey)
+    // The data protection keys that protected the stored key are gone, so it can never be decrypted again: waiting for them
+    // would leave remote addresses unhashed, and the chat unusable in the default mode, until somebody deletes the key by
+    // hand.
+    private async Task<byte[]> ReplaceUnreadableKeyAsync(string unreadableProtectedKey, CancellationToken cancellationToken)
+    {
+        string? keptKey;
+
+        try
+        {
+            await using var scope = _serviceScopeFactory.CreateAsyncScope();
+
+            keptKey = await scope.ServiceProvider.GetRequiredService<IKeyedHashKeyStore>().ReplaceProtectedKeyAsync(unreadableProtectedKey, MakeProtectedKey(), cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Another instance replaced the key at the same moment, and the database refused this replacement: the key it
+            // kept is the one every instance uses.
+            keptKey = await ReadProtectedKeyAsync(cancellationToken)
+                ?? throw new InvalidOperationException("The key of the keyed hashes can't be decrypted, and it could not be replaced.", exception);
+        }
+
+        // The store keeps no key any more, so this is a first start again.
+        keptKey ??= await AddProtectedKeyAsync(cancellationToken);
+
+        var key = TryUnprotect(keptKey)
+            ?? throw new InvalidOperationException(
+                "The key of the keyed hashes can't be decrypted, and neither can the key that replaced it, because the data protection keys that protected them are not available. Persist the data protection keys, and share them between instances.");
+
+        _logger.LogError(
+            "The key of the keyed hashes can't be decrypted, because the data protection keys that protected it are not available, so it was replaced with a new key: hashes made before no longer match. If this happens after every restart, or on every instance in turn, persist the data protection keys and share them between instances.");
+
+        return key;
+    }
+
+    private string MakeProtectedKey()
+    {
+        return _keyProtector.Protect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(KeySizeInBytes)));
+    }
+
+    private byte[]? TryUnprotect(string protectedKey)
     {
         try
         {
             return Convert.FromBase64String(_keyProtector.Unprotect(protectedKey));
         }
-        catch (CryptographicException exception)
+        catch (CryptographicException)
         {
-            // Making a new key would not help: the store keeps the key it already has.
-            throw new InvalidOperationException(
-                "The key of the keyed hashes can't be decrypted, because the data protection key ring that protected it is not available. Persist the data protection keys, and share them between instances, so the key stays readable after a restart.",
-                exception);
+            return null;
         }
     }
 

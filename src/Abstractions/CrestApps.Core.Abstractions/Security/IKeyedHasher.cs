@@ -11,7 +11,9 @@ namespace CrestApps.Core.Security;
 /// kept in memory: a hosted service loads it when the application starts, so a hash is made without waiting for the store,
 /// even on a synchronous path such as a rate limiter's partition. A host that runs no hosted services, such as an Orchard
 /// Core tenant, calls <see cref="EnsureKeyAsync"/> when it activates; otherwise its first hash waits for the store once.
-/// When the key can't be loaded, <see cref="Hash"/> throws, and tries the store again only after a short delay.
+/// When the key can't be loaded, <see cref="Hash"/> throws, and tries the store again only after a short delay. When the
+/// stored key can't be decrypted, because the data protection keys that protected it are lost, it is replaced with a new
+/// key and an error is logged: hashes made before stop matching, and hashing keeps working.
 /// </remarks>
 public interface IKeyedHasher
 {
@@ -27,8 +29,8 @@ public interface IKeyedHasher
     string Hash(string purpose, string value);
 
     /// <summary>
-    /// Loads the key, and makes it when the store has none yet. Unlike <see cref="Hash"/>, it tries the store even right
-    /// after a failed load.
+    /// Loads the key, makes it when the store has none yet, and replaces it when it can't be decrypted. Unlike
+    /// <see cref="Hash"/>, it tries the store even right after a failed load.
     /// </summary>
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <returns>A task that completes when the key is loaded.</returns>

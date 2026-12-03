@@ -243,9 +243,15 @@ the others, and every instance then reads the one that was kept.
 
 A host with its own persistence implements `IKeyedHashKeyStore` and registers it with `services.Replace(...)`.
 `AddProtectedKeyAsync` must add the key in one atomic step: it returns the key the store keeps, or throws when another
-instance's key was saved first. Without a key store, the key lives in memory, a warning is logged, and hashes stop
+instance's key was saved first. `ReplaceProtectedKeyAsync` must replace a key that can't be decrypted in one atomic
+step too, and only while the store still keeps that key: it returns the key the store keeps, or throws when another
+instance's replacement was saved first. Without a key store, the key lives in memory, a warning is logged, and hashes stop
 matching after a restart.
 
 The key is protected by Data Protection, so the host must persist its Data Protection key ring, and share it between
-instances, for the key to stay readable after a restart. When it can't be decrypted, hashing fails with an
-`InvalidOperationException` that says so, rather than making a new key.
+instances, for the key to stay readable after a restart. When the key ring that protected it is lost, the key can never
+be decrypted again, so it is replaced with a new key and an error is logged. The hashes serve rate limiting and abuse
+controls, which don't need them to outlive the key: they stop matching once, as they did on upgrade, and hashing keeps
+working. The YesSql and EntityCore stores replace the key only while they still keep the one that can't be decrypted,
+so instances that lose a shared key ring together end up with one new key. If the error comes back after every
+restart, or from each instance in turn, the key ring isn't persisted or isn't shared.
