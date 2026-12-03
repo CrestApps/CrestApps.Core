@@ -10,6 +10,7 @@ using Cysharp.Text;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Orchestration;
 
@@ -153,6 +154,50 @@ internal sealed class AgentProxyTool : AIFunction
     }
 
     /// <summary>
+    /// Adds the tools the agent's profile names (<see cref="FunctionInvocationMetadata.Names"/>) to the tools the run
+    /// must include, so tool scoping never drops one of them, unless tools are off for the run.
+    /// </summary>
+    /// <remarks>
+    /// The rule holds for every agent, stored or defined in code, however many tools it names. When an agent names more
+    /// tools than the scoping budget (<see cref="DefaultOrchestratorOptions.InitialToolCount"/>), all of them are still
+    /// kept, and the budget applies only to the other tools of the run, such as system, tool instance and MCP tools. When
+    /// the run has no more tools than <see cref="DefaultOrchestratorOptions.ScopingThreshold"/>, nothing is scoped at
+    /// all. Only the names are kept in scope: a tool the tool registry does not offer the agent is never added.
+    /// </remarks>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="agentProfile">The agent's profile.</param>
+    /// <param name="orchestrationContext">The agent's orchestration context.</param>
+    internal static void KeepAgentToolsInScope(
+        IServiceProvider services,
+        AIProfile agentProfile,
+        OrchestrationContext orchestrationContext)
+    {
+        if (orchestrationContext.DisableTools ||
+            orchestrationContext.CompletionContext?.DisableTools == true ||
+            !agentProfile.TryGet<FunctionInvocationMetadata>(out var metadata) ||
+            metadata.Names is not { Length: > 0 })
+        {
+            return;
+        }
+
+        // The tool registry offers a tool under the name it is registered with now, and scoping matches names exactly,
+        // so a name the profile stored before the tool was renamed is resolved first.
+        var toolDefinitions = services.GetService<IOptions<AIToolDefinitionOptions>>()?.Value;
+        IEnumerable<string> toolNames = toolDefinitions is null
+            ? metadata.Names
+            : toolDefinitions.ResolveToolNames(metadata.Names);
+
+        foreach (var toolName in toolNames)
+        {
+            if (!string.IsNullOrWhiteSpace(toolName) &&
+                !orchestrationContext.MustIncludeTools.Contains(toolName, StringComparer.Ordinal))
+            {
+                orchestrationContext.MustIncludeTools.Add(toolName);
+            }
+        }
+    }
+
+    /// <summary>
     /// Gets the result of a call to an agent that paused because a tool call it made waits for a person's approval.
     /// The assistant's turn ends with the approval request, so the model reads this only when a tool-calling loop
     /// asks it again anyway.
@@ -252,6 +297,10 @@ internal sealed class AgentProxyTool : AIFunction
                     }
                 },
                 cancellationToken);
+
+            // Every tool the agent's profile names stays in scope, whatever tool scoping picks for the task: the agent
+            // was given those tools for its job, and its instructions are written for all of them.
+            KeepAgentToolsInScope(services, agentProfile, orchestrationContext);
 
             if (resumption is not null)
             {

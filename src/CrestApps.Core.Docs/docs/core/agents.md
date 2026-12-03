@@ -127,6 +127,30 @@ The MVC and Blazor sample hosts set it from the agent profile editor's Capabilit
 
 When a tool-capable agent is invoked, `AgentProxyTool` runs it through the orchestrator so its configured tools are available. A recursion-depth guard (`AIInvocationContext.AgentInvocationDepth`) suppresses nested agents, so an agent can never invoke another agent — bounding recursion to a single level. This is how the system [Tabular Data Agent](./ai-documents.md#tabular-files) runs its SQL tools, and the system [Presentation Agent](./ai-documents.md#presentations-and-the-presentation-agent) its PowerPoint tools.
 
+### An agent keeps all its tools while it runs
+
+The default orchestrator scopes a run that has more tools than `DefaultOrchestratorOptions.ScopingThreshold` (30):
+it keeps the `InitialToolCount` (20) tools that best match the task, plus the tools the run must include (see
+[Default Orchestrator](../orchestration/default-orchestrator.md#tool-scoping)). An agent is given its tools for its job,
+and its instructions are written for all of them, so a tool it needs must not be dropped because its words don't
+match the task.
+
+`AgentProxyTool` therefore adds every tool the agent's profile names (`FunctionInvocationMetadata.Names`) to
+`OrchestrationContext.MustIncludeTools`, unless tools are off for the run. The rule is the same for every agent:
+stored agents made in an editor, [agents defined with `AddAIAgent`](#agents-defined-with-addaiagent), and system agents.
+
+- **An agent with more tools than the budget keeps all of them.** The budget then applies only to the other tools of
+  the run, such as system tools, tool instances and MCP tools. An agent that names 40 tools in a run of 80 gets its
+  40 tools and the 20 other tools that best match the task.
+- **A run with no more tools than the scoping threshold is not scoped**, so every tool is offered, as before.
+- **A name stored before its tool was renamed** is resolved to the tool's current name first, the name the tool
+  registry offers it under.
+- **Only names are kept in scope.** A tool the registry does not offer the agent, because it is not registered or
+  the person may not use it, is never added.
+- Tool instances, MCP connections and A2A connections the agent picks are scoped as before.
+
+Keep an agent's tools to what its job needs: each tool's definition is sent with every request the agent makes.
+
 ### Tools of an agent that require an approval
 
 A tool registered with `.RequireApproval()`, or as a destructive, external or security tool (see [Tool Kinds](./tools.md#tool-kinds)), keeps that requirement inside an agent. It never runs unasked there:
@@ -165,6 +189,59 @@ internal sealed class MyAgentProvider : IAIProfileProvider
 ```
 
 Register it with `services.TryAddEnumerable(ServiceDescriptor.Scoped<IAIProfileProvider, MyAgentProvider>())`.
+
+### Agents defined with `AddAIAgent`
+
+For a specialist agent that profiles pick, as an editor would create one, you don't need a provider of your own.
+Describe the agent with `AddAIAgent` (namespace `CrestApps.Core.AI.Agents`, in `CrestApps.Core.AI.Abstractions`):
+
+```csharp
+services.AddAIAgent("inventory-agent", agent =>
+{
+    agent.DisplayText = "Inventory Agent";
+    agent.Description = "Looks up stock and moves it between locations. Hand it any job about stock levels.";
+    agent.Instructions = "Find the item and both locations with listStockItems before you call transferStock.";
+    agent.AddTools("listStockItems", "adjustStock", "transferStock");
+    agent.AddSupportingTools("searchContent");
+});
+```
+
+`AddCoreAIServices()` registers the provider that lists these agents, so every host gets them. Each agent becomes an
+agent profile with:
+
+- `Type = AIProfileType.Agent`, `Source = "Code"` and an item id of `code-agent-` followed by its name;
+- `AgentMetadata` with `Availability = AgentAvailability.OnDemand` and `AllowToolInvocation = true`, so it shows in
+  the agent pickers and runs only for the profiles that name it in their `AgentInvocationMetadata`;
+- `FunctionInvocationMetadata.Names` set to the agent's tools that are registered, under their registered names;
+- a system message made of a line that introduces the agent, its `Instructions`, and the shared rules.
+
+Profiles store the agents they pick by name, so the name never changes. Calling `AddAIAgent` again with the same name
+configures the same agent. A stored profile with the same name takes precedence, as for every provided profile.
+
+An agent is left out when it has no `Description`, or when none of its own tools is registered. Tools added with
+`AddSupportingTools`, such as a search other agents also carry, don't list an agent by themselves. Name tools from
+other packages as strings: a tool whose package is not registered is simply left out.
+
+`AIAgentOptions` holds the agents and two settings they share:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `MaxToolCount` | `AIAgentOptions.DefaultMaxToolCount` (20) | The largest number of tools an agent carries. The tools past the limit are dropped in the order the agent names them. A value less than 1 means no limit. |
+| `SharedInstructions` | `AIAgentOptions.DefaultSharedInstructions` | The rules every code-defined agent follows, added after its own instructions: look things up before changing them, do only what the job asks, say when a tool isn't available here, report refusals as they are, and sum up with names and ids. Set it to word the rules for your host, or to an empty string to leave them out. |
+
+```csharp
+services.Configure<AIAgentOptions>(options =>
+{
+    options.MaxToolCount = 25;
+    options.SharedInstructions = """
+        How you work:
+        - When part of the job needs a tool you don't have, say that this part isn't available on this site.
+        """;
+});
+```
+
+Like every agent, a code-defined agent keeps all its tools while it runs; see
+[An agent keeps all its tools while it runs](#an-agent-keeps-all-its-tools-while-it-runs).
 
 ### Pattern: hidden system agents that still participate in A2A
 
@@ -348,3 +425,9 @@ Any replacement implementation must return agent profiles with their `Properties
 | `IOrchestrationContextBuilderHandler` | `AgentOrchestrationContextBuilderHandler` | Enriches system message with agent descriptions |
 
 Both are registered as **scoped** services via `TryAddEnumerable`, ensuring they participate alongside other tool providers and context handlers.
+
+`AddCoreAIServices()` registers the provider of the [agents defined with `AddAIAgent`](#agents-defined-with-addaiagent):
+
+| Service | Implementation | Purpose |
+|---------|---------------|---------|
+| `IAIProfileProvider` | `CodeDefinedAIAgentProvider` (internal) | Lists the agents in `AIAgentOptions` as On demand agent profiles |

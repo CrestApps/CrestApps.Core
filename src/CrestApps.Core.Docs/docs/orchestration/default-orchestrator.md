@@ -39,3 +39,18 @@ builder.Services
     .AddCoreAIOrchestration()
     .AddCoreAIOpenAI();
 ```
+
+## Tool scoping
+
+`DefaultOrchestratorOptions` decides how many tools a run hands the model:
+
+| Tools in the run | What the model gets |
+|------------------|---------------------|
+| Up to `ScopingThreshold` (30) | Every tool. |
+| More, with no MCP tools and up to `PlanningThreshold` (100) | The `InitialToolCount` (20) tools whose names and descriptions best match the task, plus the tools the run must include. |
+| More than `PlanningThreshold`, or any MCP tools | A planning call first, then the `InitialToolCount` tools that best match the plan, plus the tools the run must include. |
+
+The tools the run must include (`OrchestrationContext.MustIncludeTools`) are always kept, on top of the budget: the
+knowledge base search, the tools other tools depend on, and the tools of an agent while it runs. An agent keeps every
+tool its profile names, however many there are; see
+[An agent keeps all its tools while it runs](../core/agents.md#an-agent-keeps-all-its-tools-while-it-runs).
