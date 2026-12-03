@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Security.Claims;
 using System.Threading.Channels;
@@ -1042,7 +1041,9 @@ public sealed class AIChatHubCoreTests
             UserId = "owner",
         };
         var streamEnded = false;
-        var recordedAfterStream = false;
+
+        // Moq records a call before it runs the setup's callback, so the test waits for the callback itself.
+        var recorded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var profileManagerMock = new Mock<IAIProfileManager>();
         profileManagerMock
@@ -1061,7 +1062,7 @@ public sealed class AIChatHubCoreTests
         var eventServiceMock = new Mock<IAIChatSessionEventService>();
         eventServiceMock
             .Setup(service => service.RecordCompletionUsageAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .Callback(() => recordedAfterStream = streamEnded)
+            .Callback(() => recorded.TrySetResult(streamEnded))
             .Returns(Task.CompletedTask);
 
         var rootServices = new ServiceCollection()
@@ -1086,7 +1087,7 @@ public sealed class AIChatHubCoreTests
         }
 
         // The turn records the tokens after the stream completed, so wait for it rather than for the stream.
-        await WaitUntilAsync(() => eventServiceMock.Invocations.Count > 0);
+        var recordedAfterStream = await recorded.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         eventServiceMock.Verify(service => service.RecordCompletionUsageAsync("session-1", 5, 11, CancellationToken.None), Times.Once);
         Assert.True(recordedAfterStream);
@@ -1101,16 +1102,6 @@ public sealed class AIChatHubCoreTests
 
             Assert.True(AIChatSessionTokenUsageCollector.Current.TryAdd("session-1", 1, 2));
             streamEnded = true;
-        }
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        var stopwatch = Stopwatch.StartNew();
-
-        while (!condition() && stopwatch.Elapsed < TimeSpan.FromSeconds(10))
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
         }
     }
 
