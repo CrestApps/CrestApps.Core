@@ -145,8 +145,9 @@ stored agents made in an editor, [agents defined with `AddAIAgent`](#agents-defi
 - **A run with no more tools than the scoping threshold is not scoped**, so every tool is offered, as before.
 - **A name stored before its tool was renamed** is resolved to the tool's current name first, the name the tool
   registry offers it under.
-- **Only names are kept in scope.** A tool the registry does not offer the agent, because it is not registered or
-  the person may not use it, is never added.
+- **Only names are kept in scope.** A tool the tool registry does not return for the agent, such as one that is not
+  registered, is never added. Keeping a tool in scope grants no access: `DefaultToolMaterializer` still checks access
+  when it turns the scoped tools into tools for the model.
 - Tool instances, MCP connections and A2A connections the agent picks are scoped as before.
 
 Keep an agent's tools to what its job needs: each tool's definition is sent with every request the agent makes.

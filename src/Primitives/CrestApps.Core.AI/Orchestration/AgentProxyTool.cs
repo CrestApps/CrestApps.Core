@@ -162,7 +162,8 @@ internal sealed class AgentProxyTool : AIFunction
     /// tools than the scoping budget (<see cref="DefaultOrchestratorOptions.InitialToolCount"/>), all of them are still
     /// kept, and the budget applies only to the other tools of the run, such as system, tool instance and MCP tools. When
     /// the run has no more tools than <see cref="DefaultOrchestratorOptions.ScopingThreshold"/>, nothing is scoped at
-    /// all. Only the names are kept in scope: a tool the tool registry does not offer the agent is never added.
+    /// all. Only the names are kept in scope: a tool the tool registry does not return for the agent is never added, and
+    /// access is still checked when the scoped tools are materialized.
     /// </remarks>
     /// <param name="services">The services of the request.</param>
     /// <param name="agentProfile">The agent's profile.</param>
