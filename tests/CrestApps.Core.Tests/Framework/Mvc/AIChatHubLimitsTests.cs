@@ -260,6 +260,8 @@ public sealed class AIChatHubLimitsTests
             .AddSingleton(Options.Create(new AIVisitorIdentityOptions()))
             .AddSingleton(hostEnvironment.Object)
             .AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider())
+            .AddLogging()
+            .AddCoreRemoteAddressProtector()
             .AddSingleton<IAIVisitorIdentityResolver, DefaultAIVisitorIdentityResolver>()
             .AddSingleton(profileManager.Object)
             .AddSingleton(sessionManager.Object)

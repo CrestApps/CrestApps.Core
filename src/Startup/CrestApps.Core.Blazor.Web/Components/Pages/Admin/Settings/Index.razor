@@ -20,6 +20,7 @@
 @using CrestApps.Core.Blazor.Web.Services
 @using CrestApps.Core.Blazor.Web.ViewModels
 @using CrestApps.Core.Infrastructure.Indexing
+@using CrestApps.Core.Security
 @using CrestApps.Core.Services
 @using CrestApps.Core.Startup.Shared.Services
 @using Microsoft.AspNetCore.DataProtection
@@ -378,14 +379,14 @@ else
                             </div>
 
                             <div class="mb-3">
-                                <label for="securityRemoteAddressMode" class="form-label">Remote address storage mode <span class="text-muted" data-bs-toggle="tooltip" title="Controls how a visitor remote address is stored for abuse controls: disabled, salted hash, plain text, or encrypted at rest while still hashing for throttling."><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span></label>
+                                <label for="securityRemoteAddressMode" class="form-label">Remote address storage mode <span class="text-muted" data-bs-toggle="tooltip" title="How the chat keeps a visitor's IP address, which it uses to stop abuse."><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span></label>
                                 <select id="securityRemoteAddressMode" class="form-select" style="max-width: 400px;" @bind="_model.SecurityRemoteAddressMode">
-                                    <option value="@AIVisitorRemoteAddressMode.Disabled">Disabled</option>
-                                    <option value="@AIVisitorRemoteAddressMode.Hashed">Hashed (Recommended)</option>
-                                    <option value="@AIVisitorRemoteAddressMode.PlainText">Plain text</option>
-                                    <option value="@AIVisitorRemoteAddressMode.Encrypted">Encrypted</option>
+                                    <option value="@RemoteAddressStorageMode.Disabled">Disabled</option>
+                                    <option value="@RemoteAddressStorageMode.Hashed">Hashed (Recommended)</option>
+                                    <option value="@RemoteAddressStorageMode.PlainText">Plain text</option>
+                                    <option value="@RemoteAddressStorageMode.Encrypted">Encrypted</option>
                                 </select>
-                                <div class="form-text">Choose whether anonymous abuse controls should avoid remote-address data, store only a salted hash, store the raw address for operator-managed blocklists and investigations, or encrypt the address at rest while still using a hash for throttling.</div>
+                                <div class="form-text">Hashed hides the address and still stops abuse. Plain text and Encrypted keep the address so it can be looked up later. Disabled keeps nothing.</div>
                             </div>
 
                             <div class="mb-3">

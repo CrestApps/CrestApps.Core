@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.Mvc.Web.Areas.AIChat.Models;
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc.Rendering;
 
@@ -207,7 +208,7 @@ public sealed class SettingsViewModel
 
     public string SecurityAnonymousSessionStartRateLimitTiers { get; set; }
 
-    public AIVisitorRemoteAddressMode SecurityRemoteAddressMode { get; set; } = AIVisitorRemoteAddressMode.Hashed;
+    public RemoteAddressStorageMode SecurityRemoteAddressMode { get; set; } = RemoteAddressStorageMode.Hashed;
 
     [BindNever]
     public string CopilotCallbackUrl { get; set; }

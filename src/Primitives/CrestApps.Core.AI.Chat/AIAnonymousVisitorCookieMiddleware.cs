@@ -32,7 +32,9 @@ public sealed class AIAnonymousVisitorCookieMiddleware
         if ((HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
             context.User.Identity?.IsAuthenticated != true)
         {
-            _ = visitorIdentityResolver.Resolve();
+            // Only the cookie is needed here. Resolving the whole identity would hash the remote address on every page, so a
+            // key that can't be loaded would fail the whole site rather than only the chat.
+            _ = visitorIdentityResolver.ResolveVisitorId();
         }
 
         return _next(context);

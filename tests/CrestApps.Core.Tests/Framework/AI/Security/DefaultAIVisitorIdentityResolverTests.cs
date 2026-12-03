@@ -1,5 +1,8 @@
+using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Chat.Security;
 using CrestApps.Core.AI.Security;
+using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
@@ -9,10 +12,17 @@ namespace CrestApps.Core.Tests.Framework.AI.Security;
 
 public sealed class DefaultAIVisitorIdentityResolverTests
 {
+    private const string ApplicationName = "CrestApps.Tests";
+
+    // One key for every resolver of the class, as one application has, so hashes of two resolvers can be compared.
+    private static readonly EphemeralDataProtectionProvider _dataProtectionProvider = new();
+    private static readonly KeyedHasher _keyedHasher = new RecordingKeyedHashKeyStore().CreateHasher(_dataProtectionProvider);
+    private static readonly RemoteAddressProtector _remoteAddressProtector = new(_keyedHasher, _dataProtectionProvider, new TestHostEnvironment());
+
     [Fact]
     public void Resolve_WhenHashedModeEnabled_ReturnsHashOnly()
     {
-        var resolver = CreateResolver(AIVisitorRemoteAddressMode.Hashed, "203.0.113.5");
+        var resolver = CreateResolver(RemoteAddressStorageMode.Hashed, "203.0.113.5");
 
         var identity = resolver.Resolve();
 
@@ -24,7 +34,7 @@ public sealed class DefaultAIVisitorIdentityResolverTests
     [Fact]
     public void Resolve_WhenPlainTextModeEnabled_ReturnsPlainTextAddressOnly()
     {
-        var resolver = CreateResolver(AIVisitorRemoteAddressMode.PlainText, "198.51.100.7");
+        var resolver = CreateResolver(RemoteAddressStorageMode.PlainText, "198.51.100.7");
 
         var identity = resolver.Resolve();
 
@@ -35,7 +45,7 @@ public sealed class DefaultAIVisitorIdentityResolverTests
     [Fact]
     public void Resolve_WhenRemoteAddressCaptureDisabled_ReturnsNoAddressData()
     {
-        var resolver = CreateResolver(AIVisitorRemoteAddressMode.Disabled, "192.0.2.20");
+        var resolver = CreateResolver(RemoteAddressStorageMode.Disabled, "192.0.2.20");
 
         var identity = resolver.Resolve();
 
@@ -46,13 +56,70 @@ public sealed class DefaultAIVisitorIdentityResolverTests
     [Fact]
     public void Resolve_WhenEncryptedModeEnabled_ReturnsEncryptedAddressAndHash()
     {
-        var resolver = CreateResolver(AIVisitorRemoteAddressMode.Encrypted, "192.0.2.21");
+        var resolver = CreateResolver(RemoteAddressStorageMode.Encrypted, "192.0.2.21");
 
         var identity = resolver.Resolve();
 
         Assert.NotNull(identity.RemoteAddress);
         Assert.NotEqual("192.0.2.21", identity.RemoteAddress);
         Assert.False(string.IsNullOrWhiteSpace(identity.RemoteAddressHash));
+    }
+
+    [Fact]
+    public void Resolve_WhenEncryptedModeEnabled_EncryptsWithThePurposesTheChatAlwaysUsed()
+    {
+        // Chat addresses encrypted before the shared protector used these purposes, so they stay readable.
+        var identity = CreateResolver(RemoteAddressStorageMode.Encrypted, "192.0.2.21").Resolve();
+
+        var protector = _dataProtectionProvider.CreateProtector(ApplicationName, "CrestApps.Core.AI.VisitorIdentity.RemoteAddress");
+
+        Assert.Equal("192.0.2.21", protector.Unprotect(identity.RemoteAddress));
+    }
+
+    [Fact]
+    public async Task VisitorCookieMiddleware_WhenTheHashKeyCanNotBeLoaded_StillServesTheAnonymousPage()
+    {
+        // The middleware runs on every anonymous page and needs only the visitor cookie, so a key that can't be loaded
+        // fails the chat, which hashes the address, and nothing else.
+        var httpContext = CreateHttpContext(isHttps: true);
+        httpContext.Request.Method = HttpMethods.Get;
+        var resolver = CreateResolverWithBrokenKey(httpContext);
+        var nextCalled = false;
+        var middleware = new AIAnonymousVisitorCookieMiddleware(_ =>
+        {
+            nextCalled = true;
+
+            return Task.CompletedTask;
+        });
+
+        await middleware.InvokeAsync(httpContext, resolver);
+
+        Assert.True(nextCalled);
+        Assert.Single(httpContext.Response.Headers.SetCookie);
+        Assert.Throws<InvalidOperationException>(() => resolver.Resolve());
+    }
+
+    [Fact]
+    public void ResolveVisitorId_GivesTheSameVisitorAsResolveInTheSameRequest()
+    {
+        var httpContext = CreateHttpContext(isHttps: true);
+        var resolver = CreateResolver(new AIVisitorIdentityOptions(), httpContext);
+
+        var visitorId = resolver.ResolveVisitorId();
+
+        Assert.Equal(visitorId, resolver.Resolve().VisitorId);
+        Assert.Single(httpContext.Response.Headers.SetCookie);
+    }
+
+    [Theory]
+    [InlineData(RemoteAddressStorageMode.Hashed, "203.0.113.5", "203.0.113.5")]
+    [InlineData(RemoteAddressStorageMode.Encrypted, "203.0.113.5", "203.0.113.5")]
+    [InlineData(RemoteAddressStorageMode.Hashed, "2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64")]
+    public void Resolve_HashesTheNetworkKeyWithTheKeyedHasher(RemoteAddressStorageMode mode, string remoteAddress, string networkKey)
+    {
+        var identity = CreateResolver(mode, remoteAddress).Resolve();
+
+        Assert.Equal(_keyedHasher.Hash("CrestApps.Core.AI.VisitorIdentity.RemoteAddressHash", networkKey), identity.RemoteAddressHash);
     }
 
     [Fact]
@@ -64,7 +131,7 @@ public sealed class DefaultAIVisitorIdentityResolverTests
         httpContext.Request.Headers["X-Forwarded-For"] = "198.51.100.99, 10.0.0.1";
         var options = new AIVisitorIdentityOptions
         {
-            RemoteAddressMode = AIVisitorRemoteAddressMode.PlainText,
+            RemoteAddressMode = RemoteAddressStorageMode.PlainText,
         };
 
         var identity = CreateResolver(options, httpContext).Resolve();
@@ -184,8 +251,8 @@ public sealed class DefaultAIVisitorIdentityResolverTests
     [Fact]
     public void Resolve_TreatsAnIPv4MappedAddressAsTheIPv4Address()
     {
-        var mapped = CreateResolverFor(System.Net.IPAddress.Parse("::ffff:203.0.113.5"), AIVisitorRemoteAddressMode.PlainText).Resolve();
-        var plain = CreateResolverFor(System.Net.IPAddress.Parse("203.0.113.5"), AIVisitorRemoteAddressMode.PlainText).Resolve();
+        var mapped = CreateResolverFor(System.Net.IPAddress.Parse("::ffff:203.0.113.5"), RemoteAddressStorageMode.PlainText).Resolve();
+        var plain = CreateResolverFor(System.Net.IPAddress.Parse("203.0.113.5"), RemoteAddressStorageMode.PlainText).Resolve();
 
         Assert.Equal("203.0.113.5", mapped.RemoteAddress);
         Assert.Equal(plain.RemoteAddress, mapped.RemoteAddress);
@@ -208,16 +275,16 @@ public sealed class DefaultAIVisitorIdentityResolverTests
     [Fact]
     public void Resolve_KeepsTheFullIPv6AddressWhereItIsStoredInPlainText()
     {
-        var identity = CreateResolverFor(System.Net.IPAddress.Parse("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), AIVisitorRemoteAddressMode.PlainText).Resolve();
+        var identity = CreateResolverFor(System.Net.IPAddress.Parse("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), RemoteAddressStorageMode.PlainText).Resolve();
 
         Assert.Equal("2001:db8:1:2:aaaa:bbbb:cccc:dddd", identity.RemoteAddress);
     }
 
     [Theory]
-    [InlineData(AIVisitorRemoteAddressMode.PlainText)]
-    [InlineData(AIVisitorRemoteAddressMode.Hashed)]
-    [InlineData(AIVisitorRemoteAddressMode.Encrypted)]
-    public void Resolve_InEveryMode_TheLimiterKeysAnIPv6ClientOnItsSlash64(AIVisitorRemoteAddressMode mode)
+    [InlineData(RemoteAddressStorageMode.PlainText)]
+    [InlineData(RemoteAddressStorageMode.Hashed)]
+    [InlineData(RemoteAddressStorageMode.Encrypted)]
+    public void Resolve_InEveryMode_TheLimiterKeysAnIPv6ClientOnItsSlash64(RemoteAddressStorageMode mode)
     {
         var one = ChatRateLimitKeyResolver.ResolveNetworkAddressKey(CreateResolverFor(System.Net.IPAddress.Parse("2001:db8:1:2::1"), mode).Resolve());
         var other = ChatRateLimitKeyResolver.ResolveNetworkAddressKey(CreateResolverFor(System.Net.IPAddress.Parse("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), mode).Resolve());
@@ -273,12 +340,12 @@ public sealed class DefaultAIVisitorIdentityResolverTests
         Assert.Single(httpContext.Response.Headers.SetCookie);
     }
 
-    private static DefaultAIVisitorIdentityResolver CreateResolverFor(System.Net.IPAddress address, AIVisitorRemoteAddressMode mode = AIVisitorRemoteAddressMode.Hashed)
+    private static DefaultAIVisitorIdentityResolver CreateResolverFor(System.Net.IPAddress address, RemoteAddressStorageMode mode = RemoteAddressStorageMode.Hashed)
     {
         var httpContext = new DefaultHttpContext();
         httpContext.Connection.RemoteIpAddress = address;
 
-        return CreateResolver(new AIVisitorIdentityOptions { RemoteAddressMode = mode, RemoteAddressHashSalt = "test-salt" }, httpContext);
+        return CreateResolver(new AIVisitorIdentityOptions { RemoteAddressMode = mode }, httpContext);
     }
 
     private static string ResolveAndReadSetCookieHeader(AIVisitorIdentityOptions options, bool isHttps = true)
@@ -307,10 +374,10 @@ public sealed class DefaultAIVisitorIdentityResolverTests
                 HttpContext = httpContext,
             },
             Options.Create(options),
-            new TestHostEnvironment(),
-            new EphemeralDataProtectionProvider());
+            _keyedHasher,
+            _remoteAddressProtector);
 
-    private static DefaultAIVisitorIdentityResolver CreateResolver(AIVisitorRemoteAddressMode mode, string remoteAddress)
+    private static DefaultAIVisitorIdentityResolver CreateResolver(RemoteAddressStorageMode mode, string remoteAddress)
     {
         var httpContext = new DefaultHttpContext();
         httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse(remoteAddress);
@@ -323,17 +390,39 @@ public sealed class DefaultAIVisitorIdentityResolverTests
             Options.Create(new AIVisitorIdentityOptions
             {
                 RemoteAddressMode = mode,
-                RemoteAddressHashSalt = "test-salt",
             }),
-            new TestHostEnvironment(),
-            new EphemeralDataProtectionProvider());
+            _keyedHasher,
+            _remoteAddressProtector);
+    }
+
+    private static DefaultAIVisitorIdentityResolver CreateResolverWithBrokenKey(HttpContext httpContext)
+    {
+        var brokenHasher = new UnavailableKeyedHasher();
+
+        return new(
+            new HttpContextAccessor
+            {
+                HttpContext = httpContext,
+            },
+            Options.Create(new AIVisitorIdentityOptions()),
+            brokenHasher,
+            new RemoteAddressProtector(brokenHasher, _dataProtectionProvider, new TestHostEnvironment()));
+    }
+
+    private sealed class UnavailableKeyedHasher : IKeyedHasher
+    {
+        public string Hash(string purpose, string value)
+            => throw new InvalidOperationException("The key of the keyed hashes is not available.");
+
+        public Task EnsureKeyAsync(CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("The key of the keyed hashes is not available.");
     }
 
     private sealed class TestHostEnvironment : IHostEnvironment
     {
         public string EnvironmentName { get; set; } = "Development";
 
-        public string ApplicationName { get; set; } = "CrestApps.Tests";
+        public string ApplicationName { get; set; } = DefaultAIVisitorIdentityResolverTests.ApplicationName;
 
         public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
 

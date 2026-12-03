@@ -70,6 +70,40 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
+    /// Adds the <see cref="IKeyedHasher"/>, which hashes personal values with a random key made once and kept in the
+    /// <see cref="IKeyedHashKeyStore"/>, and loads the key when the application starts. The YesSql and EntityCore data
+    /// stores register a key store; without one the key is kept in memory only, and a warning is logged.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    public static IServiceCollection AddCoreKeyedHasher(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddDataProtection();
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IKeyedHashKeyStore, InMemoryKeyedHashKeyStore>();
+        services.TryAddSingleton<IKeyedHasher, KeyedHasher>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, KeyedHashKeyInitializer>());
+
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the <see cref="IRemoteAddressProtector"/>, which keeps the network address of a request not at all, hashed,
+    /// as it is or encrypted, and the <see cref="IKeyedHasher"/> it hashes with.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    public static IServiceCollection AddCoreRemoteAddressProtector(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddCoreKeyedHasher();
+        services.TryAddSingleton<IRemoteAddressProtector, RemoteAddressProtector>();
+
+        return services;
+    }
+
+    /// <summary>
     /// Adds catalog managers.
     /// </summary>
     /// <param name="services">The service collection.</param>

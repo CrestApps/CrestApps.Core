@@ -127,8 +127,12 @@ The prompt security layer is controlled by `PromptSecurityOptions`.
 | `CookieLifetime` | `180` days | Lifetime of the anonymous visitor cookie |
 | `AllowCrossSiteEmbedding` | `false` | Writes the visitor cookie so it survives inside a frame on another site |
 | `UsePartitionedCookie` | `true` | Adds the `Partitioned` attribute when `AllowCrossSiteEmbedding` is on |
-| `RemoteAddressMode` | `Hashed` | Chooses whether remote-address data is disabled, stored as a salted hash, stored in plain text, or encrypted at rest with Data Protection |
-| `RemoteAddressHashSalt` | `CrestApps.Core.AI.VisitorIdentity` | Salt used when `RemoteAddressMode = Hashed` or `Encrypted` |
+| `RemoteAddressMode` | `Hashed` | A `RemoteAddressStorageMode`: whether remote-address data is disabled, stored as a keyed hash, stored in plain text, or encrypted at rest with Data Protection |
+| `RemoteAddressHashSalt` | none | Obsolete and ignored. Addresses are hashed with a random key kept in the data store |
+
+The address is kept through the shared `IRemoteAddressProtector`, and the throttle hash is made with the shared
+`IKeyedHasher`, an HMAC-SHA256 with a random key that the YesSql or EntityCore data store keeps. See
+[Keyed Hashing and Remote Addresses](./core-services.md#keyed-hashing-and-remote-addresses).
 
 #### Embedding the chat on another site
 
@@ -369,9 +373,9 @@ Anonymous session creation is protected separately:
    - a hub-level anonymous session-start limiter that uses the same visitor key and configured network-address partition
 3. Remote-address handling is configurable:
    - `Disabled` stores nothing
-   - `Hashed` stores only a salted hash for privacy-first abuse partitioning
+   - `Hashed` stores only a keyed hash for privacy-first abuse partitioning
    - `PlainText` stores the raw address for operator-managed blocklists, allowlists, or investigations
-   - `Encrypted` stores a protected address value for at-rest confidentiality and still records a salted hash for rate limiting and abuse partitioning
+   - `Encrypted` stores a protected address value for at-rest confidentiality and still records a keyed hash for rate limiting and abuse partitioning
 
 ### Replacing the default implementation
 
@@ -386,7 +390,7 @@ builder.Services.AddCrestAppsCore(crestApps => crestApps
         .AddChatInteractions(chat => chat
             .ConfigureVisitorIdentity(options =>
             {
-                options.RemoteAddressMode = AIVisitorRemoteAddressMode.Hashed;
+                options.RemoteAddressMode = RemoteAddressStorageMode.Hashed;
             })
             .ConfigureChatRateLimiting(options =>
             {

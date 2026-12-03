@@ -1,3 +1,5 @@
+using CrestApps.Core.Security;
+
 namespace CrestApps.Core.AI.Security;
 
 /// <summary>
@@ -60,13 +62,15 @@ public sealed class AIVisitorIdentityOptions
 
     /// <summary>
     /// Gets or sets how the remote address should be captured for abuse controls and optional auditing.
+    /// <see cref="RemoteAddressStorageMode.Hashed"/> and <see cref="RemoteAddressStorageMode.Encrypted"/> hash the address
+    /// with the <see cref="IKeyedHasher"/>, whose random key is kept in the data store rather than in these options.
     /// </summary>
-    public AIVisitorRemoteAddressMode RemoteAddressMode { get; set; } = AIVisitorRemoteAddressMode.Hashed;
+    public RemoteAddressStorageMode RemoteAddressMode { get; set; } = RemoteAddressStorageMode.Hashed;
 
     /// <summary>
-    /// Gets or sets an application-specific salt used when hashing remote addresses.
-    /// This value is used when <see cref="RemoteAddressMode"/> is set to <see cref="AIVisitorRemoteAddressMode.Hashed"/>
-    /// or <see cref="AIVisitorRemoteAddressMode.Encrypted"/>.
+    /// Gets or sets a salt that remote addresses were once hashed with. It is no longer used: the addresses are hashed
+    /// with the <see cref="IKeyedHasher"/>, whose key is random and is not kept in settings.
     /// </summary>
-    public string RemoteAddressHashSalt { get; set; } = "CrestApps.Core.AI.VisitorIdentity";
+    [Obsolete("Remote addresses are hashed with IKeyedHasher, whose key is random and kept in the data store. This value is ignored and will be removed in a future version.")]
+    public string RemoteAddressHashSalt { get; set; }
 }

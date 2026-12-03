@@ -16,6 +16,7 @@ using CrestApps.Core.Data.EntityCore.Services;
 using CrestApps.Core.Infrastructure.Indexing;
 using CrestApps.Core.Infrastructure.Indexing.Models;
 using CrestApps.Core.Models;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -59,6 +60,7 @@ public static class ServiceCollectionExtensions
             options.ReplaceService<IModelCacheKeyFactory, CrestAppsModelCacheKeyFactory>();
         });
         services.AddScoped<IStoreCommitter, EntityCoreStoreCommitter>();
+        services.Replace(ServiceDescriptor.Scoped<IKeyedHashKeyStore, EntityCoreKeyedHashKeyStore>());
 
         return services;
     }

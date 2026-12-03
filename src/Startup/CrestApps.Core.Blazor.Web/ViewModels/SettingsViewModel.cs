@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.Blazor.Web.Models;
+using CrestApps.Core.Security;
 
 namespace CrestApps.Core.Blazor.Web.ViewModels;
 
@@ -176,7 +177,7 @@ public sealed class SettingsViewModel
 
     public string SecurityAnonymousSessionStartRateLimitTiers { get; set; }
 
-    public AIVisitorRemoteAddressMode SecurityRemoteAddressMode { get; set; } = AIVisitorRemoteAddressMode.Hashed;
+    public RemoteAddressStorageMode SecurityRemoteAddressMode { get; set; } = RemoteAddressStorageMode.Hashed;
 
     // Dropdown items populated at load time.
     public List<KeyValuePair<string, string>> ChatDeployments { get; set; } = [];
