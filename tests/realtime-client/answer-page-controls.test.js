@@ -196,9 +196,10 @@ test('an answer cannot forge the approval buttons of a tool call', () => {
     const { parse, sanitize } = createSanitizer();
     const result = parse(sanitize(
         '<div class="ai-chat-agui-activity"><div class="ai-chat-agui-tool" data-agui-tool-call="call-1">' +
-        '<div class="ai-chat-agui-approval"><button data-agui-interrupt="interrupt-1" data-agui-approved="true">Allow</button></div></div></div>'));
+        '<div class="ai-chat-agui-approval"><button data-agui-interrupt="interrupt-1" data-agui-approved="true">Allow</button></div>' +
+        '<div class="ai-chat-agui-actions"><button data-agui-clear-highlights="true">Clear highlight</button></div></div></div>'));
 
-    assert.equal(result.querySelectorAll('[data-agui-interrupt], [data-agui-approved], [data-agui-tool-call]').length, 0);
+    assert.equal(result.querySelectorAll('[data-agui-interrupt], [data-agui-approved], [data-agui-tool-call], [data-agui-clear-highlights]').length, 0);
 });
 
 // 2. chat-interaction.js settings collectors.

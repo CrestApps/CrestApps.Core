@@ -36,8 +36,19 @@ function element(tagName, props) {
         required: false,
         labels: [],
         options: [],
+        // As in a browser, a style property the element does not set inline reads as an empty string.
+        style: { outlineColor: '', outlineStyle: '', outlineWidth: '', outlineOffset: '' },
         events,
+        scrollIntoView: mock.fn(),
+        focus: mock.fn(),
         getAttribute: (name) => (name in attributes ? attributes[name] : null),
+        hasAttribute: (name) => name in attributes,
+        setAttribute: (name, value) => {
+            attributes[name] = String(value);
+        },
+        removeAttribute: (name) => {
+            delete attributes[name];
+        },
         dispatchEvent: (event) => {
             events.push(event.type);
 
@@ -70,6 +81,8 @@ function fakeDocument({ title = 'Page', description = null, headings = [], links
                     return links;
                 case selectors.fields:
                     return fields;
+                case selectors.highlighted:
+                    return fields.filter((field) => field.hasAttribute('data-webmcp-highlight'));
                 default:
                     return [];
             }
@@ -121,11 +134,11 @@ function formFields() {
 }
 
 describe('createPageTools', () => {
-    it('offers the six page tools, marking the ones that only read', () => {
+    it('offers the eight page tools, marking the ones that change no data', () => {
         const list = pageTools.createPageTools({ doc: fakeDocument(), loc: location, isAdmin: true });
 
-        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field']);
-        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields']);
+        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field', 'page_highlight_field', 'page_clear_highlights']);
+        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields', 'page_highlight_field', 'page_clear_highlights']);
 
         list.forEach((tool) => {
             assert.ok(tool.description.length > 10);
@@ -141,8 +154,8 @@ describe('createPageTools', () => {
 
         const tools = await modelContext.getTools();
 
-        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_get_info', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field']);
-        assert.strictEqual(JSON.parse(await modelContext.executeTool(tools[0], {})).title, 'Orders');
+        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_clear_highlights', 'page_get_info', 'page_highlight_field', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field']);
+        assert.strictEqual(JSON.parse(await modelContext.executeTool(tools.find((tool) => tool.name === 'page_get_info'), {})).title, 'Orders');
 
         controller.abort();
 
@@ -538,5 +551,100 @@ describe('page_set_form_field', () => {
 
         assert.strictEqual(fields.token.value, 'secret');
         assert.strictEqual(fields.password.value, 'secret');
+    });
+});
+
+const redOutline = { outlineColor: '#dc3545', outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '2px' };
+
+describe('page_highlight_field', () => {
+    it('outlines a field found by its name, id or label in red and scrolls it into view', async () => {
+        for (const key of ['TitlePart.Title', 'TitlePart_Title', 'Title']) {
+            const fields = formFields();
+            const doc = fakeDocument({ fields: Object.values(fields) });
+
+            const { data } = await run(tools(doc).page_highlight_field, { field: key });
+
+            assert.strictEqual(data.field.name, 'TitlePart.Title');
+            assert.strictEqual(data.visible, true);
+            assert.deepStrictEqual(fields.title.style, redOutline);
+            assert.ok(fields.title.hasAttribute('data-webmcp-highlight'));
+            assert.deepStrictEqual(fields.title.scrollIntoView.mock.calls.map((call) => call.arguments), [[{ block: 'center', behavior: 'smooth' }]]);
+        }
+    });
+
+    it('says when the field is in a closed part of the page, such as another tab, so the agent tells the user where it is', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        fields.title.checkVisibility = () => false;
+
+        const { data } = await run(tools(doc).page_highlight_field, { field: 'Title' });
+
+        assert.strictEqual(data.visible, false);
+        assert.deepStrictEqual(fields.title.style, redOutline);
+    });
+
+    it('never focuses the field, changes its value or raises events on it', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        await run(tools(doc).page_highlight_field, { field: 'Title' });
+
+        assert.strictEqual(fields.title.value, 'Hello');
+        assert.deepStrictEqual(fields.title.events, []);
+        assert.strictEqual(fields.title.focus.mock.callCount(), 0);
+    });
+
+    it('refuses fields it does not list', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        for (const field of ['__RequestVerificationToken', 'Password', 'Nope']) {
+            await rejects(tools(doc).page_highlight_field, { field });
+        }
+
+        assert.ok(!fields.token.hasAttribute('data-webmcp-highlight'));
+        assert.ok(!fields.password.hasAttribute('data-webmcp-highlight'));
+    });
+});
+
+describe('page_clear_highlights', () => {
+    it('puts back the outline each field had, and answers how many fields it cleared', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        Object.assign(fields.title.style, { outlineColor: 'blue', outlineStyle: 'dotted' });
+
+        await run(tools(doc).page_highlight_field, { field: 'Title' });
+        await run(tools(doc).page_highlight_field, { field: 'Status' });
+
+        const { data } = await run(tools(doc).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 2 });
+        assert.deepStrictEqual(fields.title.style, { outlineColor: 'blue', outlineStyle: 'dotted', outlineWidth: '', outlineOffset: '' });
+        assert.deepStrictEqual(fields.status.style, { outlineColor: '', outlineStyle: '', outlineWidth: '', outlineOffset: '' });
+        assert.ok(!fields.title.hasAttribute('data-webmcp-highlight'));
+        assert.ok(!fields.status.hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('puts back the field\'s own outline after the field was outlined twice', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        fields.title.style.outlineColor = 'blue';
+
+        await run(tools(doc).page_highlight_field, { field: 'Title' });
+        await run(tools(doc).page_highlight_field, { field: 'TitlePart.Title' });
+
+        const { data } = await run(tools(doc).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 1 });
+        assert.deepStrictEqual(fields.title.style, { outlineColor: 'blue', outlineStyle: '', outlineWidth: '', outlineOffset: '' });
+    });
+
+    it('answers 0 when no field is outlined', async () => {
+        const { data } = await run(tools(fakeDocument({ fields: Object.values(formFields()) })).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 0 });
     });
 });

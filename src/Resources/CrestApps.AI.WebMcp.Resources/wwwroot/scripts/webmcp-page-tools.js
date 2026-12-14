@@ -15,13 +15,21 @@
 		var MAX_TABLE_ROWS = 50;
 		var MAX_CELL_LENGTH = 300;
 		var MAX_FIELD_TEXT_LENGTH = 500;
+		var HIGHLIGHT_ATTRIBUTE = "data-webmcp-highlight";
+		var HIGHLIGHT_OUTLINE = {
+			outlineColor: "#dc3545",
+			outlineStyle: "solid",
+			outlineWidth: "3px",
+			outlineOffset: "2px"
+		};
 		var selectors = {
 			description: "meta[name=\"description\"]",
 			headings: "h1, h2",
 			main: "main, [role=\"main\"]",
 			ignored: "script, style, noscript, template, svg, nav, aside, datalist, dialog:not([open]), [hidden], [aria-hidden=\"true\"], [role=\"navigation\"], [data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			links: "nav a[href], header a[href], aside a[href], [role=\"navigation\"] a[href]",
-			fields: "form input, form select, form textarea"
+			fields: "form input, form select, form textarea",
+			highlighted: "[" + HIGHLIGHT_ATTRIBUTE + "]"
 		};
 		var SKIPPED_TYPES = [
 			"hidden",
@@ -235,6 +243,11 @@
 			for (var m = 0; m < matchers.length; m++) for (var i = 0; i < fields.length; i++) if (matchers[m](fields[i])) return fields[i];
 			return null;
 		}
+		function requireField(doc, key) {
+			var field = findField(doc, key);
+			if (!field) throw new Error("No editable field on the page is named \"" + cleanText(key) + "\".");
+			return field;
+		}
 		/**
 		* Asks the site whether a page exists, with a HEAD request that downloads nothing. Only a 404 or 410 answer means it
 		* does not: a page that refuses HEAD (405), sends to the login page or cannot be reached is opened as asked.
@@ -396,8 +409,7 @@
 						required: ["field", "value"]
 					},
 					execute: function(input) {
-						var field = findField(doc, input && input.field);
-						if (!field) throw new Error("No editable field on the page is named \"" + cleanText(input && input.field) + "\".");
+						var field = requireField(doc, input && input.field);
 						var type = fieldType(field);
 						var value = input.value;
 						var previousValue = describeField(field).value;
@@ -416,6 +428,57 @@
 							field: describeField(field),
 							previousValue
 						};
+					}
+				},
+				{
+					name: "page_highlight_field",
+					title: "Highlight form field",
+					description: "Outlines one form field on the page in red and scrolls it into view, so the user sees which field you mean. Use it when you explain a field or ask the user about one. It changes nothing in the form. The outline stays until page_clear_highlights removes it. When the result says visible is false, the field is in a part of the page that is closed, such as another tab: tell the user where to find it; the outline shows once they open that part.",
+					inputSchema: {
+						type: "object",
+						properties: { field: {
+							type: "string",
+							description: "The field's name, id or label, as page_list_form_fields lists it."
+						} },
+						required: ["field"]
+					},
+					annotations: { readOnlyHint: true },
+					execute: function(input) {
+						var field = requireField(doc, input && input.field);
+						if (!field.hasAttribute(HIGHLIGHT_ATTRIBUTE)) {
+							var ownOutline = {};
+							Object.keys(HIGHLIGHT_OUTLINE).forEach(function(property) {
+								ownOutline[property] = field.style[property];
+							});
+							field.setAttribute(HIGHLIGHT_ATTRIBUTE, JSON.stringify(ownOutline));
+						}
+						Object.assign(field.style, HIGHLIGHT_OUTLINE);
+						field.scrollIntoView({
+							block: "center",
+							behavior: "smooth"
+						});
+						return {
+							field: describeField(field),
+							visible: typeof field.checkVisibility !== "function" || field.checkVisibility()
+						};
+					}
+				},
+				{
+					name: "page_clear_highlights",
+					title: "Clear highlights",
+					description: "Removes the red outline page_highlight_field put on form fields, and answers how many fields it cleared.",
+					inputSchema: {
+						type: "object",
+						properties: {}
+					},
+					annotations: { readOnlyHint: true },
+					execute: function() {
+						var highlighted = doc.querySelectorAll(selectors.highlighted);
+						Array.prototype.forEach.call(highlighted, function(field) {
+							Object.assign(field.style, JSON.parse(field.getAttribute(HIGHLIGHT_ATTRIBUTE)));
+							field.removeAttribute(HIGHLIGHT_ATTRIBUTE);
+						});
+						return { cleared: highlighted.length };
 					}
 				}
 			];

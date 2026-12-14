@@ -35,6 +35,7 @@
 			aguiAgentLabel: "by {0}",
 			aguiAllowLabel: "Allow",
 			aguiDenyLabel: "Deny",
+			aguiClearHighlightLabel: "Clear highlight",
 			aguiAllowedLabel: "Allowed",
 			aguiDeniedLabel: "Denied",
 			aguiWaitingLabel: "Waiting for your answer",
@@ -329,6 +330,8 @@
 			page_navigate: "Opening a page",
 			page_list_form_fields: "Reading the form",
 			page_set_form_field: "Filling in a field",
+			page_highlight_field: "Highlighting a field",
+			page_clear_highlights: "Clearing the highlights",
 			update_shared_state: "Updating what you share"
 		};
 		const aguiToolCallStatuses = [
@@ -390,7 +393,7 @@
 			let label = Object.assign({}, aguiDefaultToolLabels, defaultConfig.aguiToolLabels || {})[call.name] || call.displayText;
 			if (!label) label = humanizeName(call.name || "tool");
 			const args = parseToolArguments(call.arguments);
-			if (args && call.name === "page_set_form_field" && args.field) label += ": " + args.field;
+			if (args && (call.name === "page_set_form_field" || call.name === "page_highlight_field") && args.field) label += ": " + args.field;
 			else if (args && call.name === "page_navigate" && args.url) label += ": " + args.url;
 			return label;
 		}
@@ -399,6 +402,11 @@
 			let value = parsed !== null && typeof parsed === "object" ? JSON.stringify(parsed, null, 2) : String(text ?? "");
 			if (value.length > maxLength) value = value.slice(0, maxLength) + "…";
 			return value;
+		}
+		function clearPageHighlights() {
+			const pageTools = window.CrestAppsWebMcpPageTools;
+			const tool = pageTools && document.modelContext ? pageTools.getRegisteredTool(document.modelContext, "page_clear_highlights") : null;
+			if (tool) tool.execute({});
 		}
 		function buildActivityHtml(message) {
 			const toolCalls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
@@ -435,6 +443,7 @@
 					const approvalPrompt = call.agentName ? String(defaultConfig.aguiAgentApprovalPrompt).replace("{0}", () => agentLabel) : defaultConfig.aguiApprovalPrompt;
 					html += "<div class=\"ai-chat-agui-approval\"><span>" + escapeHtmlText(approvalPrompt) + "</span><button type=\"button\" class=\"btn btn-sm btn-primary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"true\">" + escapeHtmlText(defaultConfig.aguiAllowLabel) + "</button><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"false\">" + escapeHtmlText(defaultConfig.aguiDenyLabel) + "</button></div>";
 				}
+				if (call.name === "page_highlight_field" && status === "completed") html += "<div class=\"ai-chat-agui-actions\"><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-clear-highlights=\"true\">" + escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + "</button></div>";
 				html += "</div>";
 				parts.push(html);
 			}
@@ -2589,6 +2598,12 @@
 						}
 						this.applyOrchestratorAvailability();
 						this.chatContainer.addEventListener("click", (event) => {
+							const clearButton = event.target && event.target.closest ? event.target.closest("[data-agui-clear-highlights]") : null;
+							if (clearButton && this.chatContainer.contains(clearButton)) {
+								event.preventDefault();
+								clearPageHighlights();
+								return;
+							}
 							const button = event.target && event.target.closest ? event.target.closest("[data-agui-interrupt]") : null;
 							if (!button || !this.chatContainer.contains(button)) return;
 							event.preventDefault();

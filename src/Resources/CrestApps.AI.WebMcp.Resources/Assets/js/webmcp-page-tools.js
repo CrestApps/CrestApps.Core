@@ -3,8 +3,8 @@
  * WebMCP page tools.
  *
  * Tools that work on the page the user sees: what the page is, what it shows, where its menus lead, opening another
- * page of the same site, and reading and filling its forms. They never submit a form and never leave the site, so the user always
- * reviews and saves the changes an agent makes.
+ * page of the same site, reading and filling its forms, and outlining a field to show the user which one an agent means.
+ * They never submit a form and never leave the site, so the user always reviews and saves the changes an agent makes.
  *
  * The tools are registered with the standard `document.modelContext.registerTool`, so any WebMCP agent can use them:
  * the browser's own assistant, or the CrestApps AI chat. As WebMCP defines, each answers a JSON-serializable value and
@@ -24,6 +24,12 @@
   var MAX_CELL_LENGTH = 300;
   var MAX_FIELD_TEXT_LENGTH = 500;
 
+  // Marks a field page_highlight_field outlined. It holds the field's own outline, which page_clear_highlights puts back.
+  var HIGHLIGHT_ATTRIBUTE = 'data-webmcp-highlight';
+
+  // The outline page_highlight_field draws, as inline style properties, so the page needs no stylesheet.
+  var HIGHLIGHT_OUTLINE = { outlineColor: '#dc3545', outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '2px' };
+
   // The selectors the tools read the page with.
   var selectors = {
     description: 'meta[name="description"]',
@@ -35,6 +41,7 @@
     ignored: 'script, style, noscript, template, svg, nav, aside, datalist, dialog:not([open]), [hidden], [aria-hidden="true"], [role="navigation"], [data-webmcp-ignore], [class*="ai-chat-widget"]',
     links: 'nav a[href], header a[href], aside a[href], [role="navigation"] a[href]',
     fields: 'form input, form select, form textarea',
+    highlighted: '[' + HIGHLIGHT_ATTRIBUTE + ']',
   };
 
   // Field types an agent never reads or fills.
@@ -312,6 +319,16 @@
     return null;
   }
 
+  function requireField(doc, key) {
+    var field = findField(doc, key);
+
+    if (!field) {
+      throw new Error('No editable field on the page is named "' + cleanText(key) + '".');
+    }
+
+    return field;
+  }
+
   /**
    * Asks the site whether a page exists, with a HEAD request that downloads nothing. Only a 404 or 410 answer means it
    * does not: a page that refuses HEAD (405), sends to the login page or cannot be reached is opened as asked.
@@ -487,12 +504,7 @@
           required: ['field', 'value'],
         },
         execute: function (input) {
-          var field = findField(doc, input && input.field);
-
-          if (!field) {
-            throw new Error('No editable field on the page is named "' + cleanText(input && input.field) + '".');
-          }
-
+          var field = requireField(doc, input && input.field);
           var type = fieldType(field);
           var value = input.value;
           var previousValue = describeField(field).value;
@@ -518,6 +530,56 @@
           raise(field, 'change');
 
           return ({ field: describeField(field), previousValue: previousValue });
+        },
+      },
+      {
+        name: 'page_highlight_field',
+        title: 'Highlight form field',
+        description: 'Outlines one form field on the page in red and scrolls it into view, so the user sees which field you mean. Use it when you explain a field or ask the user about one. It changes nothing in the form. The outline stays until page_clear_highlights removes it. When the result says visible is false, the field is in a part of the page that is closed, such as another tab: tell the user where to find it; the outline shows once they open that part.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            field: { type: 'string', description: 'The field\'s name, id or label, as page_list_form_fields lists it.' },
+          },
+          required: ['field'],
+        },
+        annotations: { readOnlyHint: true },
+        execute: function (input) {
+          var field = requireField(doc, input && input.field);
+
+          // A field outlined again keeps the outline it had before the first time.
+          if (!field.hasAttribute(HIGHLIGHT_ATTRIBUTE)) {
+            var ownOutline = {};
+
+            Object.keys(HIGHLIGHT_OUTLINE).forEach(function (property) {
+              ownOutline[property] = field.style[property];
+            });
+
+            field.setAttribute(HIGHLIGHT_ATTRIBUTE, JSON.stringify(ownOutline));
+          }
+
+          Object.assign(field.style, HIGHLIGHT_OUTLINE);
+          field.scrollIntoView({ block: 'center', behavior: 'smooth' });
+
+          return ({ field: describeField(field), visible: typeof field.checkVisibility !== 'function' || field.checkVisibility() });
+        },
+      },
+      {
+        name: 'page_clear_highlights',
+        title: 'Clear highlights',
+        description: 'Removes the red outline page_highlight_field put on form fields, and answers how many fields it cleared.',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: { readOnlyHint: true },
+        execute: function () {
+          // Found by the mark, not among the listed fields: a field disabled since it was outlined is cleared too.
+          var highlighted = doc.querySelectorAll(selectors.highlighted);
+
+          Array.prototype.forEach.call(highlighted, function (field) {
+            Object.assign(field.style, JSON.parse(field.getAttribute(HIGHLIGHT_ATTRIBUTE)));
+            field.removeAttribute(HIGHLIGHT_ATTRIBUTE);
+          });
+
+          return ({ cleared: highlighted.length });
         },
       },
     ];

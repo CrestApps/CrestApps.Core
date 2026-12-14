@@ -16,7 +16,7 @@ CrestApps uses only that standard API, in both directions:
 | Part | What it does |
 | --- | --- |
 | **Your AI tools as WebMCP tools** | Registers the AI tools and tool instances you select with `document.modelContext`. Calling one posts to your application, which runs the tool as the signed-in user. Any WebMCP agent can find and run them. |
-| **Page tools** | Registers tools that read the page, list its links, open another page of the site, and read and fill its forms. |
+| **Page tools** | Registers tools that read the page, list its links, open another page of the site, read and fill its forms, and outline a field to show the user which one the agent means. |
 | **The AI chat as a WebMCP agent** | Lets the CrestApps AI chat discover and run **every** WebMCP tool the page exposes, whoever registered it: your page tools, tools your own scripts register, a third-party script's tools, or a frame's tools shared with `exposedTo`. Only for the AI profiles that allow it. |
 
 There are two parts to install:
@@ -184,6 +184,8 @@ registration.abort();
 | `page_navigate` | No | Opens a same-origin address: a path that starts with `/`, or a full address on the site. Before it opens the page, it asks the site with a `HEAD` request whether the page exists. A bare relative path such as `ArticlesAdmin`, which is usually a guess, a page the site answers with 404 or 410, other origins and script addresses are refused with a message that tells the agent to call `page_list_links`. A page that refuses `HEAD` (405) or sends elsewhere is opened as asked. It answers first and opens the page a moment later (`navigateDelayMs`, 400 ms by default), so a chat that called it gets the result; an [AG-UI run](../core/ag-ui.md#runs-that-continue-on-the-next-page) then ends its turn, and the chat on the next page continues it with that page's tools. |
 | `page_list_form_fields` | Yes | Up to 200 form fields: name, id, label, type, value (cut to 2,000 characters), required and, for lists, the choices. Hidden, password, file, button and disabled fields and the antiforgery token are left out. |
 | `page_set_form_field` | No | Puts a value into one listed field, found by name, id or label, and raises `input` and `change`. For a list, the value is a choice's value or text. It never submits the form. It answers the field as it is now and its `previousValue`, so an agent can undo the change. |
+| `page_highlight_field` | Yes | Outlines one listed field, found by name, id or label, in red and scrolls it into view, so the user sees which field the agent explains or asks about. It sets the outline as inline style, so the page needs no stylesheet, and marks the field with `data-webmcp-highlight`. It never focuses the field, changes its value or raises events. It answers the field and `visible`, which is `false` when the field is in a closed part of the page, such as another tab, so the agent tells the user where to find it; the outline shows once that part opens. The outline stays until `page_clear_highlights` removes it. |
+| `page_clear_highlights` | Yes | Removes every outline `page_highlight_field` drew, puts back the outline each field had before, and answers how many fields it cleared. |
 
 ## The AI chat as a WebMCP agent
 
@@ -195,7 +197,7 @@ With `AddPageTools<THub>()`, the AI chat acts as a WebMCP agent for the browser 
 4. `WebMcpPageToolRegistryProvider`, an `IToolRegistryProvider`, adds one `WebMcpPageToolFunction` per page tool when the chat session's profile has `WebMcpProfileSettings.AllowPageTools` set.
 5. When the model calls a page tool, `HubWebMcpPageToolClient<THub>` invokes `ExecutePageTool` on the connection with SignalR client results. The tab runs the tool with `executeTool()` and returns `{ text, isError }`, which the server waits for up to `WebMcpPageToolOptions.ToolCallTimeout` (60 seconds by default).
 
-In an [AG-UI run](../core/ag-ui.md), the chat shows each page tool call and its result as it happens.
+In an [AG-UI run](../core/ag-ui.md), the chat shows each page tool call and its result as it happens. While a field of the page is outlined, each `page_highlight_field` call shows a **Clear highlight** button (`aguiClearHighlightLabel` in the chat configuration), which runs `page_clear_highlights` in the tab without asking the agent. The button goes away once no field is outlined, whoever removed the outline.
 
 ### Why a page tool failed
 

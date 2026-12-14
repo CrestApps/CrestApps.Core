@@ -70,6 +70,8 @@ window.coreAIChatManager = function () {
         aguiAgentLabel: 'by {0}',
         aguiAllowLabel: 'Allow',
         aguiDenyLabel: 'Deny',
+        // Removes the outline the agent put on a field of the page (page_highlight_field).
+        aguiClearHighlightLabel: 'Clear highlight',
         aguiAllowedLabel: 'Allowed',
         aguiDeniedLabel: 'Denied',
         aguiWaitingLabel: 'Waiting for your answer',
@@ -493,6 +495,8 @@ window.coreAIChatManager = function () {
         page_navigate: 'Opening a page',
         page_list_form_fields: 'Reading the form',
         page_set_form_field: 'Filling in a field',
+        page_highlight_field: 'Highlighting a field',
+        page_clear_highlights: 'Clearing the highlights',
         update_shared_state: 'Updating what you share',
     };
 
@@ -615,7 +619,7 @@ window.coreAIChatManager = function () {
 
         const args = parseToolArguments(call.arguments);
 
-        if (args && call.name === 'page_set_form_field' && args.field) {
+        if (args && (call.name === 'page_set_form_field' || call.name === 'page_highlight_field') && args.field) {
             label += ': ' + args.field;
         } else if (args && call.name === 'page_navigate' && args.url) {
             label += ': ' + args.url;
@@ -633,6 +637,16 @@ window.coreAIChatManager = function () {
         }
 
         return value;
+    }
+
+    // Runs page_clear_highlights in this tab, the same tool the agent calls.
+    function clearPageHighlights() {
+        const pageTools = window.CrestAppsWebMcpPageTools;
+        const tool = pageTools && document.modelContext ? pageTools.getRegisteredTool(document.modelContext, 'page_clear_highlights') : null;
+
+        if (tool) {
+            tool.execute({});
+        }
     }
 
     function buildActivityHtml(message) {
@@ -707,6 +721,13 @@ window.coreAIChatManager = function () {
                 html += '<div class="ai-chat-agui-approval"><span>' + escapeHtmlText(approvalPrompt) + '</span>' +
                     '<button type="button" class="btn btn-sm btn-primary" data-agui-interrupt="' + escapeHtmlText(call.interruptId) + '" data-agui-approved="true">' + escapeHtmlText(defaultConfig.aguiAllowLabel) + '</button>' +
                     '<button type="button" class="btn btn-sm btn-outline-secondary" data-agui-interrupt="' + escapeHtmlText(call.interruptId) + '" data-agui-approved="false">' + escapeHtmlText(defaultConfig.aguiDenyLabel) + '</button></div>';
+            }
+
+            // The user clears the outline the agent drew on a field without asking the agent. The stylesheet shows the
+            // button only while a field of the page is outlined, however the outline was removed.
+            if (call.name === 'page_highlight_field' && status === 'completed') {
+                html += '<div class="ai-chat-agui-actions"><button type="button" class="btn btn-sm btn-outline-secondary" data-agui-clear-highlights="true">' +
+                    escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + '</button></div>';
             }
 
             html += '</div>';
@@ -3956,8 +3977,17 @@ window.coreAIChatManager = function () {
 
                     this.applyOrchestratorAvailability();
 
-                    // AG-UI: the approval buttons are part of the rendered message, so their clicks are handled here.
+                    // AG-UI: the approval and Clear highlight buttons are part of the rendered message, so their clicks are handled here.
                     this.chatContainer.addEventListener('click', (event) => {
+                        const clearButton = event.target && event.target.closest ? event.target.closest('[data-agui-clear-highlights]') : null;
+
+                        if (clearButton && this.chatContainer.contains(clearButton)) {
+                            event.preventDefault();
+                            clearPageHighlights();
+
+                            return;
+                        }
+
                         const button = event.target && event.target.closest ? event.target.closest('[data-agui-interrupt]') : null;
 
                         if (!button || !this.chatContainer.contains(button)) {
