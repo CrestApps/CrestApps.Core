@@ -10,6 +10,8 @@
 		var MAX_LINKS = 200;
 		var MAX_FIELDS = 200;
 		var MAX_VALUE_LENGTH = 2e3;
+		var MAX_HINT_LENGTH = 500;
+		var MAX_OPTIONS = 50;
 		var MAX_CONTENT_LENGTH = 8e3;
 		var MAX_TABLES = 10;
 		var MAX_TABLE_ROWS = 50;
@@ -29,7 +31,13 @@
 			ignored: "script, style, noscript, template, svg, nav, aside, datalist, dialog:not([open]), [hidden], [aria-hidden=\"true\"], [role=\"navigation\"], [data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			links: "nav a[href], header a[href], aside a[href], [role=\"navigation\"] a[href]",
 			fields: "form input, form select, form textarea",
-			highlighted: "[" + HIGHLIGHT_ATTRIBUTE + "]"
+			highlighted: "[" + HIGHLIGHT_ATTRIBUTE + "]",
+			hint: ".form-text, .hint",
+			checkWrapper: ".form-check",
+			fieldWrapper: ".mb-3, .form-group",
+			tooltip: "[title], [data-bs-title], [data-bs-original-title]",
+			tabPanel: "[role=\"tabpanel\"], .tab-pane",
+			invalidFeedback: ".invalid-feedback"
 		};
 		var SKIPPED_TYPES = [
 			"hidden",
@@ -41,6 +49,14 @@
 			"image"
 		];
 		var SKIPPED_NAMES = ["__RequestVerificationToken"];
+		var FIELD_LIMITS = {
+			min: "min",
+			max: "max",
+			step: "step",
+			minLength: "minlength",
+			maxLength: "maxlength",
+			pattern: "pattern"
+		};
 		function cleanText(value) {
 			return (value == null ? "" : String(value)).replace(/\s+/g, " ").trim();
 		}
@@ -205,6 +221,79 @@
 			for (var i = 0; i < all.length && fields.length < MAX_FIELDS; i++) if (isListed(all[i])) fields.push(all[i]);
 			return fields;
 		}
+		function hintText(elements) {
+			return cleanText(Array.prototype.map.call(elements, function(element) {
+				return element.textContent;
+			}).join(" ")).substring(0, MAX_HINT_LENGTH);
+		}
+		/**
+		* The help text the page shows for a field: the elements the field names in aria-describedby; else, for a check box,
+		* the help text in its .form-check or right after it; else the help text of the wrapper around the field, when that
+		* wrapper holds no other listed field, so a hint never attaches to the wrong field. Empty when the field has none.
+		*/
+		function fieldHint(field) {
+			var doc = field.ownerDocument;
+			var describedBy = cleanText(field.getAttribute("aria-describedby"));
+			if (doc && describedBy) {
+				var described = hintText(describedBy.split(" ").map(function(id) {
+					return doc.getElementById(id);
+				}).filter(Boolean));
+				if (described) return described;
+			}
+			if (typeof field.closest !== "function") return "";
+			var check = field.closest(selectors.checkWrapper);
+			if (check) {
+				var checkHint = hintText(check.querySelectorAll(selectors.hint));
+				if (checkHint) return checkHint;
+				if (check.nextElementSibling && check.nextElementSibling.matches(selectors.hint)) return hintText([check.nextElementSibling]);
+			}
+			var wrapper = field.closest(selectors.fieldWrapper);
+			if (!wrapper || Array.prototype.filter.call(wrapper.querySelectorAll(selectors.fields), isListed).length !== 1) return "";
+			return hintText(wrapper.querySelectorAll(selectors.hint));
+		}
+		function fieldTooltip(field) {
+			var label = field.labels && field.labels.length > 0 ? field.labels[0] : null;
+			var elements = label && typeof label.querySelectorAll === "function" ? Array.prototype.slice.call(label.querySelectorAll(selectors.tooltip)) : [];
+			elements.push(field);
+			return cleanText(elements.map(function(element) {
+				return element.getAttribute("data-bs-original-title") || element.getAttribute("data-bs-title") || element.getAttribute("title");
+			}).filter(Boolean).join(" "));
+		}
+		function fieldTab(field) {
+			var doc = field.ownerDocument;
+			var panel = doc && typeof field.closest === "function" ? field.closest(selectors.tabPanel) : null;
+			if (!panel) return "";
+			var labelledBy = cleanText(panel.getAttribute("aria-labelledby")).split(" ")[0];
+			var id = panel.id ? CSS.escape(panel.id) : "";
+			var tab = labelledBy && doc.getElementById(labelledBy) || id && doc.querySelector("[aria-controls=\"" + id + "\"], [data-bs-target=\"#" + id + "\"], [href=\"#" + id + "\"]");
+			return tab ? cleanText(tab.textContent) : "";
+		}
+		/**
+		* Why the page refuses a field's value: the browser's own check (except an empty required field, which required
+		* already says), else the message the page shows for the field: ASP.NET's validation message, or Bootstrap's
+		* .invalid-feedback next to a field marked invalid. Empty when the page refuses nothing.
+		*/
+		function fieldError(field) {
+			if (field.validity && !field.validity.valid && !field.validity.valueMissing) return cleanText(field.validationMessage);
+			var doc = field.ownerDocument;
+			if (!doc || typeof field.closest !== "function") return "";
+			var message = field.name ? doc.querySelector("[data-valmsg-for=\"" + CSS.escape(field.name) + "\"]") : null;
+			var text = message ? cleanText(message.textContent) : "";
+			if (text || !field.matches(".is-invalid, [aria-invalid=\"true\"]")) return text;
+			var wrapper = field.closest(selectors.fieldWrapper) || field.parentElement;
+			var feedback = wrapper ? wrapper.querySelector(selectors.invalidFeedback) : null;
+			return feedback ? cleanText(feedback.textContent) : "";
+		}
+		function outlineField(field) {
+			if (!field.hasAttribute(HIGHLIGHT_ATTRIBUTE)) {
+				var ownOutline = {};
+				Object.keys(HIGHLIGHT_OUTLINE).forEach(function(property) {
+					ownOutline[property] = field.style[property];
+				});
+				field.setAttribute(HIGHLIGHT_ATTRIBUTE, JSON.stringify(ownOutline));
+			}
+			Object.assign(field.style, HIGHLIGHT_OUTLINE);
+		}
 		function describeField(field) {
 			var type = fieldType(field);
 			var description = {
@@ -216,13 +305,30 @@
 				value: type === "checkbox" || type === "radio" ? !!field.checked : String(field.value == null ? "" : field.value).substring(0, MAX_VALUE_LENGTH),
 				required: !!field.required
 			};
-			if (type === "select") description.options = Array.prototype.map.call(field.options || [], function(option) {
-				return {
-					value: option.value,
-					text: cleanText(option.text),
-					selected: !!option.selected
-				};
+			Object.keys(FIELD_LIMITS).forEach(function(limit) {
+				var value = field.getAttribute(FIELD_LIMITS[limit]);
+				if (value) description[limit] = value;
 			});
+			var hint = cleanText(fieldHint(field) + " " + fieldTooltip(field)).substring(0, MAX_HINT_LENGTH);
+			if (hint) description.hint = hint;
+			var error = fieldError(field);
+			if (error) description.error = error;
+			var tab = fieldTab(field);
+			if (tab) description.tab = tab;
+			if (type === "select" && field.multiple) description.multiple = true;
+			if (type === "select") {
+				var allOptions = field.options || [];
+				description.options = Array.prototype.filter.call(allOptions, function(option, index) {
+					return index < MAX_OPTIONS || option.selected;
+				}).map(function(option) {
+					return {
+						value: option.value,
+						text: cleanText(option.text),
+						selected: !!option.selected
+					};
+				});
+				if (allOptions.length > description.options.length) description.optionCount = allOptions.length;
+			}
 			return description;
 		}
 		function findField(doc, key) {
@@ -383,7 +489,7 @@
 				{
 					name: "page_list_form_fields",
 					title: "List form fields",
-					description: "Lists the fields of the forms on the page: name, label, type, current value, whether it is required and, for lists, the choices. Hidden, password and file fields are not listed.",
+					description: "Lists the fields of the forms on the page: name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. Hint, limits, error and tab are present only when the page sets them; use them to say what a field expects. If the user asks for a value outside a field's limits, ask the user before you set it. Hidden, password and file fields are not listed.",
 					inputSchema: {
 						type: "object",
 						properties: {}
@@ -396,7 +502,7 @@
 				{
 					name: "page_set_form_field",
 					title: "Set form field",
-					description: "Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. The result has the field's value before the change (previousValue), so the change can be undone by setting it back.",
+					description: "Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. The result has the field's value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.",
 					inputSchema: {
 						type: "object",
 						properties: {
@@ -424,6 +530,7 @@
 						} else field.value = value == null ? "" : String(value);
 						raise(field, "input");
 						raise(field, "change");
+						outlineField(field);
 						return {
 							field: describeField(field),
 							previousValue
@@ -433,7 +540,7 @@
 				{
 					name: "page_highlight_field",
 					title: "Highlight form field",
-					description: "Outlines one form field on the page in red and scrolls it into view, so the user sees which field you mean. Use it when you explain a field or ask the user about one. It changes nothing in the form. The outline stays until page_clear_highlights removes it. When the result says visible is false, the field is in a part of the page that is closed, such as another tab: tell the user where to find it; the outline shows once they open that part.",
+					description: "Outlines one form field on the page in red and scrolls it into view, so the user sees which field you mean. Use it when you explain a field or ask the user about one. It changes nothing in the form. The outline stays until page_clear_highlights removes it. When the result says visible is false, the field is in a part of the page that is closed, such as another tab: tell the user where to find it (the field's tab, when it has one); the outline shows once they open that part.",
 					inputSchema: {
 						type: "object",
 						properties: { field: {
@@ -445,14 +552,7 @@
 					annotations: { readOnlyHint: true },
 					execute: function(input) {
 						var field = requireField(doc, input && input.field);
-						if (!field.hasAttribute(HIGHLIGHT_ATTRIBUTE)) {
-							var ownOutline = {};
-							Object.keys(HIGHLIGHT_OUTLINE).forEach(function(property) {
-								ownOutline[property] = field.style[property];
-							});
-							field.setAttribute(HIGHLIGHT_ATTRIBUTE, JSON.stringify(ownOutline));
-						}
-						Object.assign(field.style, HIGHLIGHT_OUTLINE);
+						outlineField(field);
 						field.scrollIntoView({
 							block: "center",
 							behavior: "smooth"

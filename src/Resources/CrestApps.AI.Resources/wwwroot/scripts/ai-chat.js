@@ -443,10 +443,10 @@
 					const approvalPrompt = call.agentName ? String(defaultConfig.aguiAgentApprovalPrompt).replace("{0}", () => agentLabel) : defaultConfig.aguiApprovalPrompt;
 					html += "<div class=\"ai-chat-agui-approval\"><span>" + escapeHtmlText(approvalPrompt) + "</span><button type=\"button\" class=\"btn btn-sm btn-primary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"true\">" + escapeHtmlText(defaultConfig.aguiAllowLabel) + "</button><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"false\">" + escapeHtmlText(defaultConfig.aguiDenyLabel) + "</button></div>";
 				}
-				if (call.name === "page_highlight_field" && status === "completed") html += "<div class=\"ai-chat-agui-actions\"><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-clear-highlights=\"true\">" + escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + "</button></div>";
 				html += "</div>";
 				parts.push(html);
 			}
+			if (toolCalls.some((call) => (call.name === "page_highlight_field" || call.name === "page_set_form_field") && call.status === "completed")) parts.push("<div class=\"ai-chat-agui-actions\"><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-clear-highlights=\"true\">" + escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + "</button></div>");
 			if (!parts.length) return "";
 			return DOMPurify.sanitize("<div class=\"ai-chat-agui-activity\">" + parts.join("") + "</div>");
 		}

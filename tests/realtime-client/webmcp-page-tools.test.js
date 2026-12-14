@@ -9,8 +9,12 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { JSDOM } = require('jsdom');
 
 const { createFakeModelContext } = require('./fake-model-context.js');
+
+// The browser's CSS.escape, which the page tools use to find a field's validation message and its tab.
+globalThis.CSS = new JSDOM('').window.CSS;
 
 const assetsDirectory = path.join(__dirname, '../../src/Resources/CrestApps.AI.WebMcp.Resources/Assets/js');
 
@@ -646,5 +650,159 @@ describe('page_clear_highlights', () => {
         const { data } = await run(tools(fakeDocument({ fields: Object.values(formFields()) })).page_clear_highlights);
 
         assert.deepStrictEqual(data, { cleared: 0 });
+    });
+});
+
+// A real form, for the details page_list_form_fields reads from the markup around a field: its help text, tooltips,
+// tab, limits and validation messages.
+function formDocument(body) {
+    return new JSDOM(`<!doctype html><html><body>${body}</body></html>`, { url: location.href }).window.document;
+}
+
+async function listedFields(doc) {
+    const { data } = await run(tools(doc).page_list_form_fields);
+    const byName = {};
+
+    data.fields.forEach((field) => {
+        byName[field.name] = field;
+    });
+
+    return byName;
+}
+
+describe('page_list_form_fields: what a field expects', () => {
+    it('takes a hint from the elements aria-describedby names, else from a wrapper that holds that field alone', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><label for="a">A</label><input id="a" name="A" aria-describedby="a-help"><div id="a-help">Help for A.</div><div class="form-text">Not this.</div></div>
+            <div class="mb-3"><label for="b">B</label><input id="b" name="B"><div class="form-text">  Help   for B. </div></div>
+            <div class="form-group"><input name="C" aria-label="C"><input name="D" aria-label="D"><div class="form-text">Shared.</div></div>
+            <input name="E" aria-label="E">
+        </form>`));
+
+        assert.strictEqual(fields.A.hint, 'Help for A.');
+        assert.strictEqual(fields.B.hint, 'Help for B.');
+        assert.ok(!('hint' in fields.C));
+        assert.ok(!('hint' in fields.D));
+        assert.ok(!('hint' in fields.E));
+    });
+
+    it('takes a check box\'s hint from its .form-check or right after it, when one wrapper holds several check boxes', async () => {
+        const fields = await listedFields(formDocument(`<form><div class="mb-3">
+            <div class="form-check"><input type="checkbox" name="One" id="one"><label for="one">One</label></div>
+            <div class="form-text">Help for one.</div>
+            <div class="form-check"><input type="checkbox" name="Two" id="two"><label for="two">Two</label><div class="hint">Help for two.</div></div>
+            <div class="form-check"><input type="checkbox" name="Three" id="three"><label for="three">Three</label></div>
+        </div></form>`));
+
+        assert.strictEqual(fields.One.hint, 'Help for one.');
+        assert.strictEqual(fields.Two.hint, 'Help for two.');
+        assert.ok(!('hint' in fields.Three));
+    });
+
+    it('adds the label\'s tooltips and the field\'s title to the hint, and cuts a long hint', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><label for="t">Temperature <span data-bs-original-title="Randomness, up to 2."></span></label><input id="t" name="T" title="Own title."><div class="form-text">Controls randomness.</div></div>
+            <div class="mb-3"><label for="l">Long</label><input id="l" name="L"><div class="form-text">${'x'.repeat(600)}</div></div>
+        </form>`));
+
+        assert.strictEqual(fields.T.hint, 'Controls randomness. Randomness, up to 2. Own title.');
+        assert.strictEqual(fields.L.hint.length, 500);
+    });
+
+    it('reports the limits a field sets, and only those', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <input name="N" type="number" min="0" max="2" step="0.01">
+            <input name="S" minlength="3" maxlength="50" pattern="[a-z]+">
+            <input name="P">
+            <select name="M" multiple><option>a</option></select>
+            <select name="One"><option>a</option></select>
+        </form>`));
+
+        assert.deepStrictEqual([fields.N.min, fields.N.max, fields.N.step], ['0', '2', '0.01']);
+        assert.deepStrictEqual([fields.S.minLength, fields.S.maxLength, fields.S.pattern], ['3', '50', '[a-z]+']);
+        assert.deepStrictEqual(Object.keys(fields.P), ['key', 'name', 'id', 'label', 'type', 'value', 'required']);
+        assert.strictEqual(fields.M.multiple, true);
+        assert.ok(!('multiple' in fields.One));
+    });
+
+    it('names the tab a field is on, so the agent can tell the user which tab to open', async () => {
+        const fields = await listedFields(formDocument(`
+            <ul><li><button data-bs-target="#basic">Basic Info</button></li><li><a href="#params">AI Parameters</a></li><li><button aria-controls="adv">Advanced</button></li></ul>
+            <span id="extra-tab">Extra</span>
+            <form>
+                <div class="tab-pane" id="basic"><input name="A"></div>
+                <div class="tab-pane" id="params"><input name="B"></div>
+                <div role="tabpanel" aria-labelledby="extra-tab"><input name="C"></div>
+                <div class="tab-pane" id="adv"><input name="D"></div>
+                <input name="E">
+            </form>`));
+
+        assert.deepStrictEqual(['A', 'B', 'C', 'D'].map((name) => fields[name].tab), ['Basic Info', 'AI Parameters', 'Extra', 'Advanced']);
+        assert.ok(!('tab' in fields.E));
+    });
+
+    it('shows a long list\'s first 50 choices and the chosen ones, and how many it has', async () => {
+        const options = Array.from({ length: 120 }, (value, index) => `<option value="v${index}"${index === 100 ? ' selected' : ''}>Voice ${index}</option>`).join('');
+        const fields = await listedFields(formDocument(`<form><select name="Voice">${options}</select><select name="Short"><option>a</option><option>b</option></select></form>`));
+
+        assert.strictEqual(fields.Voice.options.length, 51);
+        assert.deepStrictEqual(fields.Voice.options[50], { value: 'v100', text: 'Voice 100', selected: true });
+        assert.strictEqual(fields.Voice.optionCount, 120);
+        assert.strictEqual(fields.Short.options.length, 2);
+        assert.ok(!('optionCount' in fields.Short));
+    });
+
+    it('tells why the page refuses a value, but not that a required field is empty, which required already says', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <input name="High" type="number" max="2" value="3">
+            <input name="Fine" type="number" max="2" value="1">
+            <input name="Empty" required>
+            <input name="Name"><span data-valmsg-for="Name" class="field-validation-error">The Name field is required.</span>
+            <input name="Quiet"><span data-valmsg-for="Quiet" class="field-validation-valid"></span>
+            <div class="mb-3"><input name="Taken" class="is-invalid"><div class="invalid-feedback">That name is taken.</div></div>
+        </form>`));
+
+        assert.ok(fields.High.error);
+        assert.strictEqual(fields.Name.error, 'The Name field is required.');
+        assert.strictEqual(fields.Taken.error, 'That name is taken.');
+
+        for (const name of ['Fine', 'Empty', 'Quiet']) {
+            assert.ok(!('error' in fields[name]), name);
+        }
+    });
+});
+
+describe('page_set_form_field: outlines', () => {
+    it('outlines the field it filled, so the user sees what to review, and page_clear_highlights clears it', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        Object.assign(fields.title.style, { outlineColor: 'blue' });
+
+        await run(tools(doc).page_set_form_field, { field: 'Title', value: 'New title' });
+
+        assert.deepStrictEqual(fields.title.style, redOutline);
+        assert.strictEqual(fields.title.scrollIntoView.mock.callCount(), 0);
+
+        const { data } = await run(tools(doc).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 1 });
+        assert.deepStrictEqual(fields.title.style, { outlineColor: 'blue', outlineStyle: '', outlineWidth: '', outlineOffset: '' });
+        assert.strictEqual(fields.title.value, 'New title');
+    });
+
+    it('answers why the page refuses the new value', async () => {
+        const temperature = element('input', { type: 'number', name: 'Temperature', labels: [{ textContent: 'Temperature' }] });
+        const doc = fakeDocument({ fields: [temperature] });
+
+        // As a browser checks a field with max="2".
+        Object.defineProperty(temperature, 'validity', { get: () => ({ valid: Number(temperature.value) <= 2, valueMissing: false }) });
+        Object.defineProperty(temperature, 'validationMessage', { get: () => (Number(temperature.value) <= 2 ? '' : 'Value must be less than or equal to 2.') });
+
+        const { data: refused } = await run(tools(doc).page_set_form_field, { field: 'Temperature', value: '3' });
+        const { data: accepted } = await run(tools(doc).page_set_form_field, { field: 'Temperature', value: '1.5' });
+
+        assert.strictEqual(refused.field.error, 'Value must be less than or equal to 2.');
+        assert.ok(!('error' in accepted.field));
     });
 });

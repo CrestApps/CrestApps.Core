@@ -70,7 +70,7 @@ window.coreAIChatManager = function () {
         aguiAgentLabel: 'by {0}',
         aguiAllowLabel: 'Allow',
         aguiDenyLabel: 'Deny',
-        // Removes the outline the agent put on a field of the page (page_highlight_field).
+        // Removes the outlines the agent put on fields of the page (page_highlight_field, page_set_form_field).
         aguiClearHighlightLabel: 'Clear highlight',
         aguiAllowedLabel: 'Allowed',
         aguiDeniedLabel: 'Denied',
@@ -723,15 +723,16 @@ window.coreAIChatManager = function () {
                     '<button type="button" class="btn btn-sm btn-outline-secondary" data-agui-interrupt="' + escapeHtmlText(call.interruptId) + '" data-agui-approved="false">' + escapeHtmlText(defaultConfig.aguiDenyLabel) + '</button></div>';
             }
 
-            // The user clears the outline the agent drew on a field without asking the agent. The stylesheet shows the
-            // button only while a field of the page is outlined, however the outline was removed.
-            if (call.name === 'page_highlight_field' && status === 'completed') {
-                html += '<div class="ai-chat-agui-actions"><button type="button" class="btn btn-sm btn-outline-secondary" data-agui-clear-highlights="true">' +
-                    escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + '</button></div>';
-            }
-
             html += '</div>';
             parts.push(html);
+        }
+
+        // The user clears the outlines the agent drew on fields it pointed at or filled in, without asking the agent:
+        // one button for the message. The stylesheet shows it only while a field of the page is outlined, however the
+        // outlines were removed.
+        if (toolCalls.some(call => (call.name === 'page_highlight_field' || call.name === 'page_set_form_field') && call.status === 'completed')) {
+            parts.push('<div class="ai-chat-agui-actions"><button type="button" class="btn btn-sm btn-outline-secondary" data-agui-clear-highlights="true">' +
+                escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + '</button></div>');
         }
 
         if (!parts.length) {
