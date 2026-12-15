@@ -334,6 +334,7 @@
 			page_list_form_fields: "Reading the form",
 			page_set_form_field: "Filling in a field",
 			page_set_live_field: "Changing a setting",
+			page_submit_form: "Submitting the form",
 			page_highlight_field: "Highlighting a field",
 			page_highlight_element: "Highlighting on the page",
 			page_clear_highlights: "Clearing the highlights",
@@ -412,6 +413,7 @@
 			if (args && aguiFieldTools.includes(call.name) && args.field) label += ": " + args.field;
 			else if (args && call.name === "page_highlight_element" && args.text) label += ": " + args.text;
 			else if (args && call.name === "page_navigate" && args.url) label += ": " + args.url;
+			else if (args && call.name === "page_submit_form" && args.button) label += ": " + args.button;
 			return label;
 		}
 		function formatToolText(text, maxLength) {
@@ -431,7 +433,7 @@
 			if (message.reasoning) parts.push("<details class=\"ai-chat-agui-reasoning\"><summary>" + escapeHtmlText(defaultConfig.aguiThinkingLabel) + "</summary><div class=\"ai-chat-agui-reasoning-text\">" + escapeHtmlText(message.reasoning) + "</div></details>");
 			const ownCalls = toolCalls.filter((call) => !call.answeredEarlier);
 			const agentCallIds = new Set(ownCalls.filter((call) => call.agentCallId).map((call) => call.agentCallId));
-			const hasOpenedPage = !message.isStreaming && toolCalls.some((call) => call.name === PAGE_NAVIGATE_TOOL_NAME && call.status === "completed");
+			const hasOpenedPage = !message.isStreaming && toolCalls.some((call) => PAGE_OPENING_TOOLS.includes(call.name) && call.status === "completed");
 			for (const call of ownCalls) {
 				if (agentCallIds.has(call.id)) continue;
 				let status = call.isRunning ? "requested" : call.status || "requested";
@@ -507,7 +509,8 @@
 			if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID().replace(/-/g, "");
 			return Date.now().toString(36) + Math.random().toString(36).slice(2);
 		}
-		const PAGE_NAVIGATE_TOOL_NAME = "page_navigate";
+		const PAGE_OPENING_TOOLS = ["page_navigate", "page_submit_form"];
+		const PAGE_STAYS_AFTER_MS = 2e3;
 		const CONTINUE_RUN_STORAGE_KEY = "crestapps-agui-continue-run";
 		const CONTINUE_RUN_MAX_WAIT_MS = 12e4;
 		const MAX_CONTINUE_RUN_DEPTH = 5;
@@ -1378,6 +1381,9 @@
 							}
 						}
 					},
+					hasNothingToShow(message) {
+						return message.role === "assistant" && !message.content && !message.reasoning && !!message.toolCalls && message.toolCalls.length > 0 && message.toolCalls.every((call) => call.answeredEarlier);
+					},
 					addMessageInternal(message) {
 						if (message.role === "assistant") message.appearance = this.normalizeAssistantAppearance(message.appearance);
 						if (message.content && !message.htmlContent) message.htmlContent = parseMarkdownContent(message.content, message);
@@ -1393,6 +1399,7 @@
 							message.toolCalls = normalizeToolCalls(message.toolCalls);
 							this.joinAnsweredCalls(message);
 						}
+						if (this.hasNothingToShow(message)) return;
 						if (message.content || message.toolCalls && message.toolCalls.length) {
 							message.rawContent = message.rawContent ?? message.content ?? "";
 							updateMessagePresentation(message, message.references);
@@ -1816,7 +1823,7 @@
 								message.toolCalls.push(call);
 								run.toolCalls[evt.toolCallId] = message.toolCalls[message.toolCalls.length - 1];
 								this.refreshAGUIMessage(run);
-								if (evt.toolCallName === PAGE_NAVIGATE_TOOL_NAME) this.markRunContinuesOnNextPage(run);
+								if (PAGE_OPENING_TOOLS.includes(evt.toolCallName)) this.markRunContinuesOnNextPage(run);
 								break;
 							}
 							case "TOOL_CALL_ARGS": {
@@ -1895,6 +1902,9 @@
 								}
 								break;
 							}
+							case "crestapps.continues_on_next_page":
+								this.ensureAGUIMessage(run, value.messageId).continuesOnNextPage = true;
+								break;
 							case "crestapps.message_replaced":
 								this.ensureAGUIMessage(run, value.messageId);
 								run.content = value.content || "";
@@ -1925,10 +1935,20 @@
 						this.stream?.dispose();
 						this.stream = null;
 						if (this.aguiRun === run) this.aguiRun = null;
+						if (run.message && run.message.continuesOnNextPage) setTimeout(() => this.continueRunWhenPageStays(run.message.id), PAGE_STAYS_AFTER_MS);
+					},
+					continueRunWhenPageStays(messageId) {
+						const last = this.messages[this.messages.length - 1];
+						if (this.isNavigatingAway || !last || last.id !== messageId) return;
+						if (this.hasNothingToShow(last)) this.messages.pop();
+						this.continueRunOnThisPage({
+							sessionId: this.getSessionId(),
+							messages: [last]
+						});
 					},
 					streamAGUIRun(profileId, prompt, sessionProfileId, resume, options) {
 						const continueRun = !!(options && options.continueRun);
-						if (prompt) writeContinueRunMarker(null);
+						if (prompt || resume) writeContinueRunMarker(null);
 						this.askToKeepGoing(0);
 						if (this.stream) {
 							this.stream.dispose();

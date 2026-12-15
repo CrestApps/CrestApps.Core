@@ -501,6 +501,7 @@ window.coreAIChatManager = function () {
         page_list_form_fields: 'Reading the form',
         page_set_form_field: 'Filling in a field',
         page_set_live_field: 'Changing a setting',
+        page_submit_form: 'Submitting the form',
         page_highlight_field: 'Highlighting a field',
         page_highlight_element: 'Highlighting on the page',
         page_clear_highlights: 'Clearing the highlights',
@@ -638,6 +639,8 @@ window.coreAIChatManager = function () {
             label += ': ' + args.text;
         } else if (args && call.name === 'page_navigate' && args.url) {
             label += ': ' + args.url;
+        } else if (args && call.name === 'page_submit_form' && args.button) {
+            label += ': ' + args.button;
         }
 
         return label;
@@ -680,7 +683,7 @@ window.coreAIChatManager = function () {
         const agentCallIds = new Set(ownCalls.filter(call => call.agentCallId).map(call => call.agentCallId));
 
         // The page a call opens ends the turn, so the calls after it never ran.
-        const hasOpenedPage = !message.isStreaming && toolCalls.some(call => call.name === PAGE_NAVIGATE_TOOL_NAME && call.status === 'completed');
+        const hasOpenedPage = !message.isStreaming && toolCalls.some(call => PAGE_OPENING_TOOLS.includes(call.name) && call.status === 'completed');
 
         for (const call of ownCalls) {
             if (agentCallIds.has(call.id)) {
@@ -842,9 +845,11 @@ window.coreAIChatManager = function () {
         return Date.now().toString(36) + Math.random().toString(36).slice(2);
     }
 
-    // The page tool that opens another page. The run that calls it ends there, and the chat on the new page continues
-    // it with that page's tools.
-    const PAGE_NAVIGATE_TOOL_NAME = 'page_navigate';
+    // The page tools after which another page loads: one opens it, one submits a form. The run that calls one ends there,
+    // and the chat on the new page continues it with that page's tools.
+    const PAGE_OPENING_TOOLS = ['page_navigate', 'page_submit_form'];
+    // How long the chat waits for the page to go away after such a run, before it continues the run on this page.
+    const PAGE_STAYS_AFTER_MS = 2000;
     const CONTINUE_RUN_STORAGE_KEY = 'crestapps-agui-continue-run';
     const CONTINUE_RUN_MAX_WAIT_MS = 120000;
     const MAX_CONTINUE_RUN_DEPTH = 5;
@@ -2170,6 +2175,12 @@ window.coreAIChatManager = function () {
                         }
                     }
                 },
+                // A message that only made the calls the user answered, such as one that saved a form and ended as the page
+                // loaded again: their cards are in the message that asked.
+                hasNothingToShow(message) {
+                    return message.role === 'assistant' && !message.content && !message.reasoning &&
+                        !!message.toolCalls && message.toolCalls.length > 0 && message.toolCalls.every(call => call.answeredEarlier);
+                },
                 addMessageInternal(message) {
                     if (message.role === 'assistant') {
                         message.appearance = this.normalizeAssistantAppearance(message.appearance);
@@ -2195,6 +2206,10 @@ window.coreAIChatManager = function () {
                     if (message.role === 'assistant' && message.toolCalls) {
                         message.toolCalls = normalizeToolCalls(message.toolCalls);
                         this.joinAnsweredCalls(message);
+                    }
+
+                    if (this.hasNothingToShow(message)) {
+                        return;
                     }
 
                     if (message.content || (message.toolCalls && message.toolCalls.length)) {
@@ -2794,7 +2809,7 @@ window.coreAIChatManager = function () {
                             this.refreshAGUIMessage(run);
 
                             // The page this tool opens continues the run, with its own tools.
-                            if (evt.toolCallName === PAGE_NAVIGATE_TOOL_NAME) {
+                            if (PAGE_OPENING_TOOLS.includes(evt.toolCallName)) {
                                 this.markRunContinuesOnNextPage(run);
                             }
 
@@ -2919,6 +2934,10 @@ window.coreAIChatManager = function () {
                             break;
                         }
 
+                        case 'crestapps.continues_on_next_page':
+                            this.ensureAGUIMessage(run, value.messageId).continuesOnNextPage = true;
+                            break;
+
                         case 'crestapps.message_replaced':
                             this.ensureAGUIMessage(run, value.messageId);
                             run.content = value.content || '';
@@ -2972,12 +2991,31 @@ window.coreAIChatManager = function () {
                     if (this.aguiRun === run) {
                         this.aguiRun = null;
                     }
+
+                    if (run.message && run.message.continuesOnNextPage) {
+                        setTimeout(() => this.continueRunWhenPageStays(run.message.id), PAGE_STAYS_AFTER_MS);
+                    }
+                },
+                // No page loaded after the run that was to open one, such as a form the page saves by itself: the run
+                // goes on here. A page that is still loading has already said that this one goes away.
+                continueRunWhenPageStays(messageId) {
+                    const last = this.messages[this.messages.length - 1];
+
+                    if (this.isNavigatingAway || !last || last.id !== messageId) {
+                        return;
+                    }
+
+                    if (this.hasNothingToShow(last)) {
+                        this.messages.pop();
+                    }
+
+                    this.continueRunOnThisPage({ sessionId: this.getSessionId(), messages: [last] });
                 },
                 streamAGUIRun(profileId, prompt, sessionProfileId, resume, options) {
                     const continueRun = !!(options && options.continueRun);
 
-                    // A message the user sends starts a new chain of pages the agent may open.
-                    if (prompt) {
+                    // A message the user sends, or an answer to an approval, starts a new chain of pages the agent may open.
+                    if (prompt || resume) {
                         writeContinueRunMarker(null);
                     }
 
