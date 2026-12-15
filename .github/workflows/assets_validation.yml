@@ -28,7 +28,7 @@ jobs:
     - name: Rebuild packages
       run: |
         npm ci
-        gulp rebuild
+        npm run rebuild
     - name: Normalize line endings (gitattributes)
       run: |
         git add --renormalize .
