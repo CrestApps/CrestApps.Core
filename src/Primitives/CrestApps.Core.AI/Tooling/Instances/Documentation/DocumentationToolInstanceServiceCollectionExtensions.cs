@@ -135,21 +135,50 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
                 // The client always presents one, which the application can set through
                 // DocumentationSearchOptions. A 30 second timeout keeps a slow or unresponsive site from
                 // stalling a search indefinitely.
-                var userAgent = services.GetService<IOptions<DocumentationSearchOptions>>()?.Value.UserAgent;
-
-                if (string.IsNullOrWhiteSpace(userAgent) || !client.DefaultRequestHeaders.UserAgent.TryParseAdd(userAgent))
+                //
+                // Every documentation source registers this client, and each registration adds this action
+                // again, so it runs once per source. A User-Agent that is already there is kept rather than
+                // repeated.
+                if (client.DefaultRequestHeaders.UserAgent.Count == 0)
                 {
-                    client.DefaultRequestHeaders.UserAgent.ParseAdd(DocumentationSearchOptions.DefaultUserAgent);
+                    var userAgent = services.GetService<IOptions<DocumentationSearchOptions>>()?.Value.UserAgent;
+
+                    if (string.IsNullOrWhiteSpace(userAgent) || !client.DefaultRequestHeaders.UserAgent.TryParseAdd(userAgent))
+                    {
+                        client.DefaultRequestHeaders.UserAgent.ParseAdd(DocumentationSearchOptions.DefaultUserAgent);
+                    }
                 }
 
                 client.Timeout = TimeSpan.FromSeconds(30);
             })
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                // Transparently handle gzip/deflate/brotli responses (common for search indexes, sitemaps and
-                // pages) and follow redirects, such as the ones sites use for /sitemap.xml.
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-                AllowAutoRedirect = true,
-            });
+            .ConfigurePrimaryHttpMessageHandler((handler, _) => ConfigurePrimaryHandler(handler));
+    }
+
+    /// <summary>
+    /// Turns on automatic decompression and redirects on the documentation client's primary handler.
+    /// </summary>
+    /// <param name="handler">The primary handler the factory built for the client.</param>
+    /// <remarks>
+    /// Search indexes, sitemaps and pages are commonly served compressed, and sites redirect requests such as
+    /// <c>/sitemap.xml</c>. The handler the factory already built is adjusted rather than replaced, so settings a
+    /// host applies to every client through <c>ConfigureHttpClientDefaults</c>, such as a proxy, still apply here.
+    /// A handler type other than the two built-in ones is left as the host made it.
+    /// </remarks>
+    private static void ConfigurePrimaryHandler(HttpMessageHandler handler)
+    {
+        const DecompressionMethods decompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli;
+
+        switch (handler)
+        {
+            case SocketsHttpHandler socketsHandler:
+                socketsHandler.AutomaticDecompression = decompression;
+                socketsHandler.AllowAutoRedirect = true;
+                break;
+
+            case HttpClientHandler clientHandler:
+                clientHandler.AutomaticDecompression = decompression;
+                clientHandler.AllowAutoRedirect = true;
+                break;
+        }
     }
 }

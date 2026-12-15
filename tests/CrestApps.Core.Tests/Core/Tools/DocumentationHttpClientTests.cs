@@ -1,3 +1,4 @@
+using System.Net;
 using CrestApps.Core.AI.Tooling.Instances.Documentation;
 using CrestApps.Core.Builders;
 using Microsoft.Extensions.DependencyInjection;
@@ -57,6 +58,85 @@ public sealed class DocumentationHttpClientTests
         using var client = CreateClient(provider);
 
         Assert.Equal(DocumentationSearchOptions.DefaultUserAgent, client.DefaultRequestHeaders.UserAgent.ToString());
+    }
+
+    /// <summary>
+    /// Verifies that registering every documentation source presents the User-Agent once.
+    /// </summary>
+    /// <remarks>
+    /// Each source registers the named client, and each registration adds the configuration again. Without a
+    /// guard the header carries the product token once per registered source.
+    /// </remarks>
+    [Fact]
+    public void DocumentationClient_WithEverySourceRegistered_PresentsTheUserAgentOnce()
+    {
+        var services = new ServiceCollection();
+        new CrestAppsAIToolInstancesBuilder(services).AddDocumentationSearchSources();
+
+        using var provider = services.BuildServiceProvider();
+        using var client = CreateClient(provider);
+
+        Assert.Equal(DocumentationSearchOptions.DefaultUserAgent, client.DefaultRequestHeaders.UserAgent.ToString());
+    }
+
+    /// <summary>
+    /// Verifies that the primary handler decompresses responses and follows redirects.
+    /// </summary>
+    [Fact]
+    public void DocumentationClient_PrimaryHandler_DecompressesAndFollowsRedirects()
+    {
+        using var provider = BuildProvider();
+
+        var handler = GetPrimaryHandler(provider);
+
+        var (decompression, allowAutoRedirect) = handler switch
+        {
+            SocketsHttpHandler sockets => (sockets.AutomaticDecompression, sockets.AllowAutoRedirect),
+            HttpClientHandler client => (client.AutomaticDecompression, client.AllowAutoRedirect),
+            _ => throw new InvalidOperationException($"Unexpected primary handler '{handler.GetType()}'."),
+        };
+
+        Assert.Equal(DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli, decompression);
+        Assert.True(allowAutoRedirect);
+    }
+
+    /// <summary>
+    /// Verifies that a primary handler the host configures for every client is adjusted rather than replaced.
+    /// </summary>
+    /// <remarks>
+    /// A host sets things such as a proxy once through <c>ConfigureHttpClientDefaults</c>. Replacing the handler
+    /// would silently drop them for the documentation client alone.
+    /// </remarks>
+    [Fact]
+    public void DocumentationClient_WithHostHandlerDefaults_KeepsThem()
+    {
+        var services = new ServiceCollection();
+        services.ConfigureHttpClientDefaults(builder => builder.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+        {
+            UseProxy = false,
+        }));
+        new CrestAppsAIToolInstancesBuilder(services).AddSearchIndexDocumentationSource();
+
+        using var provider = services.BuildServiceProvider();
+
+        var handler = Assert.IsType<HttpClientHandler>(GetPrimaryHandler(provider));
+
+        Assert.False(handler.UseProxy);
+        Assert.Equal(DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli, handler.AutomaticDecompression);
+    }
+
+    private static HttpMessageHandler GetPrimaryHandler(ServiceProvider provider)
+    {
+        var handler = provider
+            .GetRequiredService<IHttpMessageHandlerFactory>()
+            .CreateHandler(DocumentationToolConstants.HttpClientName);
+
+        while (handler is DelegatingHandler delegating)
+        {
+            handler = delegating.InnerHandler;
+        }
+
+        return handler;
     }
 
     private static ServiceProvider BuildProvider(Action<DocumentationSearchOptions> configure = null)
