@@ -1,12 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <Sdk Name="Aspire.AppHost.Sdk" Version="13.4.6" />
+  <Sdk Name="Aspire.AppHost.Sdk" Version="13.6.5" />
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <IsAspireHost>true</IsAspireHost>
     <IsPackable>false</IsPackable>
+    <!-- Build and test with NuGet-restored orchestration dependencies; the Aspire CLI bundle is not
+         used in CI. Suppress ASPIRE010 so this is not treated as an error under TreatWarningsAsErrors. -->
+    <AspireUseCliBundle>false</AspireUseCliBundle>
+    <NoWarn>$(NoWarn);ASPIRE010</NoWarn>
     <PackageTags>$(PackageTags) aspire apphost sample orchestration</PackageTags>
     <UserSecretsId>0e4ae8bf-0fbf-43e7-b88a-91a70740841c</UserSecretsId>
   </PropertyGroup>
@@ -17,6 +21,15 @@
     <PackageReference Include="Aspire.Hosting.PostgreSQL" />
     <PackageReference Include="Aspire.Hosting.Redis" />
     <PackageReference Include="CommunityToolkit.Aspire.Hosting.Ollama" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Aspire 13.6.5 needs these at 10.0.12 or later. The override stays in this sample, which is not packed, so the
+         shipped packages keep the central versions. -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" VersionOverride="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.FileProviders.Physical" VersionOverride="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" VersionOverride="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Options" VersionOverride="10.0.12" />
   </ItemGroup>
 
   <ItemGroup>
