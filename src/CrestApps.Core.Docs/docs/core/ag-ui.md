@@ -72,7 +72,7 @@ The chat UI uses `RunAgent` by default. Set `protocol: 'legacy'` in the chat con
 | Other AG-UI clients over HTTP | `app.MapAGUIChat<AIChatHub>()`. |
 | A person approves a tool before it runs | `.RequireApproval()` on the tool; see [Tool approvals](#tool-approvals). |
 | The agent reads and works on the page, and keeps going on the pages it opens | WebMCP page tools; see [Runs that continue on the next page](#runs-that-continue-on-the-next-page). |
-| The agent points the user at a field on the page, outlined in red | WebMCP page tools: the agent calls `page_highlight_field`, and the user removes the outline with **Clear highlight**. See [Page tools](../mcp/webmcp.md#page-tools). |
+| The agent points the user at a field, button, record or anything else on the page, outlined in red | WebMCP page tools: the agent calls `page_highlight_field` or `page_highlight_element`, and the user removes the outline with **Clear highlight**. See [Page tools](../mcp/webmcp.md#page-tools). |
 | No page context sent to the model | `sendPageContext: false` in the chat configuration. |
 
 ## The run input

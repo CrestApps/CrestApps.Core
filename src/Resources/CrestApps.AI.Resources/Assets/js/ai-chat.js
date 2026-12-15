@@ -70,7 +70,7 @@ window.coreAIChatManager = function () {
         aguiAgentLabel: 'by {0}',
         aguiAllowLabel: 'Allow',
         aguiDenyLabel: 'Deny',
-        // Removes the outlines the agent put on fields of the page (page_highlight_field, page_set_form_field).
+        // Removes the outlines the agent put on the page (page_highlight_field, page_highlight_element, page_set_form_field).
         aguiClearHighlightLabel: 'Clear highlight',
         aguiAllowedLabel: 'Allowed',
         aguiDeniedLabel: 'Denied',
@@ -496,9 +496,13 @@ window.coreAIChatManager = function () {
         page_list_form_fields: 'Reading the form',
         page_set_form_field: 'Filling in a field',
         page_highlight_field: 'Highlighting a field',
+        page_highlight_element: 'Highlighting on the page',
         page_clear_highlights: 'Clearing the highlights',
         update_shared_state: 'Updating what you share',
     };
+
+    // The page tools that outline something on the page, which Clear highlight removes.
+    const aguiOutliningTools = ['page_highlight_field', 'page_highlight_element', 'page_set_form_field'];
 
     // The order of ChatTurnToolCallStatus on the server, for tool calls loaded with a session.
     const aguiToolCallStatuses = ['requested', 'completed', 'awaitingApproval', 'approved', 'rejected', 'awaitingClient'];
@@ -621,6 +625,8 @@ window.coreAIChatManager = function () {
 
         if (args && (call.name === 'page_set_form_field' || call.name === 'page_highlight_field') && args.field) {
             label += ': ' + args.field;
+        } else if (args && call.name === 'page_highlight_element' && args.text) {
+            label += ': ' + args.text;
         } else if (args && call.name === 'page_navigate' && args.url) {
             label += ': ' + args.url;
         }
@@ -727,10 +733,10 @@ window.coreAIChatManager = function () {
             parts.push(html);
         }
 
-        // The user clears the outlines the agent drew on fields it pointed at or filled in, without asking the agent:
-        // one button for the message. The stylesheet shows it only while a field of the page is outlined, however the
+        // The user clears the outlines the agent drew on what it pointed at or filled in, without asking the agent: one
+        // button for the message. The stylesheet shows it only while something on the page is outlined, however the
         // outlines were removed.
-        if (toolCalls.some(call => (call.name === 'page_highlight_field' || call.name === 'page_set_form_field') && call.status === 'completed')) {
+        if (toolCalls.some(call => aguiOutliningTools.includes(call.name) && call.status === 'completed')) {
             parts.push('<div class="ai-chat-agui-actions"><button type="button" class="btn btn-sm btn-outline-secondary" data-agui-clear-highlights="true">' +
                 escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + '</button></div>');
         }
@@ -3975,6 +3981,9 @@ window.coreAIChatManager = function () {
 
                         return false;
                     }
+
+                    // The page tools list the fields of the page, not the box the user types to the agent in.
+                    this.inputElement.setAttribute('data-webmcp-ignore', '');
 
                     this.applyOrchestratorAvailability();
 

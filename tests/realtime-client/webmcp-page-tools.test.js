@@ -138,11 +138,11 @@ function formFields() {
 }
 
 describe('createPageTools', () => {
-    it('offers the eight page tools, marking the ones that change no data', () => {
+    it('offers the nine page tools, marking the ones that change no data', () => {
         const list = pageTools.createPageTools({ doc: fakeDocument(), loc: location, isAdmin: true });
 
-        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field', 'page_highlight_field', 'page_clear_highlights']);
-        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields', 'page_highlight_field', 'page_clear_highlights']);
+        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
+        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
 
         list.forEach((tool) => {
             assert.ok(tool.description.length > 10);
@@ -158,7 +158,7 @@ describe('createPageTools', () => {
 
         const tools = await modelContext.getTools();
 
-        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_clear_highlights', 'page_get_info', 'page_highlight_field', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field']);
+        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_clear_highlights', 'page_get_info', 'page_highlight_element', 'page_highlight_field', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field']);
         assert.strictEqual(JSON.parse(await modelContext.executeTool(tools.find((tool) => tool.name === 'page_get_info'), {})).title, 'Orders');
 
         controller.abort();
@@ -656,7 +656,15 @@ describe('page_clear_highlights', () => {
 // A real form, for the details page_list_form_fields reads from the markup around a field: its help text, tooltips,
 // tab, limits and validation messages.
 function formDocument(body) {
-    return new JSDOM(`<!doctype html><html><body>${body}</body></html>`, { url: location.href }).window.document;
+    const { window } = new JSDOM(`<!doctype html><html><body>${body}</body></html>`, { url: location.href });
+
+    // JSDOM lays nothing out: it has neither of these.
+    window.Element.prototype.scrollIntoView = () => {};
+    window.Element.prototype.checkVisibility = function () {
+        return !this.closest('[style*="display: none"]');
+    };
+
+    return window.document;
 }
 
 async function listedFields(doc) {
@@ -804,5 +812,187 @@ describe('page_set_form_field: outlines', () => {
 
         assert.strictEqual(refused.field.error, 'Value must be less than or equal to 2.');
         assert.ok(!('error' in accepted.field));
+    });
+});
+
+describe('page_list_form_fields: fields anywhere on the page', () => {
+    it('lists the fields in no form and says so, but not the chat\'s own, nor what the page keeps from the tools', async () => {
+        const fields = await listedFields(formDocument(`
+            <form><input name="InForm"></form>
+            <input name="Setting">
+            <input name="Prompt" data-webmcp-ignore>
+            <div class="ai-chat-widget-container"><input name="WidgetPrompt"></div>`));
+
+        assert.deepStrictEqual(Object.keys(fields), ['InForm', 'Setting']);
+        assert.strictEqual(fields.Setting.outsideForm, true);
+        assert.ok(!('outsideForm' in fields.InForm));
+    });
+
+    it('takes a label the page did not link from the wrapper that holds the field alone', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><label for="DisplayText">Title</label><input id="profileTitle" name="DisplayText" placeholder="e.g., My assistant"></div>
+            <div class="mb-3"><label>Endpoint</label><input name="Endpoint"></div>
+            <div class="mb-3"><div class="form-check"><input type="checkbox" id="check" name="Check"><label for="Check">Add a prompt</label></div></div>
+            <div class="mb-3"><label>Shared</label><input name="One" aria-label="First"><input name="Two" placeholder="Second"></div>
+        </form>`));
+
+        assert.deepStrictEqual(['DisplayText', 'Endpoint', 'Check', 'One', 'Two'].map((name) => fields[name].label), ['Title', 'Endpoint', 'Add a prompt', 'First', 'Second']);
+    });
+
+    it('finds what belongs to a field whatever classes lay the form out, but takes nothing from a password or a whole section', async () => {
+        const fields = await listedFields(formDocument(`
+            <div class="mb-2"><label>Deployment</label><div class="input-group"><select name="Deployment"></select></div><div class="form-text">The model that answers.</div></div>
+            <div class="card"><div class="form-text">About this section.</div><div class="row"><input name="Alone" placeholder="Alone"></div></div>
+            <div class="row"><label>API key</label><input type="password" name="Key"><div class="form-text">A secret.</div><input name="Next" placeholder="Next"></div>
+            <div class="popup"><label>Microphone</label><select name="Microphone"></select><label>Volume</label><input name="Volume" type="range"></div>`));
+
+        assert.deepStrictEqual(['Microphone', 'Volume'].map((name) => fields[name].label), ['Microphone', 'Volume']);
+
+        assert.strictEqual(fields.Deployment.label, 'Deployment');
+        assert.strictEqual(fields.Deployment.hint, 'The model that answers.');
+
+        for (const name of ['Alone', 'Next']) {
+            assert.strictEqual(fields[name].label, name);
+            assert.ok(!('hint' in fields[name]), name);
+        }
+    });
+
+    it('names a field with neither a name nor an id by its label, and finds it by that', async () => {
+        const doc = formDocument('<form><div class="mb-3"><label>Title <span class="text-danger">*</span></label><input></div></form>');
+        const { data } = await run(tools(doc).page_list_form_fields);
+
+        assert.strictEqual(data.fields[0].key, 'Title *');
+
+        const { data: highlighted } = await run(tools(doc).page_highlight_field, { field: 'title' });
+
+        assert.strictEqual(highlighted.field.label, 'Title *');
+    });
+
+    it('reads the star of a label and aria-required as required', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <label for="a">Base URL <span class="text-danger">*</span></label><input id="a" name="Star">
+            <input name="Aria" aria-required="true">
+            <label for="b">Files (*.txt)</label><input id="b" name="Pattern">
+        </form>`));
+
+        assert.deepStrictEqual(['Star', 'Aria', 'Pattern'].map((name) => fields[name].required), [true, true, false]);
+    });
+
+    it('says when the page hides a field, but not for a closed tab, which tab names', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <span id="outer">Processing</span><span id="inner">Tasks</span>
+            <div style="display: none"><input name="ApiKeyHeader"></div>
+            <div role="tabpanel" aria-labelledby="outer" style="display: none">
+                <input name="OnClosedTab">
+                <div style="display: none"><input name="HiddenOnTab"></div>
+                <div role="tabpanel" aria-labelledby="inner" style="display: none"><input name="OnInnerTab"></div>
+            </div>
+            <input name="Shown">
+        </form>`));
+
+        assert.deepStrictEqual(Object.keys(fields).filter((name) => fields[name].hidden), ['ApiKeyHeader', 'HiddenOnTab']);
+        assert.strictEqual(fields.OnClosedTab.tab, 'Processing');
+        assert.strictEqual(fields.OnInnerTab.tab, 'Processing > Tasks');
+    });
+
+    it('means the field the user sees when a hidden one has the same name', async () => {
+        const doc = formDocument(`<form>
+            <div style="display: none"><textarea name="SystemMessage" id="hidden"></textarea></div>
+            <textarea name="SystemMessage" id="shown"></textarea>
+        </form>`);
+
+        assert.strictEqual((await run(tools(doc).page_highlight_field, { field: 'SystemMessage' })).data.field.id, 'shown');
+    });
+
+    it('reads the messages Blazor shows next to a field, but neither the star of its label nor a red button', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><input name="Endpoint"><div class="validation-message">The Endpoint field is required.</div></div>
+            <div class="mb-3"><input name="Title"><span class="text-danger">Give it a title.</span></div>
+            <div class="mb-3"><label>Name <span class="text-danger">*</span></label> <span class="text-danger">*</span><input name="Fine"><button class="btn text-danger">Remove</button></div>
+        </form>`));
+
+        assert.strictEqual(fields.Endpoint.error, 'The Endpoint field is required.');
+        assert.strictEqual(fields.Title.error, 'Give it a title.');
+        assert.ok(!('error' in fields.Fine));
+    });
+});
+
+describe('page_highlight_element', () => {
+    const page = () => formDocument(`
+        <nav><a id="menu" href="/Settings">Settings</a><a id="menu-articles" href="/Articles">Articles</a></nav>
+        <main>
+            <h2 id="heading">AI Profiles</h2>
+            <button id="tab" role="tab">Settings</button>
+            <div class="card" id="card"><div class="card-header"><h5>Admin widget</h5></div><div class="card-body"><p id="text">Choose who answers.</p></div></div>
+            <table>
+                <tr id="head"><th id="column">Title</th><th>Actions</th></tr>
+                <tr id="ava"><td>AVA123</td><td><a class="btn" id="ava-history" href="/h/1"><i></i> Chat History</a><button id="ava-delete" title="Delete this profile"><i></i></button></td></tr>
+                <tr id="demo"><td><a href="/e/2">PR 344 demo</a></td><td><a class="btn" id="demo-history" href="/h/2"><i></i> Chat History</a></td></tr>
+            </table>
+            <form><div class="mb-3"><label>Chat deployment</label><select id="deployment" name="Deployment"><option>gpt</option></select></div></form>
+            <div style="display: none"><button id="closed">Archive</button></div>
+            <div class="ai-chat-message-item">Highlight the secret word</div>
+        </main>
+        <div class="ai-chat-widget-container"><button>New Chat</button></div>`);
+
+    async function outlined(input) {
+        const doc = page();
+        const { data } = await run(tools(doc).page_highlight_element, input);
+
+        return { data, ids: Array.from(doc.querySelectorAll(selectors.highlighted), (element) => element.id) };
+    }
+
+    it('outlines a button, heading, column, text or menu item by the text it shows', async () => {
+        for (const [text, id] of [['AI Profiles', 'heading'], ['title', 'column'], ['who answers', 'text'], ['Articles', 'menu-articles']]) {
+            assert.deepStrictEqual((await outlined({ text })).ids, [id], text);
+        }
+    });
+
+    it('finds an icon by its tooltip, and outlines the button around it', async () => {
+        const { data, ids } = await outlined({ text: 'Delete this profile' });
+
+        assert.deepStrictEqual(ids, ['ava-delete']);
+        assert.deepStrictEqual(data, { element: { type: 'button', text: 'delete this profile' }, visible: true, matches: 1 });
+    });
+
+    it('outlines the row of a record, the card of a title and the field of a label', async () => {
+        for (const [text, id] of [['AVA123', 'ava'], ['PR 344 demo', 'demo'], ['Admin widget', 'card'], ['Chat deployment', 'deployment']]) {
+            assert.deepStrictEqual((await outlined({ text })).ids, [id], text);
+        }
+    });
+
+    it('says how many elements show the text, and tells them apart by a text near the one meant', async () => {
+        assert.strictEqual((await outlined({ text: 'Chat History' })).data.matches, 2);
+
+        const { data, ids } = await outlined({ text: 'Chat History', near: 'PR 344' });
+
+        assert.strictEqual(data.matches, 1);
+        assert.deepStrictEqual(ids, ['demo-history']);
+    });
+
+    it('prefers the main area to the menus', async () => {
+        assert.deepStrictEqual((await outlined({ text: 'Settings' })).ids, ['tab']);
+        assert.deepStrictEqual((await outlined({ text: 'Settings', near: 'Articles' })).ids, ['menu']);
+    });
+
+    it('says when the user cannot see the element', async () => {
+        assert.strictEqual((await outlined({ text: 'Archive' })).data.visible, false);
+    });
+
+    it('refuses a text the page does not show, and never points at the chat itself', async () => {
+        for (const input of [{ text: 'Nowhere' }, { text: '' }, { text: 'New Chat' }, { text: 'secret word' }, { text: 'AVA123', near: 'Nowhere' }]) {
+            await rejects(tools(page()).page_highlight_element, input);
+        }
+    });
+
+    it('is cleared by page_clear_highlights', async () => {
+        const doc = page();
+
+        await run(tools(doc).page_highlight_element, { text: 'AVA123' });
+
+        // Inside the row: a scrolling table cuts off what is drawn around it.
+        assert.strictEqual(doc.getElementById('ava').style.outlineOffset, '-3px');
+        assert.deepStrictEqual((await run(tools(doc).page_clear_highlights)).data, { cleared: 1 });
+        assert.strictEqual(doc.getElementById('ava').style.outlineStyle, '');
     });
 });

@@ -150,7 +150,7 @@
     border-top: 1px solid var(--bs-border-color, #dee2e6);
 }
 
-/* Clear highlight shows only while a field of the page has the outline page_highlight_field draws, so it goes away
+/* Clear highlight shows only while something on the page has the outline the page tools draw, so it goes away
    whether the user clicked it, the agent cleared the outline, or the page was opened again. */
 body:not(:has([data-webmcp-highlight])) .ai-chat-agui-actions:has([data-agui-clear-highlights]) {
     display: none;

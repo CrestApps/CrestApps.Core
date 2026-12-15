@@ -17,6 +17,7 @@
 		var MAX_TABLE_ROWS = 50;
 		var MAX_CELL_LENGTH = 300;
 		var MAX_FIELD_TEXT_LENGTH = 500;
+		var MAX_ELEMENT_TEXT_LENGTH = 200;
 		var HIGHLIGHT_ATTRIBUTE = "data-webmcp-highlight";
 		var HIGHLIGHT_OUTLINE = {
 			outlineColor: "#dc3545",
@@ -30,14 +31,20 @@
 			main: "main, [role=\"main\"]",
 			ignored: "script, style, noscript, template, svg, nav, aside, datalist, dialog:not([open]), [hidden], [aria-hidden=\"true\"], [role=\"navigation\"], [data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			links: "nav a[href], header a[href], aside a[href], [role=\"navigation\"] a[href]",
-			fields: "form input, form select, form textarea",
+			fields: "input, select, textarea",
+			excluded: "[data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			highlighted: "[" + HIGHLIGHT_ATTRIBUTE + "]",
 			hint: ".form-text, .hint",
 			checkWrapper: ".form-check",
-			fieldWrapper: ".mb-3, .form-group",
+			section: "body, main, form, fieldset, table, .card, .tab-pane, [role=\"tabpanel\"]",
 			tooltip: "[title], [data-bs-title], [data-bs-original-title]",
 			tabPanel: "[role=\"tabpanel\"], .tab-pane",
-			invalidFeedback: ".invalid-feedback"
+			invalidFeedback: ".invalid-feedback",
+			fieldMessage: ".validation-message, .text-danger:not(a):not(button):not(.btn)",
+			unsearched: "script, style, noscript, template, datalist, option, optgroup, .ai-chat-message-item",
+			control: "a, button, summary, [role=\"button\"], [role=\"tab\"], [role=\"menuitem\"]",
+			button: "button, .btn, [role=\"button\"]",
+			title: "h1, h2, h3, h4, h5, h6, .card-header"
 		};
 		var SKIPPED_TYPES = [
 			"hidden",
@@ -49,6 +56,13 @@
 			"image"
 		];
 		var SKIPPED_NAMES = ["__RequestVerificationToken"];
+		var UNSEEN_TYPES = [
+			"hidden",
+			"submit",
+			"button",
+			"reset",
+			"image"
+		];
 		var FIELD_LIMITS = {
 			min: "min",
 			max: "max",
@@ -205,15 +219,45 @@
 			if (tag === "select" || tag === "textarea") return tag;
 			return (field.type || "text").toLowerCase();
 		}
-		function fieldLabel(field) {
-			if (field.labels && field.labels.length > 0) {
-				var label = cleanText(field.labels[0].textContent);
-				if (label) return label;
+		function countFields(element) {
+			return Array.prototype.filter.call(element.querySelectorAll(selectors.fields), function(field) {
+				return UNSEEN_TYPES.indexOf(fieldType(field)) < 0;
+			}).length;
+		}
+		/**
+		* The closest element around a field that has something a selector matches and no other field, so a label, a hint or a
+		* message in it belongs to that field, whatever classes the page lays its forms out with. Null when there is none.
+		*/
+		function ownWrapper(field, selector) {
+			var wrapper = field.parentElement;
+			while (wrapper && !wrapper.matches(selectors.section) && countFields(wrapper) === 1) {
+				if (wrapper.querySelector(selector)) return wrapper;
+				wrapper = wrapper.parentElement;
 			}
-			return cleanText(field.getAttribute("aria-label")) || cleanText(field.getAttribute("placeholder"));
+			return null;
+		}
+		/**
+		* The label of a field: the one the page links to it, else the one right before it or in its own wrapper, which a page
+		* often leaves unlinked (a label whose "for" names another id, or none). Null when the field has none.
+		*/
+		function labelElement(field) {
+			if (field.labels && field.labels.length > 0 && cleanText(field.labels[0].textContent)) return field.labels[0];
+			if (cleanText(field.getAttribute("aria-label"))) return null;
+			var before = field.previousElementSibling;
+			var wrapper = before && before.matches("label") ? null : ownWrapper(field, "label");
+			var label = wrapper ? wrapper.querySelector("label") : before;
+			return label && label.matches("label") && !label.control && cleanText(label.textContent) ? label : null;
+		}
+		function fieldLabel(field) {
+			var label = labelElement(field);
+			return label && cleanText(label.textContent) || cleanText(field.getAttribute("aria-label")) || cleanText(field.getAttribute("placeholder"));
+		}
+		function isRequired(field) {
+			var label = labelElement(field);
+			return !!field.required || field.getAttribute("aria-required") === "true" || !!label && /\*(\s|$)/.test(cleanText(label.textContent));
 		}
 		function isListed(field) {
-			return !field.disabled && SKIPPED_TYPES.indexOf(fieldType(field)) < 0 && SKIPPED_NAMES.indexOf(field.name) < 0;
+			return !field.disabled && SKIPPED_TYPES.indexOf(fieldType(field)) < 0 && SKIPPED_NAMES.indexOf(field.name) < 0 && !(typeof field.closest === "function" && field.closest(selectors.excluded));
 		}
 		function listFields(doc) {
 			var fields = [];
@@ -228,8 +272,8 @@
 		}
 		/**
 		* The help text the page shows for a field: the elements the field names in aria-describedby; else, for a check box,
-		* the help text in its .form-check or right after it; else the help text of the wrapper around the field, when that
-		* wrapper holds no other listed field, so a hint never attaches to the wrong field. Empty when the field has none.
+		* the help text in its .form-check or right after it; else the help text in the closest element that holds no other
+		* field, so a hint never attaches to the wrong field. Empty when the field has none.
 		*/
 		function fieldHint(field) {
 			var doc = field.ownerDocument;
@@ -247,63 +291,87 @@
 				if (checkHint) return checkHint;
 				if (check.nextElementSibling && check.nextElementSibling.matches(selectors.hint)) return hintText([check.nextElementSibling]);
 			}
-			var wrapper = field.closest(selectors.fieldWrapper);
-			if (!wrapper || Array.prototype.filter.call(wrapper.querySelectorAll(selectors.fields), isListed).length !== 1) return "";
-			return hintText(wrapper.querySelectorAll(selectors.hint));
+			var wrapper = ownWrapper(field, selectors.hint);
+			return wrapper ? hintText(wrapper.querySelectorAll(selectors.hint)) : "";
 		}
 		function fieldTooltip(field) {
-			var label = field.labels && field.labels.length > 0 ? field.labels[0] : null;
+			var label = labelElement(field);
 			var elements = label && typeof label.querySelectorAll === "function" ? Array.prototype.slice.call(label.querySelectorAll(selectors.tooltip)) : [];
 			elements.push(field);
 			return cleanText(elements.map(function(element) {
 				return element.getAttribute("data-bs-original-title") || element.getAttribute("data-bs-title") || element.getAttribute("title");
 			}).filter(Boolean).join(" "));
 		}
-		function fieldTab(field) {
-			var doc = field.ownerDocument;
-			var panel = doc && typeof field.closest === "function" ? field.closest(selectors.tabPanel) : null;
-			if (!panel) return "";
-			var labelledBy = cleanText(panel.getAttribute("aria-labelledby")).split(" ")[0];
-			var id = panel.id ? CSS.escape(panel.id) : "";
-			var tab = labelledBy && doc.getElementById(labelledBy) || id && doc.querySelector("[aria-controls=\"" + id + "\"], [data-bs-target=\"#" + id + "\"], [href=\"#" + id + "\"]");
-			return tab ? cleanText(tab.textContent) : "";
+		function elementTab(element) {
+			var doc = element.ownerDocument;
+			var panel = doc && typeof element.closest === "function" ? element.closest(selectors.tabPanel) : null;
+			var names = [];
+			while (panel) {
+				var labelledBy = cleanText(panel.getAttribute("aria-labelledby")).split(" ")[0];
+				var id = panel.id ? CSS.escape(panel.id) : "";
+				var tab = labelledBy && doc.getElementById(labelledBy) || id && doc.querySelector("[aria-controls=\"" + id + "\"], [data-bs-target=\"#" + id + "\"], [href=\"#" + id + "\"]");
+				if (tab) names.unshift(cleanText(tab.textContent));
+				panel = panel.parentElement ? panel.parentElement.closest(selectors.tabPanel) : null;
+			}
+			return names.filter(Boolean).join(" > ");
+		}
+		function isHidden(field) {
+			var view = field.ownerDocument && field.ownerDocument.defaultView;
+			for (var node = view ? field : null; node; node = node.parentElement) if (!node.matches(selectors.tabPanel) && view.getComputedStyle(node).display === "none") return true;
+			return false;
 		}
 		/**
 		* Why the page refuses a field's value: the browser's own check (except an empty required field, which required
-		* already says), else the message the page shows for the field: ASP.NET's validation message, or Bootstrap's
-		* .invalid-feedback next to a field marked invalid. Empty when the page refuses nothing.
+		* already says), else the message the page shows for the field: ASP.NET's or Blazor's validation message, a text in
+		* Bootstrap's danger color in the field's own wrapper, or its .invalid-feedback next to a field marked invalid. Empty
+		* when the page refuses nothing.
 		*/
 		function fieldError(field) {
 			if (field.validity && !field.validity.valid && !field.validity.valueMissing) return cleanText(field.validationMessage);
 			var doc = field.ownerDocument;
 			if (!doc || typeof field.closest !== "function") return "";
 			var message = field.name ? doc.querySelector("[data-valmsg-for=\"" + CSS.escape(field.name) + "\"]") : null;
-			var text = message ? cleanText(message.textContent) : "";
+			var ownMessages = ownWrapper(field, selectors.fieldMessage);
+			var text = message && cleanText(message.textContent) || ownMessages && hintText(Array.prototype.filter.call(ownMessages.querySelectorAll(selectors.fieldMessage), function(element) {
+				return !element.closest("label") && cleanText(element.textContent) !== "*";
+			})) || "";
 			if (text || !field.matches(".is-invalid, [aria-invalid=\"true\"]")) return text;
-			var wrapper = field.closest(selectors.fieldWrapper) || field.parentElement;
+			var wrapper = ownWrapper(field, selectors.invalidFeedback) || field.parentElement;
 			var feedback = wrapper ? wrapper.querySelector(selectors.invalidFeedback) : null;
 			return feedback ? cleanText(feedback.textContent) : "";
 		}
-		function outlineField(field) {
-			if (!field.hasAttribute(HIGHLIGHT_ATTRIBUTE)) {
+		function outline(element) {
+			if (!element.hasAttribute(HIGHLIGHT_ATTRIBUTE)) {
 				var ownOutline = {};
 				Object.keys(HIGHLIGHT_OUTLINE).forEach(function(property) {
-					ownOutline[property] = field.style[property];
+					ownOutline[property] = element.style[property];
 				});
-				field.setAttribute(HIGHLIGHT_ATTRIBUTE, JSON.stringify(ownOutline));
+				element.setAttribute(HIGHLIGHT_ATTRIBUTE, JSON.stringify(ownOutline));
 			}
-			Object.assign(field.style, HIGHLIGHT_OUTLINE);
+			Object.assign(element.style, HIGHLIGHT_OUTLINE);
+			if (element.tagName === "TR") element.style.outlineOffset = "-" + HIGHLIGHT_OUTLINE.outlineWidth;
+		}
+		function isVisible(element) {
+			return typeof element.checkVisibility !== "function" || element.checkVisibility();
+		}
+		function show(element) {
+			outline(element);
+			element.scrollIntoView({
+				block: "center",
+				behavior: "smooth"
+			});
+			return isVisible(element);
 		}
 		function describeField(field) {
 			var type = fieldType(field);
 			var description = {
-				key: field.name || field.id,
+				key: field.name || field.id || fieldLabel(field),
 				name: field.name,
 				id: field.id,
 				label: fieldLabel(field),
 				type,
 				value: type === "checkbox" || type === "radio" ? !!field.checked : String(field.value == null ? "" : field.value).substring(0, MAX_VALUE_LENGTH),
-				required: !!field.required
+				required: isRequired(field)
 			};
 			Object.keys(FIELD_LIMITS).forEach(function(limit) {
 				var value = field.getAttribute(FIELD_LIMITS[limit]);
@@ -313,8 +381,10 @@
 			if (hint) description.hint = hint;
 			var error = fieldError(field);
 			if (error) description.error = error;
-			var tab = fieldTab(field);
+			var tab = elementTab(field);
 			if (tab) description.tab = tab;
+			if (isHidden(field)) description.hidden = true;
+			if (field.ownerDocument && !field.form) description.outsideForm = true;
 			if (type === "select" && field.multiple) description.multiple = true;
 			if (type === "select") {
 				var allOptions = field.options || [];
@@ -331,6 +401,9 @@
 			}
 			return description;
 		}
+		function spokenLabel(label) {
+			return label.replace(/\s*\*$/, "").toLowerCase();
+		}
 		function findField(doc, key) {
 			var wanted = cleanText(key).toLowerCase();
 			if (!wanted) return null;
@@ -343,16 +416,118 @@
 					return (field.id || "").toLowerCase() === wanted;
 				},
 				function(field) {
-					return fieldLabel(field).toLowerCase() === wanted;
+					return spokenLabel(fieldLabel(field)) === spokenLabel(wanted);
 				}
 			];
-			for (var m = 0; m < matchers.length; m++) for (var i = 0; i < fields.length; i++) if (matchers[m](fields[i])) return fields[i];
+			for (var m = 0; m < matchers.length; m++) {
+				var found = fields.filter(matchers[m]);
+				if (found.length) return found.find(function(field) {
+					return !isHidden(field);
+				}) || found[0];
+			}
 			return null;
 		}
 		function requireField(doc, key) {
 			var field = findField(doc, key);
 			if (!field) throw new Error("No editable field on the page is named \"" + cleanText(key) + "\".");
 			return field;
+		}
+		function elementNames(element) {
+			return [
+				FIELD_TAGS.indexOf((element.tagName || "").toUpperCase()) >= 0 ? "" : element.textContent,
+				/^(button|submit|reset)$/.test(element.type) ? element.value : "",
+				element.getAttribute("aria-label"),
+				element.getAttribute("data-bs-original-title") || element.getAttribute("data-bs-title") || element.getAttribute("title"),
+				element.getAttribute("alt")
+			].map(function(name) {
+				return cleanText(name).toLowerCase();
+			}).filter(Boolean);
+		}
+		/**
+		* What to outline for an element that shows a text: the field of a label, the button or link around an icon or a word,
+		* the row of a table cell, the card of its title, else the element itself.
+		*/
+		function highlightTarget(doc, element) {
+			var label = element.closest("label");
+			var field = label && listFields(doc).find(function(candidate) {
+				return labelElement(candidate) === label;
+			});
+			if (field) return field;
+			var control = element.closest(selectors.control);
+			var cell = element.closest("td");
+			if (control && (!cell || control.matches(selectors.button))) return control;
+			if (cell) return cell.parentElement;
+			var title = element.closest(selectors.title);
+			var card = title ? title.closest(".card") : null;
+			return card && card.querySelector(selectors.title).contains(element) ? card : element;
+		}
+		function distanceTo(element, text) {
+			var distance = 0;
+			for (var node = element; node; node = node.parentElement) {
+				if (cleanText(node.textContent).toLowerCase().indexOf(text) >= 0) return distance;
+				distance++;
+			}
+			return Infinity;
+		}
+		function lowest(elements, score) {
+			var scores = elements.map(score);
+			var best = Math.min.apply(null, scores);
+			return elements.filter(function(element, index) {
+				return scores[index] === best;
+			});
+		}
+		/**
+		* Finds what page_highlight_element outlines: the elements with exactly that text, else the field with that label,
+		* else the smallest elements that contain the text. Of several, the ones closest to the "near" text are kept, then the
+		* ones the user can see, then the ones in the page's main area rather than its menus.
+		*/
+		function findElements(doc, text, near) {
+			var wanted = cleanText(text).toLowerCase();
+			var nearText = cleanText(near).toLowerCase();
+			if (!wanted) return [];
+			var skipped = selectors.unsearched + ", " + selectors.excluded;
+			var searched = Array.prototype.filter.call(doc.body.querySelectorAll("*"), function(element) {
+				return elementNames(element).some(function(name) {
+					return name.indexOf(wanted) >= 0;
+				}) && !element.closest(skipped) && !Array.prototype.some.call(element.querySelectorAll(skipped), function(inner) {
+					return cleanText(inner.textContent).toLowerCase().indexOf(wanted) >= 0;
+				});
+			});
+			var found = searched.filter(function(element) {
+				return elementNames(element).indexOf(wanted) >= 0;
+			});
+			if (!found.length) {
+				var field = findField(doc, text);
+				found = field ? [field] : lowest(searched, function(element) {
+					return Math.min.apply(null, elementNames(element).filter(function(name) {
+						return name.indexOf(wanted) >= 0;
+					}).map(function(name) {
+						return name.length;
+					}));
+				});
+			}
+			found = found.filter(function(element) {
+				return !found.some(function(other) {
+					return other !== element && element.contains(other);
+				});
+			});
+			if (nearText) found = lowest(found.filter(function(element) {
+				return distanceTo(element, nearText) < Infinity;
+			}), function(element) {
+				return distanceTo(element, nearText);
+			});
+			found = lowest(found, function(element) {
+				return isVisible(element) ? 0 : 1;
+			});
+			found = lowest(found, function(element) {
+				return element.closest(selectors.main) ? 0 : 1;
+			});
+			found = lowest(found, function(element) {
+				return element.closest("label") ? 1 : 0;
+			});
+			return Array.from(new Set(found.map(function(element) {
+				return highlightTarget(doc, element);
+			})));
 		}
 		/**
 		* Asks the site whether a page exists, with a HEAD request that downloads nothing. Only a 404 or 410 answer means it
@@ -489,7 +664,7 @@
 				{
 					name: "page_list_form_fields",
 					title: "List form fields",
-					description: "Lists the fields of the forms on the page: name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. Hint, limits, error and tab are present only when the page sets them; use them to say what a field expects. If the user asks for a value outside a field's limits, ask the user before you set it. Hidden, password and file fields are not listed.",
+					description: "Lists the fields on the page: name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. Hint, limits, error, tab, hidden and outsideForm are present only when they apply; use them to say what a field expects. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field's limits, ask the user before you set it. Password and file fields are not listed.",
 					inputSchema: {
 						type: "object",
 						properties: {}
@@ -502,7 +677,7 @@
 				{
 					name: "page_set_form_field",
 					title: "Set form field",
-					description: "Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. The result has the field's value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.",
+					description: "Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. A field in no form (outsideForm) may be saved by the page as soon as it changes: set it only when the user asked for that change, and tell the user it may already be in effect. The result has the field's value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.",
 					inputSchema: {
 						type: "object",
 						properties: {
@@ -530,7 +705,7 @@
 						} else field.value = value == null ? "" : String(value);
 						raise(field, "input");
 						raise(field, "change");
-						outlineField(field);
+						outline(field);
 						return {
 							field: describeField(field),
 							previousValue
@@ -540,7 +715,7 @@
 				{
 					name: "page_highlight_field",
 					title: "Highlight form field",
-					description: "Outlines one form field on the page in red and scrolls it into view, so the user sees which field you mean. Use it when you explain a field or ask the user about one. It changes nothing in the form. The outline stays until page_clear_highlights removes it. When the result says visible is false, the field is in a part of the page that is closed, such as another tab: tell the user where to find it (the field's tab, when it has one); the outline shows once they open that part.",
+					description: "Outlines one form field on the page in red and scrolls it into view, so the user sees which field you mean. Use it when you explain a field or ask the user about one. It changes nothing in the form. The outline stays until page_clear_highlights removes it: for a new question, call that first, so only what you mean now is outlined. When the result says visible is false, the field is in a part of the page that is closed, such as another tab: tell the user where to find it (the field's tab, when it has one); the outline shows once they open that part. For anything else than a field, use page_highlight_element.",
 					inputSchema: {
 						type: "object",
 						properties: { field: {
@@ -552,21 +727,52 @@
 					annotations: { readOnlyHint: true },
 					execute: function(input) {
 						var field = requireField(doc, input && input.field);
-						outlineField(field);
-						field.scrollIntoView({
-							block: "center",
-							behavior: "smooth"
-						});
+						var visible = show(field);
 						return {
 							field: describeField(field),
-							visible: typeof field.checkVisibility !== "function" || field.checkVisibility()
+							visible
 						};
+					}
+				},
+				{
+					name: "page_highlight_element",
+					title: "Highlight page element",
+					description: "Outlines anything the page shows in red and scrolls it into view, found by its text, tooltip or name: a button, link, menu item, tab, heading, card, record in a table or list, or any other text. Use it to show the user where something is, such as the button to click. The text of a table cell outlines its row, and the title of a card its card. It clicks and changes nothing. matches says how many elements fit the text equally well: when it is more than 1, call it again with near, a text close to the one you mean, such as the name of the record in the same row. When visible is false, the element is in a part of the page that is closed: tell the user where to find it (tab, when it has one). The outline stays until page_clear_highlights removes it: for a new question, call that first, so only what you mean now is outlined. For a form field, use page_highlight_field.",
+					inputSchema: {
+						type: "object",
+						properties: {
+							text: {
+								type: "string",
+								description: "The text the element shows, as page_read_content or page_list_links reads it."
+							},
+							near: {
+								type: "string",
+								description: "A text next to the element, such as the name of the record in its row, to tell apart elements with the same text."
+							}
+						},
+						required: ["text"]
+					},
+					annotations: { readOnlyHint: true },
+					execute: function(input) {
+						var elements = findElements(doc, input && input.text, input && input.near);
+						if (!elements.length) throw new Error("Nothing on the page shows \"" + cleanText(input && input.text) + "\"" + (cleanText(input && input.near) ? " near \"" + cleanText(input.near) + "\"" : "") + ". Call page_read_content and use a text it has.");
+						var element = elements[0];
+						var result = {
+							element: {
+								type: (element.tagName || "").toLowerCase(),
+								text: (FIELD_TAGS.indexOf(element.tagName) >= 0 ? fieldLabel(element) : cleanText(element.textContent) || elementNames(element)[0] || "").substring(0, MAX_ELEMENT_TEXT_LENGTH)
+							},
+							visible: show(element),
+							matches: elements.length
+						};
+						var tab = elementTab(element);
+						return tab ? Object.assign(result, { tab }) : result;
 					}
 				},
 				{
 					name: "page_clear_highlights",
 					title: "Clear highlights",
-					description: "Removes the red outline page_highlight_field put on form fields, and answers how many fields it cleared.",
+					description: "Removes every red outline the page tools put on the page, and answers how many it cleared.",
 					inputSchema: {
 						type: "object",
 						properties: {}
@@ -574,9 +780,9 @@
 					annotations: { readOnlyHint: true },
 					execute: function() {
 						var highlighted = doc.querySelectorAll(selectors.highlighted);
-						Array.prototype.forEach.call(highlighted, function(field) {
-							Object.assign(field.style, JSON.parse(field.getAttribute(HIGHLIGHT_ATTRIBUTE)));
-							field.removeAttribute(HIGHLIGHT_ATTRIBUTE);
+						Array.prototype.forEach.call(highlighted, function(element) {
+							Object.assign(element.style, JSON.parse(element.getAttribute(HIGHLIGHT_ATTRIBUTE)));
+							element.removeAttribute(HIGHLIGHT_ATTRIBUTE);
 						});
 						return { cleared: highlighted.length };
 					}

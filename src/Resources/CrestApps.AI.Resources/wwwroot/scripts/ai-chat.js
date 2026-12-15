@@ -331,9 +331,15 @@
 			page_list_form_fields: "Reading the form",
 			page_set_form_field: "Filling in a field",
 			page_highlight_field: "Highlighting a field",
+			page_highlight_element: "Highlighting on the page",
 			page_clear_highlights: "Clearing the highlights",
 			update_shared_state: "Updating what you share"
 		};
+		const aguiOutliningTools = [
+			"page_highlight_field",
+			"page_highlight_element",
+			"page_set_form_field"
+		];
 		const aguiToolCallStatuses = [
 			"requested",
 			"completed",
@@ -394,6 +400,7 @@
 			if (!label) label = humanizeName(call.name || "tool");
 			const args = parseToolArguments(call.arguments);
 			if (args && (call.name === "page_set_form_field" || call.name === "page_highlight_field") && args.field) label += ": " + args.field;
+			else if (args && call.name === "page_highlight_element" && args.text) label += ": " + args.text;
 			else if (args && call.name === "page_navigate" && args.url) label += ": " + args.url;
 			return label;
 		}
@@ -446,7 +453,7 @@
 				html += "</div>";
 				parts.push(html);
 			}
-			if (toolCalls.some((call) => (call.name === "page_highlight_field" || call.name === "page_set_form_field") && call.status === "completed")) parts.push("<div class=\"ai-chat-agui-actions\"><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-clear-highlights=\"true\">" + escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + "</button></div>");
+			if (toolCalls.some((call) => aguiOutliningTools.includes(call.name) && call.status === "completed")) parts.push("<div class=\"ai-chat-agui-actions\"><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-clear-highlights=\"true\">" + escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + "</button></div>");
 			if (!parts.length) return "";
 			return DOMPurify.sanitize("<div class=\"ai-chat-agui-activity\">" + parts.join("") + "</div>");
 		}
@@ -2596,6 +2603,7 @@
 							});
 							return false;
 						}
+						this.inputElement.setAttribute("data-webmcp-ignore", "");
 						this.applyOrchestratorAvailability();
 						this.chatContainer.addEventListener("click", (event) => {
 							const clearButton = event.target && event.target.closest ? event.target.closest("[data-agui-clear-highlights]") : null;
