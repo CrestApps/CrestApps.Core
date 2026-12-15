@@ -1,3 +1,4 @@
+using System.Net;
 using CrestApps.Core.Builders;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -123,6 +124,24 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
     {
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<IDocumentationSourceMaterializer, DefaultDocumentationSourceMaterializer>();
-        builder.Services.AddHttpClient(DocumentationToolConstants.HttpClientName);
+
+        builder.Services
+            .AddHttpClient(DocumentationToolConstants.HttpClientName, client =>
+            {
+                // Many hosts (Cloudflare and other WAFs) reject requests without a User-Agent, usually when
+                // they come from a hosting provider such as Azure rather than a residential address. The
+                // rejected index or page then reads as an empty corpus, and every search returns no results.
+                // The client always presents an identifiable one. A 30 second timeout keeps a slow or
+                // unresponsive site from stalling a search indefinitely.
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("CrestApps-DocumentationBot/1.0 (+https://crestapps.com)");
+                client.Timeout = TimeSpan.FromSeconds(30);
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+            {
+                // Transparently handle gzip/deflate/brotli responses (common for search indexes, sitemaps and
+                // pages) and follow redirects, such as the ones sites use for /sitemap.xml.
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+                AllowAutoRedirect = true,
+            });
     }
 }
