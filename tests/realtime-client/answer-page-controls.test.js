@@ -261,6 +261,90 @@ test('Clear highlight runs the page tool that removes the outlines, and the chat
     assert.ok(page.document.querySelector('#chat-input').hasAttribute('data-webmcp-ignore'));
 });
 
+// A call the user answers is made in the message that asked and again in the message the answer goes on in.
+function startChat() {
+    const page = loadChatScript('ai-chat.js', '<div id="chat-app"><div id="chat-container"></div><textarea id="chat-input"></textarea><button id="send-btn"></button><div id="placeholder"></div></div>');
+    const app = page.start('coreAIChatManager', { placeholderElementSelector: '#placeholder' });
+
+    app.$nextTick = () => { };
+    app.scrollToBottom = () => { };
+    app.hideTypingIndicator = () => { };
+    app.initializeApp();
+
+    return {
+        app,
+        // The cards of each message: the call's id, and what its card says.
+        cards: () => app.messages.map(message => {
+            const element = page.document.createElement('div');
+
+            element.innerHTML = message.htmlContent;
+
+            return Array.from(element.querySelectorAll('[data-agui-tool-call]'), card => `${card.dataset.aguiToolCall}: ${(card.querySelector('.ai-chat-agui-tool-state') || { textContent: 'Done' }).textContent}`);
+        }),
+        html: index => app.messages[index].htmlContent
+    };
+}
+
+const askingCall = (status, extra) => Object.assign({ id: 'order', name: 'store_place_order', status, interruptId: 'i', arguments: '{"item":"lamp"}' }, extra);
+
+for (const [answer, status, label] of [['allowed', 'approved', 'Allowed'], ['denied', 'rejected', 'Denied']]) {
+    test(`a call the user ${answer} has one card, where the user answered, while it runs and after`, () => {
+        const { app, cards, html } = startChat();
+
+        app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'search', name: 'store_search', status: 'completed' }, askingCall(status)] });
+
+        const run = { message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set(status === 'rejected' ? ['order'] : []) };
+
+        app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: 'order', toolCallName: 'store_place_order', parentMessageId: 'm2' });
+
+        assert.deepEqual(cards(), [['search: Done', `order: ${status === 'approved' ? 'Running' : label}`], []]);
+
+        app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'order', content: 'Order 42' });
+        app.handleAGUIEvent(run, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'All set.' });
+
+        assert.deepEqual(cards(), [['search: Done', `order: ${label}`], []]);
+        assert.equal(html(0).includes('Order 42'), status === 'approved');
+        assert.ok(html(1).includes('All set.'));
+    });
+
+    test(`a saved chat shows one card for a call the user ${answer}`, () => {
+        const { app, cards } = startChat();
+
+        app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [askingCall(status)] });
+        app.addMessage({ id: 'm2', role: 'assistant', content: 'All set.', toolCalls: [askingCall(status === 'approved' ? 'completed' : status, { interruptId: null, result: 'Order 42' }), { id: 'next', name: 'store_search', status: 'completed' }] });
+
+        assert.deepEqual(cards(), [[`order: ${label}`], ['next: Done']]);
+    });
+}
+
+test('a run that stops before the result leaves no card running, and Clear highlight stays with the answer', () => {
+    const { app, cards, html } = startChat();
+
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [askingCall('approved', { name: 'page_set_live_field' })] });
+
+    const run = { message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set() };
+
+    app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: 'order', toolCallName: 'page_set_live_field', parentMessageId: 'm2' });
+    run.message.isStreaming = false;
+    app.joinAnsweredCalls(run.message);
+
+    assert.deepEqual(cards()[0], ['order: Allowed']);
+
+    app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'order', content: '{}' });
+
+    assert.ok(html(1).includes('data-agui-clear-highlights') && !html(0).includes('data-agui-clear-highlights'));
+});
+
+test('the card of an agent stays where its own call asked, and a call that still waits is left alone', () => {
+    const { app, cards } = startChat();
+
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'agent', name: 'mailer', status: 'approved' }, askingCall('approved', { agentCallId: 'agent', agentName: 'mailer' })] });
+    app.addMessage({ id: 'm2', role: 'assistant', content: 'Sent.', toolCalls: [{ id: 'agent', name: 'mailer', status: 'completed', result: 'Sent' }] });
+    app.addMessage({ id: 'm3', role: 'assistant', content: '', toolCalls: [askingCall('awaitingApproval', { id: 'other', interruptId: 'j' })] });
+
+    assert.deepEqual(cards(), [['order: Allowed'], ['agent: Done'], ['other: Waiting for your answer']]);
+});
+
 // 2. chat-interaction.js settings collectors.
 
 const settingsPage =

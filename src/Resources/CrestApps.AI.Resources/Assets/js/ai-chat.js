@@ -668,15 +668,18 @@ window.coreAIChatManager = function () {
                 '</summary><div class="ai-chat-agui-reasoning-text">' + escapeHtmlText(message.reasoning) + '</div></details>');
         }
 
-        // A call an agent made stands for the assistant's call to that agent: one card per tool, which names the agent.
-        const agentCallIds = new Set(toolCalls.filter(call => call.agentCallId).map(call => call.agentCallId));
+        // A call the user answered keeps its card in the message that asked; see joinAnsweredCalls.
+        const ownCalls = toolCalls.filter(call => !call.answeredEarlier);
 
-        for (const call of toolCalls) {
+        // A call an agent made stands for the assistant's call to that agent: one card per tool, which names the agent.
+        const agentCallIds = new Set(ownCalls.filter(call => call.agentCallId).map(call => call.agentCallId));
+
+        for (const call of ownCalls) {
             if (agentCallIds.has(call.id)) {
                 continue;
             }
 
-            const status = call.status || 'requested';
+            const status = call.isRunning ? 'requested' : call.status || 'requested';
             let icon = 'fa-solid fa-circle-notch fa-spin';
             let state = defaultConfig.aguiRunningLabel;
 
@@ -2114,6 +2117,33 @@ window.coreAIChatManager = function () {
                         }, 100);
                     });
                 },
+                /**
+                 * Keeps one card for a call the user allowed or denied. The message that asked ends there, and the answer
+                 * goes on in the next message, which makes the call again: the card stays where the user answered, shows
+                 * the call running and then its result, and the next message does not repeat it.
+                 */
+                joinAnsweredCalls(message) {
+                    for (const call of message.toolCalls || []) {
+                        const asking = this.messages.find(other => other.id !== message.id && (other.toolCalls || []).some(c => c.id === call.id && !c.answeredEarlier));
+                        const asked = asking ? asking.toolCalls.find(c => c.id === call.id) : null;
+
+                        // The card of a call to an agent is the one of the agent's own call that asked, so it is not shown.
+                        if (!asked || asked.status === 'awaitingApproval' || asking.toolCalls.some(c => c.agentCallId === asked.id)) {
+                            continue;
+                        }
+
+                        call.answeredEarlier = true;
+
+                        const isRunning = asked.status === 'approved' && call.status === 'requested' && message.isStreaming === true;
+                        const result = asked.status === 'rejected' ? asked.result : call.result;
+
+                        if (asked.isRunning !== isRunning || asked.result !== result) {
+                            asked.isRunning = isRunning;
+                            asked.result = result;
+                            updateMessagePresentation(asking, asking.references);
+                        }
+                    }
+                },
                 addMessageInternal(message) {
                     if (message.role === 'assistant') {
                         message.appearance = this.normalizeAssistantAppearance(message.appearance);
@@ -2138,6 +2168,7 @@ window.coreAIChatManager = function () {
 
                     if (message.role === 'assistant' && message.toolCalls) {
                         message.toolCalls = normalizeToolCalls(message.toolCalls);
+                        this.joinAnsweredCalls(message);
                     }
 
                     if (message.content || (message.toolCalls && message.toolCalls.length)) {
@@ -2673,6 +2704,7 @@ window.coreAIChatManager = function () {
                     }
 
                     message.rawContent = run.content;
+                    this.joinAnsweredCalls(message);
                     updateMessagePresentation(message, run.references);
                     this.messages[run.messageIndex] = message;
 
@@ -2896,6 +2928,8 @@ window.coreAIChatManager = function () {
                     if (run.message) {
                         this.processReferences(run.references, run.messageIndex);
                         run.message.isStreaming = false;
+                        // A run that stopped before the call's result leaves no card running.
+                        this.joinAnsweredCalls(run.message);
                     } else {
                         this.hideTypingIndicator();
                     }
