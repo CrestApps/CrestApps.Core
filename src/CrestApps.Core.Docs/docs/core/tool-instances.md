@@ -482,6 +482,17 @@ Query relevance uses lightweight local keyword scoring: common English stop word
 The first search against a freshly configured sitemap or search-index instance triggers the crawl. To keep a slow first crawl from blocking, the corpus builds in the background and a search waits only `DocumentationSearchOptions.FirstSearchWaitBudget` (8 seconds by default) before replying that the site is still indexing; the next search returns results from the warmed cache. Sites that crawl quickly still answer on the first search.
 :::
 
+:::info
+The sitemap, search index, Algolia and website search sources download through one `HttpClient` that sends the `User-Agent` in `DocumentationSearchOptions.UserAgent`. Cloudflare and other WAFs answer 403 to a request without one when it comes from a hosting provider such as Azure, and a rejected download reads as a site without a matching page. The default, `CrestApps-DocumentationBot/1.0`, names only the library. The header identifies whoever runs the crawler, so set your own product token and contact URL:
+
+```csharp
+builder.Services.Configure<DocumentationSearchOptions>(options =>
+{
+    options.UserAgent = "MySite-DocsSearch/1.0 (+https://example.com)";
+});
+```
+:::
+
 ### Live website search (WordPress and other search APIs)
 
 The **Website search** source is different from the three above: instead of crawling or downloading an index, it calls the site's own search API on every request and maps the JSON response to results. There is no crawl, no local corpus, and no cold-start delay, and the site performs the ranking. Each result returns a **title, source URL, and a text snippet** (the page excerpt with HTML stripped), so the model has real content to answer from — not just a link.
