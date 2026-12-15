@@ -330,6 +330,7 @@
 			page_navigate: "Opening a page",
 			page_list_form_fields: "Reading the form",
 			page_set_form_field: "Filling in a field",
+			page_set_live_field: "Changing a setting",
 			page_highlight_field: "Highlighting a field",
 			page_highlight_element: "Highlighting on the page",
 			page_clear_highlights: "Clearing the highlights",
@@ -338,7 +339,13 @@
 		const aguiOutliningTools = [
 			"page_highlight_field",
 			"page_highlight_element",
-			"page_set_form_field"
+			"page_set_form_field",
+			"page_set_live_field"
+		];
+		const aguiFieldTools = [
+			"page_highlight_field",
+			"page_set_form_field",
+			"page_set_live_field"
 		];
 		const aguiToolCallStatuses = [
 			"requested",
@@ -399,7 +406,7 @@
 			let label = Object.assign({}, aguiDefaultToolLabels, defaultConfig.aguiToolLabels || {})[call.name] || call.displayText;
 			if (!label) label = humanizeName(call.name || "tool");
 			const args = parseToolArguments(call.arguments);
-			if (args && (call.name === "page_set_form_field" || call.name === "page_highlight_field") && args.field) label += ": " + args.field;
+			if (args && aguiFieldTools.includes(call.name) && args.field) label += ": " + args.field;
 			else if (args && call.name === "page_highlight_element" && args.text) label += ": " + args.text;
 			else if (args && call.name === "page_navigate" && args.url) label += ": " + args.url;
 			return label;

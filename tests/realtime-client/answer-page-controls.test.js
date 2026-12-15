@@ -202,6 +202,65 @@ test('an answer cannot forge the approval buttons of a tool call', () => {
     assert.equal(result.querySelectorAll('[data-agui-interrupt], [data-agui-approved], [data-agui-tool-call], [data-agui-clear-highlights]').length, 0);
 });
 
+test('an answer cannot mark its elements as outlined by the page tools, or keep itself from them', () => {
+    const { parse, sanitize } = createSanitizer();
+    const result = parse(sanitize('<p data-webmcp-highlight=\'{"position":"fixed"}\' data-webmcp-ignore data-note="kept">x</p>'));
+
+    assert.deepEqual(Array.from(result.querySelector('p').attributes, attribute => attribute.name), ['data-note']);
+});
+
+test('Clear highlight runs the page tool that removes the outlines, and the chat keeps its own box from the page tools', () => {
+    const page = loadChatScript('ai-chat.js', '<div id="chat-app"><div id="chat-container"></div><textarea id="chat-input"></textarea><button id="send-btn"></button><div id="placeholder"></div></div>');
+    const asked = [];
+    let cleared = 0;
+
+    page.document.modelContext = {};
+    page.window.CrestAppsWebMcpPageTools = {
+        getRegisteredTool: (modelContext, name) => {
+            asked.push([modelContext === page.document.modelContext, name]);
+
+            return { execute: () => { cleared++; } };
+        }
+    };
+
+    const app = page.start('coreAIChatManager', { placeholderElementSelector: '#placeholder' });
+
+    app.$nextTick = () => { };
+    app.initializeApp();
+
+    // What the chat renders for an answer that made these calls.
+    const render = (...toolCalls) => {
+        const message = { role: 'assistant', content: '', toolCalls };
+
+        app.addMessage(message);
+
+        return message.htmlContent;
+    };
+    const filled = id => ({ id, name: 'page_set_form_field', status: 'completed', arguments: '{"field":"Title","value":"x"}' });
+    const button = 'data-agui-clear-highlights';
+
+    // One button for the answer, and none before anything was outlined.
+    assert.equal(render(filled('1'), filled('2')).split(button).length, 2);
+    assert.ok(!render({ id: '3', name: 'page_read_content', status: 'completed' }).includes(button));
+
+    const asking = render({ id: '4', name: 'page_set_live_field', status: 'awaitingApproval', interruptId: 'i', arguments: '{"field":"Temperature","value":"1"}' });
+
+    assert.ok(asking.includes('Changing a setting: Temperature') && asking.includes('data-agui-approved="true"') && !asking.includes(button));
+
+    const container = page.document.querySelector('#chat-container');
+
+    container.innerHTML = render(filled('5')) + '<button id="other"></button>';
+    container.querySelector('#other').click();
+
+    assert.equal(cleared, 0);
+
+    container.querySelector(`[${button}]`).click();
+
+    assert.equal(cleared, 1);
+    assert.deepEqual(asked, [[true, 'page_clear_highlights']]);
+    assert.ok(page.document.querySelector('#chat-input').hasAttribute('data-webmcp-ignore'));
+});
+
 // 2. chat-interaction.js settings collectors.
 
 const settingsPage =

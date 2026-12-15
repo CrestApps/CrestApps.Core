@@ -70,7 +70,7 @@ window.coreAIChatManager = function () {
         aguiAgentLabel: 'by {0}',
         aguiAllowLabel: 'Allow',
         aguiDenyLabel: 'Deny',
-        // Removes the outlines the agent put on the page (page_highlight_field, page_highlight_element, page_set_form_field).
+        // Removes the outlines the agent put on the page, by pointing at something or by filling in a field.
         aguiClearHighlightLabel: 'Clear highlight',
         aguiAllowedLabel: 'Allowed',
         aguiDeniedLabel: 'Denied',
@@ -495,6 +495,7 @@ window.coreAIChatManager = function () {
         page_navigate: 'Opening a page',
         page_list_form_fields: 'Reading the form',
         page_set_form_field: 'Filling in a field',
+        page_set_live_field: 'Changing a setting',
         page_highlight_field: 'Highlighting a field',
         page_highlight_element: 'Highlighting on the page',
         page_clear_highlights: 'Clearing the highlights',
@@ -502,7 +503,10 @@ window.coreAIChatManager = function () {
     };
 
     // The page tools that outline something on the page, which Clear highlight removes.
-    const aguiOutliningTools = ['page_highlight_field', 'page_highlight_element', 'page_set_form_field'];
+    const aguiOutliningTools = ['page_highlight_field', 'page_highlight_element', 'page_set_form_field', 'page_set_live_field'];
+
+    // The page tools whose card names the field they work on.
+    const aguiFieldTools = ['page_highlight_field', 'page_set_form_field', 'page_set_live_field'];
 
     // The order of ChatTurnToolCallStatus on the server, for tool calls loaded with a session.
     const aguiToolCallStatuses = ['requested', 'completed', 'awaitingApproval', 'approved', 'rejected', 'awaitingClient'];
@@ -623,7 +627,7 @@ window.coreAIChatManager = function () {
 
         const args = parseToolArguments(call.arguments);
 
-        if (args && (call.name === 'page_set_form_field' || call.name === 'page_highlight_field') && args.field) {
+        if (args && aguiFieldTools.includes(call.name) && args.field) {
             label += ': ' + args.field;
         } else if (args && call.name === 'page_highlight_element' && args.text) {
             label += ': ' + args.text;

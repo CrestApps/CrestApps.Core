@@ -5,7 +5,8 @@
  * Tools that work on the page the user sees: what the page is, what it shows, where its menus lead, opening another
  * page of the same site, reading and filling its fields, and outlining anything on it to show the user what an agent
  * means. They never submit a form and never leave the site, so the user reviews and saves the changes an agent makes. A
- * field outside a form has nothing to submit: the page may apply its change at once, and the tools say so.
+ * field outside a form has nothing to submit, so the page may apply its change at once: page_set_live_field sets it, and
+ * as a consequential tool it waits for the user's approval.
  *
  * The tools are registered with the standard `document.modelContext.registerTool`, so any WebMCP agent can use them:
  * the browser's own assistant, or the CrestApps AI chat. As WebMCP defines, each answers a JSON-serializable value and
@@ -28,9 +29,11 @@
   var MAX_FIELD_TEXT_LENGTH = 500;
   var MAX_ELEMENT_TEXT_LENGTH = 200;
 
-  // Marks what page_highlight_field, page_highlight_element or page_set_form_field outlined. It holds the element's own
-  // outline, which page_clear_highlights puts back.
+  // Marks what the tools outlined. It holds nothing: anything on the page, an AI answer included, can carry an attribute.
   var HIGHLIGHT_ATTRIBUTE = 'data-webmcp-highlight';
+
+  // The outline each element had before the tools outlined it, which page_clear_highlights puts back.
+  var ownOutlines = new WeakMap();
 
   // The outline those tools draw, as inline style properties, so the page needs no stylesheet.
   var HIGHLIGHT_OUTLINE = { outlineColor: '#dc3545', outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '2px' };
@@ -52,6 +55,7 @@
     // The help text a page shows for a field, a check box's own wrapper, and the parts of a page that hold many fields,
     // where looking for what belongs to one field stops.
     hint: '.form-text, .hint',
+    check: 'input[type="checkbox"], input[type="radio"]',
     checkWrapper: '.form-check',
     section: 'body, main, form, fieldset, table, .card, .tab-pane, [role="tabpanel"]',
     // Help shown only on hover, in a field's label; a tab panel; and the message Bootstrap shows under an invalid field.
@@ -290,7 +294,27 @@
   }
 
   /**
-   * The label of a field: the one the page links to it, else the one right before it or in its own wrapper, which a page
+   * The label right next to a field: before it, or after a check box or radio button, which is where most pages put
+   * theirs. A label between a check box and another field is the check box's, unless that has one before it.
+   */
+  function labelBeside(field) {
+    var before = field.previousElementSibling;
+
+    if (before && before.matches('label')) {
+      var check = before.previousElementSibling;
+
+      if (!check || !check.matches(selectors.check) || labelBeside(check) !== before) {
+        return before;
+      }
+    }
+
+    var after = field.nextElementSibling;
+
+    return after && after.matches('label') && field.matches(selectors.check) ? after : null;
+  }
+
+  /**
+   * The label of a field: the one the page links to it, else the one right next to it or in its own wrapper, which a page
    * often leaves unlinked (a label whose "for" names another id, or none). Null when the field has none.
    */
   function labelElement(field) {
@@ -303,11 +327,11 @@
       return null;
     }
 
-    var before = field.previousElementSibling;
-    var wrapper = before && before.matches('label') ? null : ownWrapper(field, 'label');
-    var label = wrapper ? wrapper.querySelector('label') : before;
+    var beside = labelBeside(field);
+    var wrapper = beside ? null : ownWrapper(field, 'label');
+    var label = wrapper ? wrapper.querySelector('label') : beside;
 
-    return label && label.matches('label') && !label.control && cleanText(label.textContent) ? label : null;
+    return label && !label.control && cleanText(label.textContent) ? label : null;
   }
 
   function fieldLabel(field) {
@@ -331,22 +355,25 @@
   }
 
   function listFields(doc) {
-    var fields = [];
-    var all = doc.querySelectorAll(selectors.fields);
+    return Array.prototype.filter.call(doc.querySelectorAll(selectors.fields), isListed);
+  }
 
-    for (var i = 0; i < all.length && fields.length < MAX_FIELDS; i++) {
-      if (isListed(all[i])) {
-        fields.push(all[i]);
-      }
-    }
-
-    return fields;
+  // Whether a field is in no form, so nothing is submitted and the page may apply a change to it at once.
+  function isOutsideForm(field) {
+    return !!field.ownerDocument && !field.form;
   }
 
   function hintText(elements) {
     return cleanText(Array.prototype.map.call(elements, function (element) {
       return element.textContent;
     }).join(' ')).substring(0, MAX_HINT_LENGTH);
+  }
+
+  // The text of what a wrapper shows. Pages often render a message up front and hide it until it applies.
+  function shownText(wrapper, selector) {
+    return hintText(Array.prototype.filter.call(wrapper.querySelectorAll(selector), function (element) {
+      return !isHidden(element, wrapper);
+    }));
   }
 
   /**
@@ -375,21 +402,21 @@
     var check = field.closest(selectors.checkWrapper);
 
     if (check) {
-      var checkHint = hintText(check.querySelectorAll(selectors.hint));
+      var checkHint = shownText(check, selectors.hint);
 
       if (checkHint) {
         return checkHint;
       }
 
       // Bootstrap puts a check box's help text after its .form-check, so one wrapper can hold several check boxes.
-      if (check.nextElementSibling && check.nextElementSibling.matches(selectors.hint)) {
+      if (check.nextElementSibling && check.nextElementSibling.matches(selectors.hint) && !isHidden(check.nextElementSibling, check.parentElement)) {
         return hintText([check.nextElementSibling]);
       }
     }
 
     var wrapper = ownWrapper(field, selectors.hint);
 
-    return wrapper ? hintText(wrapper.querySelectorAll(selectors.hint)) : '';
+    return wrapper ? shownText(wrapper, selectors.hint) : '';
   }
 
   // Help the page shows only on hover: the tooltips in the field's label, and the field's own title.
@@ -404,36 +431,43 @@
     }).filter(Boolean).join(' '));
   }
 
+  // The name of the tab that opens a panel. Empty when the page does not say which one does.
+  function tabName(panel) {
+    var doc = panel.ownerDocument;
+    var labelledBy = cleanText(panel.getAttribute('aria-labelledby')).split(' ')[0];
+    var id = panel.id ? CSS.escape(panel.id) : '';
+    var tab = (labelledBy && doc.getElementById(labelledBy)) ||
+      (id && doc.querySelector('[aria-controls="' + id + '"], [data-bs-target="#' + id + '"], [href="#' + id + '"]'));
+
+    return tab ? cleanText(tab.textContent) : '';
+  }
+
   // The name of the tab an element is on, so an agent can tell the user which tab to open: "Processing > Tasks" for a
   // tab inside another. Empty when it is on no tab.
   function elementTab(element) {
-    var doc = element.ownerDocument;
-    var panel = doc && typeof element.closest === 'function' ? element.closest(selectors.tabPanel) : null;
+    var panel = element.ownerDocument ? element.closest(selectors.tabPanel) : null;
     var names = [];
 
     while (panel) {
-      var labelledBy = cleanText(panel.getAttribute('aria-labelledby')).split(' ')[0];
-      var id = panel.id ? CSS.escape(panel.id) : '';
-      var tab = (labelledBy && doc.getElementById(labelledBy)) ||
-        (id && doc.querySelector('[aria-controls="' + id + '"], [data-bs-target="#' + id + '"], [href="#' + id + '"]'));
-
-      if (tab) {
-        names.unshift(cleanText(tab.textContent));
-      }
-
+      names.unshift(tabName(panel));
       panel = panel.parentElement ? panel.parentElement.closest(selectors.tabPanel) : null;
     }
 
     return names.filter(Boolean).join(' > ');
   }
 
-  // Whether the page hides a field for another reason than a closed tab, which elementTab names: usually a choice on the
-  // form that does not need it, or a closed section.
-  function isHidden(field) {
-    var view = field.ownerDocument && field.ownerDocument.defaultView;
+  // Whether the page hides an element for another reason than a closed tab, which elementTab names: usually a choice on
+  // the form that does not need it, or a closed section. With "within", only what hides it inside that element counts.
+  function isHidden(element, within) {
+    var view = element.ownerDocument && element.ownerDocument.defaultView;
 
-    for (var node = view ? field : null; node; node = node.parentElement) {
-      if (!node.matches(selectors.tabPanel) && view.getComputedStyle(node).display === 'none') {
+    for (var node = view ? element : null; node && node !== within; node = node.parentElement) {
+      if (view.getComputedStyle(node).display === 'none' && !(node.matches(selectors.tabPanel) && tabName(node))) {
+        return true;
+      }
+
+      // A closed <details> shows only its summary.
+      if (node.tagName !== 'SUMMARY' && node.parentElement && node.parentElement.matches('details:not([open])')) {
         return true;
       }
     }
@@ -461,8 +495,8 @@
     var message = field.name ? doc.querySelector('[data-valmsg-for="' + CSS.escape(field.name) + '"]') : null;
     var ownMessages = ownWrapper(field, selectors.fieldMessage);
     var text = (message && cleanText(message.textContent)) || (ownMessages && hintText(Array.prototype.filter.call(ownMessages.querySelectorAll(selectors.fieldMessage), function (element) {
-      // The red star of a required field is no message.
-      return !element.closest('label') && cleanText(element.textContent) !== '*';
+      // The red star of a required field is no message, nor is one the page keeps hidden until it applies.
+      return !element.closest('label') && cleanText(element.textContent) !== '*' && !isHidden(element, ownMessages);
     }))) || '';
 
     if (text || !field.matches('.is-invalid, [aria-invalid="true"]')) {
@@ -477,16 +511,17 @@
 
   // Outlines an element in red. An element outlined again keeps the outline it had before the first time.
   function outline(element) {
-    if (!element.hasAttribute(HIGHLIGHT_ATTRIBUTE)) {
+    if (!ownOutlines.has(element)) {
       var ownOutline = {};
 
       Object.keys(HIGHLIGHT_OUTLINE).forEach(function (property) {
         ownOutline[property] = element.style[property];
       });
 
-      element.setAttribute(HIGHLIGHT_ATTRIBUTE, JSON.stringify(ownOutline));
+      ownOutlines.set(element, ownOutline);
     }
 
+    element.setAttribute(HIGHLIGHT_ATTRIBUTE, '');
     Object.assign(element.style, HIGHLIGHT_OUTLINE);
 
     // A scrolling table cuts off what is drawn around its rows, so a row's outline goes inside it.
@@ -551,7 +586,7 @@
       description.hidden = true;
     }
 
-    if (field.ownerDocument && !field.form) {
+    if (isOutsideForm(field)) {
       description.outsideForm = true;
     }
 
@@ -598,7 +633,7 @@
         return (field.id || '').toLowerCase() === wanted;
       },
       function (field) {
-        return spokenLabel(fieldLabel(field)) === spokenLabel(wanted);
+        return !!spokenLabel(wanted) && spokenLabel(fieldLabel(field)) === spokenLabel(wanted);
       },
     ];
 
@@ -632,7 +667,8 @@
 
     return [
       isField ? '' : element.textContent,
-      /^(button|submit|reset)$/.test(element.type) ? element.value : '',
+      // An input button shows its value; a <button> shows its content and keeps its value to itself.
+      isField && /^(button|submit|reset)$/.test(element.type) ? element.value : '',
       element.getAttribute('aria-label'),
       element.getAttribute('data-bs-original-title') || element.getAttribute('data-bs-title') || element.getAttribute('title'),
       element.getAttribute('alt'),
@@ -642,10 +678,14 @@
   }
 
   /**
-   * What to outline for an element that shows a text: the field of a label, the button or link around an icon or a word,
-   * the row of a table cell, the card of its title, else the element itself.
+   * What to outline for an element that shows a text: a field itself, the field of a label, the button or link around an
+   * icon or a word, the row of a table cell, the card of its title, else the element itself.
    */
   function highlightTarget(doc, element) {
+    if (FIELD_TAGS.indexOf(element.tagName) >= 0) {
+      return element;
+    }
+
     var label = element.closest('label');
     var field = label && listFields(doc).find(function (candidate) {
       return labelElement(candidate) === label;
@@ -765,6 +805,46 @@
     return Array.from(new Set(found.map(function (element) {
       return highlightTarget(doc, element);
     })));
+  }
+
+  // The text of an element without what the page keeps from the tools.
+  function readableText(element) {
+    var copy = element.cloneNode(true);
+
+    Array.prototype.forEach.call(copy.querySelectorAll(selectors.unsearched + ', ' + selectors.excluded), function (inner) {
+      inner.remove();
+    });
+
+    return cleanText(copy.textContent);
+  }
+
+  // Puts a value into a field as the user would, outlines it, and answers what it holds now and held before.
+  function setField(field, value) {
+    var type = fieldType(field);
+    var previousValue = describeField(field).value;
+
+    if (type === 'checkbox' || type === 'radio') {
+      field.checked = value === true || String(value).toLowerCase() === 'true';
+    } else if (type === 'select') {
+      var wanted = cleanText(value).toLowerCase();
+      var option = Array.prototype.find.call(field.options || [], function (candidate) {
+        return String(candidate.value).toLowerCase() === wanted || cleanText(candidate.text).toLowerCase() === wanted;
+      });
+
+      if (!option) {
+        throw new Error('The list "' + fieldLabel(field) + '" has no choice "' + cleanText(value) + '".');
+      }
+
+      field.value = option.value;
+    } else {
+      field.value = value == null ? '' : String(value);
+    }
+
+    raise(field, 'input');
+    raise(field, 'change');
+    outline(field);
+
+    return { field: describeField(field), previousValue: previousValue };
   }
 
   /**
@@ -922,17 +1002,32 @@
       {
         name: 'page_list_form_fields',
         title: 'List form fields',
-        description: 'Lists the fields on the page: name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. Hint, limits, error, tab, hidden and outsideForm are present only when they apply; use them to say what a field expects. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field\'s limits, ask the user before you set it. Password and file fields are not listed.',
+        description: 'Lists the fields on the page: name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. When the page has more than 200 fields, truncated is true and fieldCount says how many it has; the others are still found by name, id or label. Hint, limits, error, tab, hidden and outsideForm are present only when they apply; use them to say what a field expects. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field\'s limits, ask the user before you set it. Password and file fields are not listed.',
         inputSchema: { type: 'object', properties: {} },
         annotations: { readOnlyHint: true },
         execute: function () {
-          return ({ fields: listFields(doc).map(describeField) });
+          var all = listFields(doc);
+
+          if (all.length <= MAX_FIELDS) {
+            return ({ fields: all.map(describeField) });
+          }
+
+          // A form comes before the controls around it, such as a check box on every row of a list.
+          var inForms = all.filter(function (field) {
+            return !isOutsideForm(field);
+          });
+
+          return ({
+            fields: inForms.concat(all.filter(isOutsideForm)).slice(0, MAX_FIELDS).map(describeField),
+            truncated: true,
+            fieldCount: all.length,
+          });
         },
       },
       {
         name: 'page_set_form_field',
         title: 'Set form field',
-        description: 'Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. A field in no form (outsideForm) may be saved by the page as soon as it changes: set it only when the user asked for that change, and tell the user it may already be in effect. The result has the field\'s value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.',
+        description: 'Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. For a field in no form (outsideForm), use page_set_live_field. The result has the field\'s value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -943,32 +1038,29 @@
         },
         execute: function (input) {
           var field = requireField(doc, input && input.field);
-          var type = fieldType(field);
-          var value = input.value;
-          var previousValue = describeField(field).value;
 
-          if (type === 'checkbox' || type === 'radio') {
-            field.checked = value === true || String(value).toLowerCase() === 'true';
-          } else if (type === 'select') {
-            var wanted = cleanText(value).toLowerCase();
-            var option = Array.prototype.find.call(field.options || [], function (candidate) {
-              return String(candidate.value).toLowerCase() === wanted || cleanText(candidate.text).toLowerCase() === wanted;
-            });
-
-            if (!option) {
-              throw new Error('The list "' + fieldLabel(field) + '" has no choice "' + cleanText(value) + '".');
-            }
-
-            field.value = option.value;
-          } else {
-            field.value = value == null ? '' : String(value);
+          if (isOutsideForm(field)) {
+            throw new Error('The field "' + (fieldLabel(field) || cleanText(input.field)) + '" is in no form, so the page may apply a change to it at once. Use page_set_live_field, which asks the user first.');
           }
 
-          raise(field, 'input');
-          raise(field, 'change');
-          outline(field);
-
-          return ({ field: describeField(field), previousValue: previousValue });
+          return setField(field, input.value);
+        },
+      },
+      {
+        name: 'page_set_live_field',
+        title: 'Change a field that applies at once',
+        description: 'Puts a value into a field that is in no form (outsideForm in page_list_form_fields), such as a setting the page saves as soon as it changes, found by its name, id or label. The change may be in effect at once, so the user is asked to allow it first. Use it only for a change the user asked for; for a field in a form, use page_set_form_field. The result has the field\'s value before the change (previousValue), and an error when the page refuses the new value.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            field: { type: 'string', description: 'The field\'s name, id or label, as page_list_form_fields lists it.' },
+            value: { description: 'The value. For a check box, true or false. For a list, a choice\'s value or text.' },
+          },
+          required: ['field', 'value'],
+        },
+        annotations: { consequentialHint: true },
+        execute: function (input) {
+          return setField(requireField(doc, input && input.field), input.value);
         },
       },
       {
@@ -985,7 +1077,6 @@
         annotations: { readOnlyHint: true },
         execute: function (input) {
           var field = requireField(doc, input && input.field);
-
           var visible = show(field);
 
           return ({ field: describeField(field), visible: visible });
@@ -1013,7 +1104,7 @@
 
           var element = elements[0];
           var result = {
-            element: { type: (element.tagName || '').toLowerCase(), text: (FIELD_TAGS.indexOf(element.tagName) >= 0 ? fieldLabel(element) : cleanText(element.textContent) || elementNames(element)[0] || '').substring(0, MAX_ELEMENT_TEXT_LENGTH) },
+            element: { type: (element.tagName || '').toLowerCase(), text: (FIELD_TAGS.indexOf(element.tagName) >= 0 ? fieldLabel(element) : readableText(element) || elementNames(element)[0] || '').substring(0, MAX_ELEMENT_TEXT_LENGTH) },
             visible: show(element),
             matches: elements.length,
           };
@@ -1029,15 +1120,21 @@
         inputSchema: { type: 'object', properties: {} },
         annotations: { readOnlyHint: true },
         execute: function () {
-          // Found by the mark, not among the listed fields: a field disabled since it was outlined is cleared too.
-          var highlighted = doc.querySelectorAll(selectors.highlighted);
+          var cleared = 0;
 
-          Array.prototype.forEach.call(highlighted, function (element) {
-            Object.assign(element.style, JSON.parse(element.getAttribute(HIGHLIGHT_ATTRIBUTE)));
+          // Found by the mark, not among the listed fields: a field disabled since it was outlined is cleared too. A mark
+          // the tools did not put there is only removed.
+          Array.prototype.forEach.call(doc.querySelectorAll(selectors.highlighted), function (element) {
+            if (ownOutlines.has(element)) {
+              Object.assign(element.style, ownOutlines.get(element));
+              ownOutlines.delete(element);
+              cleared++;
+            }
+
             element.removeAttribute(HIGHLIGHT_ATTRIBUTE);
           });
 
-          return ({ cleared: highlighted.length });
+          return ({ cleared: cleared });
         },
       },
     ];
