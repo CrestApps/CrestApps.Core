@@ -211,7 +211,9 @@ A page tool can open another page (`page_navigate`). The tool answers first and 
 2. The chat on the next page loads the session (a new chat's run saves it as soon as it starts). When the tab that sent the message opened that page, and the session's last message is marked, the chat starts a run with `forwardedProps.continueRun` set to `true` and `forwardedProps.continuePage` set to the page's title and address.
 3. `ContinueAGUIRunAsync` clears the mark, so the turn continues only once, and tells the model which page loaded and to carry on with the user's request, opening the right page if this is not it (`GetContinueOnNextPagePrompt`, which a hub can override). The model calls the new page's tools, and may open another page.
 
-The chat continues at most five pages in a row; the next message the user sends starts a new chain. A run over HTTP (`MapAGUIChat`) has no page to continue on, so its turn goes on as usual.
+An agent opens one page per turn. When the model asks for several at once, the first one opens and ends the turn; the others never run, show as skipped (`aguiSkippedLabel` in the chat configuration) and do not count.
+
+The chat continues at most five pages in a row. Then it asks whether to keep going (`aguiKeepGoingPrompt` and `aguiKeepGoingLabel`), and a click on **Keep going**, or the next message the user sends, starts a new chain. A run over HTTP (`MapAGUIChat`) has no page to continue on, so its turn goes on as usual.
 
 A run also keeps going on the server after its connection drops, for `AGUIChatOptions.DisconnectedRunTimeout` (two minutes by default), and its answer is saved. A stop the user asks for ends it at once. When it ends, the hub sends the session to its group, so the chat on the next page shows the answer, or continues the turn, as soon as it is saved.
 
