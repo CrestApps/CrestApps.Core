@@ -3,6 +3,7 @@ using CrestApps.Core.Builders;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling.Instances.Documentation;
 
@@ -126,14 +127,21 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
         builder.Services.TryAddSingleton<IDocumentationSourceMaterializer, DefaultDocumentationSourceMaterializer>();
 
         builder.Services
-            .AddHttpClient(DocumentationToolConstants.HttpClientName, client =>
+            .AddHttpClient(DocumentationToolConstants.HttpClientName, (services, client) =>
             {
                 // Many hosts (Cloudflare and other WAFs) reject requests without a User-Agent, usually when
                 // they come from a hosting provider such as Azure rather than a residential address. The
                 // rejected index or page then reads as an empty corpus, and every search returns no results.
-                // The client always presents an identifiable one. A 30 second timeout keeps a slow or
-                // unresponsive site from stalling a search indefinitely.
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("CrestApps-DocumentationBot/1.0 (+https://crestapps.com)");
+                // The client always presents one, which the application can set through
+                // DocumentationSearchOptions. A 30 second timeout keeps a slow or unresponsive site from
+                // stalling a search indefinitely.
+                var userAgent = services.GetService<IOptions<DocumentationSearchOptions>>()?.Value.UserAgent;
+
+                if (string.IsNullOrWhiteSpace(userAgent) || !client.DefaultRequestHeaders.UserAgent.TryParseAdd(userAgent))
+                {
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd(DocumentationSearchOptions.DefaultUserAgent);
+                }
+
                 client.Timeout = TimeSpan.FromSeconds(30);
             })
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
