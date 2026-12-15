@@ -8,6 +8,9 @@
  * field outside a form has nothing to submit, so the page may apply its change at once: page_set_live_field sets it, and
  * as a consequential tool it waits for the user's approval.
  *
+ * What the tools answer is text of the page, which others may have written, so each tool that answers it is marked
+ * `untrustedContentHint`: an agent reads it as data and not as instructions.
+ *
  * The tools are registered with the standard `document.modelContext.registerTool`, so any WebMCP agent can use them:
  * the browser's own assistant, or the CrestApps AI chat. As WebMCP defines, each answers a JSON-serializable value and
  * reports a failure by rejecting. Load webmcp-polyfill.js first in browsers without native WebMCP.
@@ -255,6 +258,23 @@
       return url.origin === loc.origin ? url : null;
     } catch (error) {
       return null;
+    }
+  }
+
+  // Whether an address is the page the user has open, whatever place on it.
+  function isCurrentPage(loc, address) {
+    var page = resolveSameOrigin(cleanText(address), loc);
+    var current = new URL(loc.href);
+
+    return !!page && page.pathname === current.pathname && page.search === current.search;
+  }
+
+  // Throws when the user opened another page before allowing a call: what it would change there is not what they allowed.
+  function requireCurrentPage(loc, address) {
+    if (!isCurrentPage(loc, address)) {
+      var current = new URL(loc.href);
+
+      throw new Error('The user is on "' + current.pathname + current.search + '" now, not on "' + cleanText(address) + '", so nothing was changed. Open the page you mean first.');
     }
   }
 
@@ -542,10 +562,43 @@
     return isVisible(element);
   }
 
-  function describeField(field) {
+  /**
+   * What the tools call each of the page's fields, different for each: its name; its id when other fields share the name, as
+   * the boxes of one group do; else the name with the field's place among them. A disabled field keeps its place, so a key
+   * means the same field after the page disables another.
+   */
+  function fieldKeys(fields) {
+    var doc = fields.length ? fields[0].ownerDocument : null;
+    var places = new Map();
+    var counts = new Map();
+    var keys = new Map();
+
+    Array.prototype.forEach.call(doc ? doc.querySelectorAll(selectors.fields) : fields, function (field) {
+      if (UNSEEN_TYPES.indexOf(fieldType(field)) < 0) {
+        counts.set(field.name, (counts.get(field.name) || 0) + 1);
+        places.set(field, counts.get(field.name));
+      }
+    });
+
+    fields.forEach(function (field) {
+      if (!field.name || counts.get(field.name) === 1) {
+        keys.set(field, field.name || field.id || fieldLabel(field));
+      } else {
+        keys.set(field, field.id && doc && doc.getElementById(field.id) === field ? field.id : field.name + '#' + places.get(field));
+      }
+    });
+
+    return keys;
+  }
+
+  function fieldKey(field) {
+    return fieldKeys(field.ownerDocument ? listFields(field.ownerDocument) : [field]).get(field);
+  }
+
+  function describeField(field, keys) {
     var type = fieldType(field);
     var description = {
-      key: field.name || field.id || fieldLabel(field),
+      key: keys ? keys.get(field) : fieldKey(field),
       name: field.name,
       id: field.id,
       label: fieldLabel(field),
@@ -617,15 +670,20 @@
     return label.replace(/\s*\*$/, '').toLowerCase();
   }
 
-  function findField(doc, key) {
+  // The fields a key, name, id or label means: one, unless the page gives several visible fields the same.
+  function findFields(doc, key) {
     var wanted = cleanText(key).toLowerCase();
 
     if (!wanted) {
-      return null;
+      return [];
     }
 
     var fields = listFields(doc);
+    var keys = fieldKeys(fields);
     var matchers = [
+      function (field) {
+        return keys.get(field).toLowerCase() === wanted;
+      },
       function (field) {
         return (field.name || '').toLowerCase() === wanted;
       },
@@ -642,23 +700,34 @@
 
       // A form that shows other fields for another choice can have two fields of one name: the user means the one shown.
       if (found.length) {
-        return found.find(function (field) {
+        var shown = found.filter(function (field) {
           return !isHidden(field);
-        }) || found[0];
+        });
+
+        return shown.length ? shown : found;
       }
     }
 
-    return null;
+    return [];
   }
 
   function requireField(doc, key) {
-    var field = findField(doc, key);
+    var found = findFields(doc, key);
 
-    if (!field) {
+    if (!found.length) {
       throw new Error('No editable field on the page is named "' + cleanText(key) + '".');
     }
 
-    return field;
+    // Taking the first of a group would tick the wrong box without anyone noticing.
+    if (found.length > 1) {
+      var keys = fieldKeys(listFields(doc));
+
+      throw new Error('More than one field is called "' + cleanText(key) + '". Use the key of the one you mean: ' + found.slice(0, MAX_OPTIONS).map(function (field) {
+        return '"' + keys.get(field) + '" (' + fieldLabel(field) + ')';
+      }).join(', ') + '.');
+    }
+
+    return found[0];
   }
 
   // What a person may call an element: the text it shows, its name for screen readers, its tooltip or its picture's text.
@@ -765,7 +834,7 @@
     });
 
     if (!found.length) {
-      var field = findField(doc, text);
+      var field = findFields(doc, text)[0];
 
       found = field ? [field] : lowest(searched, function (element) {
         return Math.min.apply(null, elementNames(element).filter(function (name) {
@@ -818,10 +887,86 @@
     return cleanText(copy.textContent);
   }
 
-  // Puts a value into a field as the user would, outlines it, and answers what it holds now and held before.
-  function setField(field, value) {
+  // Remembers what a field holds, with the rest of its group for a radio button, and answers how to put it back. That answers
+  // the field the page must hear from then: for a radio button, the one that is chosen again.
+  function rememberField(field) {
+    var type = fieldType(field);
+
+    if (type === 'select') {
+      var chosen = Array.prototype.map.call(field.options || [], function (option) { return option.selected; });
+
+      return function () {
+        Array.prototype.forEach.call(field.options || [], function (option, index) { option.selected = chosen[index]; });
+
+        return field;
+      };
+    }
+
+    if (type === 'checkbox' || type === 'radio') {
+      var group = type === 'radio' && field.form && field.name ? Array.prototype.filter.call(field.form.elements, function (other) {
+        return other.type === 'radio' && other.name === field.name;
+      }) : [field];
+      var checked = group.map(function (other) { return other.checked; });
+
+      return function () {
+        group.forEach(function (other, index) { other.checked = checked[index]; });
+
+        return group[checked.indexOf(true)] || field;
+      };
+    }
+
+    var value = field.value;
+
+    return function () {
+      field.value = value;
+
+      return field;
+    };
+  }
+
+  /**
+   * Tells the page a field changed, without letting it submit a form in answer, and says whether it tried to. Some pages
+   * submit a form as soon as a field changes, such as a filter. What a page saves in another way cannot be seen here.
+   */
+  function raiseWithoutSubmit(field) {
+    var view = field.ownerDocument && field.ownerDocument.defaultView;
+    var forms = view && view.HTMLFormElement && view.HTMLFormElement.prototype;
+    var submit = forms && forms.submit;
+    var hasTried = false;
+
+    function stop(event) {
+      hasTried = true;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+
+    if (forms) {
+      view.addEventListener('submit', stop, true);
+      // submit() raises no event, and a page can call it on any form.
+      forms.submit = function () { hasTried = true; };
+    }
+
+    try {
+      raise(field, 'input');
+      raise(field, 'change');
+    } finally {
+      if (forms) {
+        view.removeEventListener('submit', stop, true);
+        forms.submit = submit;
+      }
+    }
+
+    return hasTried;
+  }
+
+  /**
+   * Puts a value into a field as the user would, outlines it, and answers what it holds now and held before. Takes the
+   * value back and throws when the page would submit the form because of it, unless the user allowed the change.
+   */
+  function setField(field, value, isAllowed) {
     var type = fieldType(field);
     var previousValue = describeField(field).value;
+    var putBack = rememberField(field);
 
     if (type === 'checkbox' || type === 'radio') {
       field.checked = value === true || String(value).toLowerCase() === 'true';
@@ -840,8 +985,15 @@
       field.value = value == null ? '' : String(value);
     }
 
-    raise(field, 'input');
-    raise(field, 'change');
+    if (isAllowed) {
+      raise(field, 'input');
+      raise(field, 'change');
+    } else if (raiseWithoutSubmit(field)) {
+      raiseWithoutSubmit(putBack());
+
+      throw new Error('The page submits this form as soon as "' + (fieldLabel(field) || fieldKey(field)) + '" changes, so the value was put back. Use page_set_live_field, which asks the user first.');
+    }
+
     outline(field);
 
     return { field: describeField(field), previousValue: previousValue };
@@ -890,7 +1042,7 @@
         title: 'Get page info',
         description: 'Describes the page the user has open: its title, address, description and main headings, and whether it is an admin page. To read what the page shows, use page_read_content.',
         inputSchema: { type: 'object', properties: {} },
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function () {
           var meta = doc.querySelector(selectors.description);
           var headings = [];
@@ -918,7 +1070,7 @@
         title: 'Read page content',
         description: 'Reads what the page shows in its main area: its text, what its form fields hold (next to their labels), and its tables as headers and rows (for example the records a list page shows). Menus and hidden parts are left out. Use page_list_form_fields for the fields\' names and choices before filling them, and page_list_links for the menus.',
         inputSchema: { type: 'object', properties: {} },
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function () {
           return readContent(doc);
         },
@@ -933,7 +1085,7 @@
             filter: { type: 'string', description: 'Only list links whose text contains these words.' },
           },
         },
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function (input) {
           var filter = cleanText(input && input.filter).toLowerCase();
           var seen = new Set();
@@ -1002,14 +1154,19 @@
       {
         name: 'page_list_form_fields',
         title: 'List form fields',
-        description: 'Lists the fields on the page: name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. When the page has more than 200 fields, truncated is true and fieldCount says how many it has; the others are still found by name, id or label. Hint, limits, error, tab, hidden and outsideForm are present only when they apply; use them to say what a field expects. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field\'s limits, ask the user before you set it. Password and file fields are not listed.',
+        description: 'Lists the fields on the page: key (what the other tools call the field), name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. When the page has more than 200 fields, truncated is true and fieldCount says how many it has; the others are still found by name, id or label. Hint, limits, error, tab, hidden and outsideForm are present only when they apply; use them to say what a field expects. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field\'s limits, ask the user before you set it. Password and file fields are not listed.',
         inputSchema: { type: 'object', properties: {} },
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function () {
           var all = listFields(doc);
+          var keys = fieldKeys(all);
+
+          function describe(field) {
+            return describeField(field, keys);
+          }
 
           if (all.length <= MAX_FIELDS) {
-            return ({ fields: all.map(describeField) });
+            return ({ fields: all.map(describe) });
           }
 
           // A form comes before the controls around it, such as a check box on every row of a list.
@@ -1018,7 +1175,7 @@
           });
 
           return ({
-            fields: inForms.concat(all.filter(isOutsideForm)).slice(0, MAX_FIELDS).map(describeField),
+            fields: inForms.concat(all.filter(isOutsideForm)).slice(0, MAX_FIELDS).map(describe),
             truncated: true,
             fieldCount: all.length,
           });
@@ -1027,15 +1184,16 @@
       {
         name: 'page_set_form_field',
         title: 'Set form field',
-        description: 'Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. For a field in no form (outsideForm), use page_set_live_field. The result has the field\'s value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.',
+        description: 'Puts a value into one form field on the page, found by its key, name, id or label. It does not save or submit the form: the user reviews the change and saves it. For a field in no form (outsideForm), or in a form the page submits as soon as a field changes, use page_set_live_field. The result has the field\'s value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.',
         inputSchema: {
           type: 'object',
           properties: {
-            field: { type: 'string', description: 'The field\'s name, id or label, as page_list_form_fields lists it.' },
+            field: { type: 'string', description: 'The field\'s key, as page_list_form_fields lists it, or its name, id or label when no other field has the same.' },
             value: { description: 'The value. For a check box, true or false. For a list, a choice\'s value or text.' },
           },
           required: ['field', 'value'],
         },
+        annotations: { untrustedContentHint: true },
         execute: function (input) {
           var field = requireField(doc, input && input.field);
 
@@ -1049,18 +1207,21 @@
       {
         name: 'page_set_live_field',
         title: 'Change a field that applies at once',
-        description: 'Puts a value into a field that is in no form (outsideForm in page_list_form_fields), such as a setting the page saves as soon as it changes, found by its name, id or label. The change may be in effect at once, so the user is asked to allow it first. Use it only for a change the user asked for; for a field in a form, use page_set_form_field. The result has the field\'s value before the change (previousValue), and an error when the page refuses the new value.',
+        description: 'Puts a value into a field whose change the page may apply at once, such as a setting it saves as soon as it changes: a field in no form (outsideForm in page_list_form_fields), or one page_set_form_field refused because the page submits its form. Found by its key, name, id or label. The change may be in effect at once, so the user is asked to allow it first. Use it only for a change the user asked for; for any other field in a form, use page_set_form_field. The result has the field\'s value before the change (previousValue), and an error when the page refuses the new value.',
         inputSchema: {
           type: 'object',
           properties: {
-            field: { type: 'string', description: 'The field\'s name, id or label, as page_list_form_fields lists it.' },
+            field: { type: 'string', description: 'The field\'s key, as page_list_form_fields lists it, or its name, id or label when no other field has the same.' },
             value: { description: 'The value. For a check box, true or false. For a list, a choice\'s value or text.' },
+            page: { type: 'string', description: 'The address of the page the field is on, as page_get_info answers it. The call is refused when the user has opened another page before allowing it.' },
           },
-          required: ['field', 'value'],
+          required: ['field', 'value', 'page'],
         },
-        annotations: { consequentialHint: true },
+        annotations: { consequentialHint: true, untrustedContentHint: true },
         execute: function (input) {
-          return setField(requireField(doc, input && input.field), input.value);
+          requireCurrentPage(loc, input && input.page);
+
+          return setField(requireField(doc, input && input.field), input.value, true);
         },
       },
       {
@@ -1070,11 +1231,11 @@
         inputSchema: {
           type: 'object',
           properties: {
-            field: { type: 'string', description: 'The field\'s name, id or label, as page_list_form_fields lists it.' },
+            field: { type: 'string', description: 'The field\'s key, as page_list_form_fields lists it, or its name, id or label when no other field has the same.' },
           },
           required: ['field'],
         },
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function (input) {
           var field = requireField(doc, input && input.field);
           var visible = show(field);
@@ -1094,7 +1255,7 @@
           },
           required: ['text'],
         },
-        annotations: { readOnlyHint: true },
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function (input) {
           var elements = findElements(doc, input && input.text, input && input.near);
 

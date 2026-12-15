@@ -145,6 +145,9 @@ describe('createPageTools', () => {
         assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.consequentialHint).map((tool) => tool.name), ['page_set_live_field']);
         assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
 
+        // Text of the page, which others may have written, reaches an agent as data.
+        assert.deepStrictEqual(list.filter((tool) => !(tool.annotations && tool.annotations.untrustedContentHint)).map((tool) => tool.name), ['page_navigate', 'page_clear_highlights']);
+
         list.forEach((tool) => {
             assert.ok(tool.description.length > 10);
             assert.strictEqual(tool.inputSchema.type, 'object');
@@ -998,6 +1001,159 @@ describe('page_highlight_element', () => {
     });
 });
 
+describe('fields that share a name', () => {
+    const boxes = (ids) => ['Search', 'Email', 'Calendar'].map((label, i) => `<div class="form-check"><input type="checkbox" name="Tools" value="${i}"${ids ? ` id="t${i}"` : ''} aria-label="${label}"></div>`).join('');
+
+    function page(body) {
+        const doc = formDocument(`<form>${body}</form>`);
+
+        globalThis.Event = doc.defaultView.Event;
+
+        return { doc, checked: () => Array.from(doc.querySelectorAll('input'), (box) => box.checked), list: async () => (await run(tools(doc).page_list_form_fields)).data.fields };
+    }
+
+    it('each have their own key, which sets that field and no other', async () => {
+        for (const [ids, keys] of [[true, ['t0', 't1', 't2']], [false, ['Tools#1', 'Tools#2', 'Tools#3']]]) {
+            const { doc, checked, list } = page(boxes(ids));
+
+            assert.deepStrictEqual((await list()).map((field) => field.key), keys);
+
+            const { data } = await run(tools(doc).page_set_form_field, { field: keys[2], value: true });
+
+            assert.strictEqual(data.field.label, 'Calendar');
+            assert.deepStrictEqual(checked(), [false, false, true]);
+        }
+    });
+
+    it('are not set or outlined by the name alone, which does not say which one', async () => {
+        const { doc, checked } = page(boxes(true));
+
+        for (const tool of ['page_set_form_field', 'page_set_live_field', 'page_highlight_field']) {
+            await assert.rejects(async () => tools(doc)[tool].execute({ field: 'Tools', value: true, page: location.href }), /More than one field is called "Tools".*"t0" \(Search\), "t1" \(Email\), "t2" \(Calendar\)/);
+        }
+
+        assert.deepStrictEqual(checked(), [false, false, false]);
+    });
+
+    it('are told apart by label, and by what the page shows', async () => {
+        const { doc, checked } = page(boxes(true));
+
+        await run(tools(doc).page_set_form_field, { field: 'Email', value: true });
+
+        assert.deepStrictEqual(checked(), [false, true, false]);
+
+        const other = page('<div style="display: none"><input name="Url" id="a"></div><div><input name="Url" id="b"></div>');
+
+        assert.strictEqual((await run(tools(other.doc).page_set_form_field, { field: 'Url', value: 'x' })).data.field.id, 'b');
+    });
+
+    it('keep their keys when the page disables one of them', async () => {
+        const { doc, list } = page(boxes(false));
+
+        doc.querySelectorAll('input')[0].disabled = true;
+
+        assert.deepStrictEqual((await list()).map((field) => [field.key, field.label]), [['Tools#2', 'Email'], ['Tools#3', 'Calendar']]);
+
+        doc.querySelectorAll('input')[1].disabled = true;
+
+        assert.deepStrictEqual((await list()).map((field) => field.key), ['Tools#3']);
+    });
+
+    it('do not count the hidden field ASP.NET adds to a check box', async () => {
+        const { list } = page('<input type="checkbox" name="Enabled" id="Enabled" value="true"><input type="hidden" name="Enabled" value="false">');
+
+        assert.deepStrictEqual((await list()).map((field) => field.key), ['Enabled']);
+    });
+
+    it('keep their keys apart when an id is on the page twice', async () => {
+        const { list } = page('<input name="Tag" id="same"><input name="Tag" id="same">');
+
+        assert.deepStrictEqual((await list()).map((field) => field.key), ['same', 'Tag#2']);
+    });
+});
+
+describe('a form the page submits as soon as a field changes', () => {
+    const body = `<form id="filter">
+        <input name="Text" value="old"><input type="checkbox" name="Active">
+        <input type="radio" name="Sort" id="s1" checked><input type="radio" name="Sort" id="s2">
+        <select name="State"><option value="a" selected>Open</option><option value="b">Closed</option></select></form>`;
+
+    // The ways a page submits its form from a change.
+    const ways = {
+        'requestSubmit()': (form) => form.requestSubmit(),
+        'submit()': (form) => form.submit(),
+        'a press of its button': (form) => form.querySelector('button').click(),
+        'the submit() of another form': (form) => form.ownerDocument.getElementById('other').submit(),
+        'the submit() every form has': (form) => Object.getPrototypeOf(form).submit.call(form),
+    };
+
+    function page(submit) {
+        const doc = formDocument(body.replace('</form>', '<button>Go</button></form><form id="other"></form>'));
+        const form = doc.getElementById('filter');
+        const submitted = [];
+
+        globalThis.Event = doc.defaultView.Event;
+        doc.defaultView.HTMLFormElement.prototype.submit = () => submitted.push('submit()');
+        doc.addEventListener('submit', (event) => { event.preventDefault(); submitted.push('event'); });
+        form.addEventListener('change', () => submit(form));
+
+        return { doc, form, submitted };
+    }
+
+    for (const [way, submit] of Object.entries(ways)) {
+        it(`is not submitted through ${way} without the user's approval, and keeps its value`, async () => {
+            const { doc, form, submitted } = page(submit);
+            const before = () => [form.elements.Text.value, form.elements.Active.checked, form.elements.Sort[0].checked, form.elements.State.value];
+
+            for (const [field, value] of [['Text', 'new'], ['Active', true], ['s2', true], ['State', 'Closed']]) {
+                await assert.rejects(async () => tools(doc).page_set_form_field.execute({ field, value }), /submits this form as soon as .* changes.*page_set_live_field/);
+                assert.deepStrictEqual(before(), ['old', false, true, 'a'], field);
+            }
+
+            assert.deepStrictEqual(submitted, []);
+            assert.strictEqual(doc.querySelectorAll(selectors.highlighted).length, 0);
+
+            // The user allows page_set_live_field, so the page does what it always does. The form is back to normal.
+            await run(tools(doc).page_set_live_field, { field: 'Text', value: 'new', page: location.href });
+
+            assert.strictEqual(submitted.length, 1);
+            assert.strictEqual(form.elements.Text.value, 'new');
+        });
+    }
+
+    it('tells the page which radio button is chosen again', async () => {
+        const { doc, form } = page((changed) => changed.requestSubmit());
+        let shown = 's1';
+
+        form.addEventListener('change', (event) => { shown = event.target.id; });
+
+        await assert.rejects(async () => tools(doc).page_set_form_field.execute({ field: 's2', value: true }));
+
+        assert.strictEqual(form.querySelector(':checked').id, 's1');
+        assert.strictEqual(shown, 's1');
+    });
+
+    it('leaves a submit() of the page\'s own in place', async () => {
+        const { doc, form, submitted } = page(() => { });
+
+        form.submit = () => submitted.push('own');
+        await run(tools(doc).page_set_form_field, { field: 'Text', value: 'new' });
+        form.submit();
+
+        assert.deepStrictEqual(submitted, ['own']);
+    });
+
+    it('leaves a form alone that only reacts to the change', async () => {
+        const { doc, form, submitted } = page(() => { });
+
+        await run(tools(doc).page_set_form_field, { field: 'Text', value: 'new' });
+        form.requestSubmit();
+
+        assert.strictEqual(form.elements.Text.value, 'new');
+        assert.deepStrictEqual(submitted, ['event']);
+    });
+});
+
 describe('page_set_live_field', () => {
     // JSDOM dispatches only its own events.
     function liveDocument(body) {
@@ -1020,11 +1176,21 @@ describe('page_set_live_field', () => {
         assert.strictEqual(saved, null);
         assert.strictEqual(doc.getElementById('s').value, 'Be kind.');
 
-        const { data } = await run(tools(doc).page_set_live_field, { field: 's', value: 'Be brief.' });
+        const { data } = await run(tools(doc).page_set_live_field, { field: 's', value: 'Be brief.', page: '/Admin/Contents#top' });
 
         assert.strictEqual(saved, 'Be brief.');
         assert.strictEqual(data.previousValue, 'Be kind.');
         assert.ok(doc.getElementById('s').hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('changes nothing when the user opened another page before allowing it', async () => {
+        const doc = liveDocument('<label for="s">System message</label><textarea id="s">Be kind.</textarea>');
+
+        for (const page of ['/Admin/Contents?id=2', '/Admin/Users', 'https://other.example/Admin/Contents', undefined]) {
+            await assert.rejects(async () => tools(doc).page_set_live_field.execute({ field: 's', value: 'x', page }), /The user is on "\/Admin\/Contents" now.*nothing was changed/);
+        }
+
+        assert.strictEqual(doc.getElementById('s').value, 'Be kind.');
     });
 
     it('leaves the fields of a form to page_set_form_field, which needs no approval', async () => {
