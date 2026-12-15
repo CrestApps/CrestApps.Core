@@ -367,16 +367,11 @@ describe('page_read_content', () => {
 });
 
 describe('page_list_links', () => {
-    const doc = fakeDocument({
-        links: [
-            element('a', { textContent: 'Content', attributes: { href: '/Admin/Contents' } }),
-            element('a', { textContent: 'Users', attributes: { href: 'https://example.com/Admin/Users' } }),
-            element('a', { textContent: 'Content again', attributes: { href: '/Admin/Contents' } }),
-            element('a', { textContent: 'Elsewhere', attributes: { href: 'https://other.example/' } }),
-            element('a', { textContent: 'Script', attributes: { href: 'javascript:alert(1)' } }),
-            element('a', { textContent: 'Empty', attributes: { href: '' } }),
-        ],
-    });
+    const doc = new JSDOM(`<!doctype html><html><body><nav>
+        <a href="/Admin/Contents">Content</a><a href="https://example.com/Admin/Users">Users</a><a href="/Admin/Contents">Content again</a>
+        <a href="https://other.example/">Elsewhere</a><a href="javascript:alert(1)">Script</a><a href="">Empty</a>
+        <a href="#menu">Open menu</a><a href="/files/manual" download>Manual</a><a href="/Account/Logout" data-webmcp-ignore>Log off</a>
+        </nav></body></html>`, { url: location.href }).window.document;
 
     it('lists each same-origin link once', async () => {
         const { data } = await run(tools(doc).page_list_links);
@@ -407,6 +402,29 @@ describe('page_navigate', () => {
         await new Promise((resolve) => setTimeout(resolve, 450));
 
         assert.deepStrictEqual(location.assign.mock.calls.map((call) => call.arguments), [['https://example.com/Admin/Users']]);
+    });
+
+    it('opens the first page only, and lets nothing else run on the page that goes away', async () => {
+        location.assign.mock.resetCalls();
+
+        const list = tools(fakeDocument());
+
+        await run(list.page_navigate, { url: '/Admin/Users' });
+
+        for (const [name, input] of [['page_navigate', { url: '/Admin/Roles' }], ['page_get_info', {}]]) {
+            await assert.rejects(async () => list[name].execute(input), /Another page is opening/);
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 450));
+
+        assert.deepStrictEqual(location.assign.mock.calls.map((call) => call.arguments), [['https://example.com/Admin/Users']]);
+
+        // The page is still here, as after a file to download: the tools work again.
+        const now = Date.now();
+        const clock = mock.method(Date, 'now', () => now + 5000);
+
+        assert.strictEqual((await run(list.page_get_info)).data.title, 'Page');
+        clock.mock.restore();
     });
 
     it('refuses other origins, script addresses and a missing address', async () => {
@@ -1151,6 +1169,72 @@ describe('a form the page submits as soon as a field changes', () => {
 
         assert.strictEqual(form.elements.Text.value, 'new');
         assert.deepStrictEqual(submitted, ['event']);
+    });
+});
+
+describe('page_list_links: the links in what the page shows', () => {
+    const page = () => formDocument(`
+        <nav><a href="/Profiles">AI Profiles</a></nav>
+        <main>
+            <a class="btn" href="/Profiles/Create">Create</a><a href="#top">Top</a><a href="/files/1" download>Report</a><a href="https://other.example/">Elsewhere</a>
+            <table>
+                <tr><th>Title</th><th>Actions</th></tr>
+                <tr><td><input type="checkbox"></td><td><strong>AVA123</strong></td><td><a href="/Profiles/Edit/1">Edit</a> <button>Delete</button></td></tr>
+                <tr><td><input type="checkbox"></td><td><strong>Docs  Assistant</strong></td><td><a class="btn" href="/Profiles/Edit/2">Edit</a> <a href="/Chat?profile=2" title="Chat"><i></i></a></td></tr>
+                <tr><td></td><td><a href="/Profiles/Edit/3">Support Bot</a></td></tr>
+            </table>
+            <ul><li><a href="/Articles/1">Welcome</a> <a href="/Articles/1/History">History</a></li></ul>
+            <div class="card"><h5>Backups</h5><p><a href="/Backups">Open</a></p></div>
+            <p data-webmcp-ignore><a href="/Secret">Secret</a></p>
+            <ul><li>Gamma <a href="/Items/View/3">View</a> <a href="/Items/Edit/3">Modify</a></li></ul>
+            <div class="card"><h5>Mailer</h5><ul class="dropdown-menu"><li><a href="/Mailer/Setup">Set up</a></li></ul></div>
+            <table><tr><td>Nightly job</td><td><ul class="dropdown-menu"><li><a href="/Jobs/Edit/7">Adjust</a></li><li><a href="/Jobs/Log/7">Log</a></li></ul></td></tr></table>
+            <div class="ai-chat-message-item"><a href="/FromAnAnswer">Click here</a></div>
+        </main>`);
+
+    it('lists them after the menus, with the name of the record each is in', async () => {
+        const { data } = await run(tools(page()).page_list_links);
+
+        assert.deepStrictEqual(data.links.map((link) => [link.text, link.record, link.url.replace(location.origin, '')]), [
+            ['AI Profiles', undefined, '/Profiles'],
+            ['Create', undefined, '/Profiles/Create'],
+            ['Edit', 'AVA123', '/Profiles/Edit/1'],
+            ['Edit', 'Docs Assistant', '/Profiles/Edit/2'],
+            ['Chat', 'Docs Assistant', '/Chat?profile=2'],
+            ['Support Bot', undefined, '/Profiles/Edit/3'],
+            ['Welcome', undefined, '/Articles/1'],
+            ['History', 'Welcome', '/Articles/1/History'],
+            ['Open', 'Backups', '/Backups'],
+            ['View', 'Gamma', '/Items/View/3'],
+            ['Modify', 'Gamma', '/Items/Edit/3'],
+            ['Set up', 'Mailer', '/Mailer/Setup'],
+            ['Adjust', 'Nightly job', '/Jobs/Edit/7'],
+            ['Log', 'Nightly job', '/Jobs/Log/7'],
+        ]);
+    });
+
+    it('finds the links of a record by its name, with or without the text of the link', async () => {
+        for (const [filter, urls] of [['Docs Assistant', ['/Profiles/Edit/2', '/Chat?profile=2']], ['edit docs', ['/Profiles/Edit/2']], ['nothing', []]]) {
+            const { data } = await run(tools(page()).page_list_links, { filter });
+
+            assert.deepStrictEqual(data.links.map((link) => link.url.replace(location.origin, '')), urls, filter);
+        }
+    });
+
+    it('says when a page has more than 200, and still finds the rest by name', async () => {
+        const doc = formDocument(`<main><table>${Array.from({ length: 250 }, (_, i) => `<tr><td>Record ${i}</td><td><a href="/Edit/${i}">Edit</a></td></tr>`).join('')}</table></main>`);
+        const { data } = await run(tools(doc).page_list_links);
+
+        assert.deepStrictEqual([data.links.length, data.truncated], [200, true]);
+        assert.deepStrictEqual((await run(tools(doc).page_list_links, { filter: 'Record 249' })).data, { links: [{ text: 'Edit', record: 'Record 249', url: 'https://example.com/Edit/249' }] });
+    });
+
+    it('answers the address of a link it outlines, so the agent can open it', async () => {
+        const doc = page();
+
+        for (const [input, url] of [[{ text: 'Edit', near: 'Docs Assistant' }, 'https://example.com/Profiles/Edit/2'], [{ text: 'Delete' }, undefined], [{ text: 'Elsewhere' }, undefined]]) {
+            assert.strictEqual((await run(tools(doc).page_highlight_element, input)).data.url, url, input.text);
+        }
     });
 });
 

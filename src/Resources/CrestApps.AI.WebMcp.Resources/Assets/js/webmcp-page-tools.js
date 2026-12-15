@@ -32,6 +32,9 @@
   var MAX_FIELD_TEXT_LENGTH = 500;
   var MAX_ELEMENT_TEXT_LENGTH = 200;
 
+  // How long the tools wait for a page they opened to take the place of this one.
+  var LEAVING_MS = 1500;
+
   // Marks what the tools outlined. It holds nothing: anything on the page, an AI answer included, can carry an attribute.
   var HIGHLIGHT_ATTRIBUTE = 'data-webmcp-highlight';
 
@@ -51,6 +54,12 @@
     // list in one, for bulk actions, and an editor's values are what the user sees.
     ignored: 'script, style, noscript, template, svg, nav, aside, datalist, dialog:not([open]), [hidden], [aria-hidden="true"], [role="navigation"], [data-webmcp-ignore], [class*="ai-chat-widget"]',
     links: 'nav a[href], header a[href], aside a[href], [role="navigation"] a[href]',
+    // The links in what the page shows, such as the one that edits a record: pages, not files or places on this page.
+    contentLinks: 'a[href]:not([href^="#"]):not([download])',
+    // What holds one record of a list, so the "Edit" of one can be told from the next.
+    record: 'tr, li, article, .card',
+    // A menu of actions on a record, whose items are no records themselves.
+    actionMenu: '[role="menu"], .dropdown-menu',
     fields: 'input, select, textarea',
     // The chat itself, and what a page keeps from the tools: its fields are not listed and nothing in it is outlined.
     excluded: '[data-webmcp-ignore], [class*="ai-chat-widget"]',
@@ -276,6 +285,93 @@
 
       throw new Error('The user is on "' + current.pathname + current.search + '" now, not on "' + cleanText(address) + '", so nothing was changed. Open the page you mean first.');
     }
+  }
+
+  // The text of a link, or the name of one that shows only an icon.
+  function linkText(link) {
+    return cleanText(link.textContent) || cleanText(link.getAttribute('aria-label')) || cleanText(link.getAttribute('title'));
+  }
+
+  // The first text an element shows, and the link it is in, if any.
+  function firstText(element) {
+    var texts = element.ownerDocument.createTreeWalker(element, 4);
+
+    while (texts.nextNode()) {
+      var text = cleanText(texts.currentNode.nodeValue);
+
+      if (text) {
+        return { text: text, link: texts.currentNode.parentElement.closest('a') };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * The name of the record a link is in: the first cell of its row that has a text, or the title of its card or list item,
+   * else the text that starts it. Empty when that is the link itself, or the link is in no record. A row counts before a
+   * list inside it, and an item that names nothing but the link, as in a menu of actions, leaves it to the record around.
+   */
+  function recordName(link) {
+    var row = link.closest('tr');
+
+    if (row) {
+      var cell = Array.prototype.find.call(row.cells, function (candidate) { return cleanText(candidate.textContent); });
+
+      return cell && !cell.contains(link) ? cellText(cell) : '';
+    }
+
+    for (var record = link.closest(selectors.record); record; record = record.parentElement && record.parentElement.closest(selectors.record)) {
+      var title = record.querySelector(selectors.title);
+      var first = title ? null : firstText(record);
+
+      if (title && !title.contains(link)) {
+        return cellText(title);
+      }
+
+      if (first && !(first.link && first.link.contains(link))) {
+        return first.link ? cellText(first.link) : first.text.slice(0, MAX_CELL_LENGTH);
+      }
+
+      // The link is the name of this record, unless it is one of the actions in a menu.
+      if (!record.parentElement || !record.parentElement.matches(selectors.actionMenu)) {
+        return '';
+      }
+    }
+
+    return '';
+  }
+
+  // The links that stay on this site, each address once: those of the menus first, then those in what the page shows.
+  function listLinks(doc, loc) {
+    var skipped = selectors.ignored + ', ' + selectors.unsearched;
+    var root = doc.querySelector(selectors.main) || doc.body;
+    var seen = new Set();
+    var links = [];
+
+    function add(link, record) {
+      var url = resolveSameOrigin(link.getAttribute('href'), loc);
+      var text = linkText(link);
+
+      if (url && text && !seen.has(url.href)) {
+        seen.add(url.href);
+        links.push(record ? { text: text, record: record, url: url.href } : { text: text, url: url.href });
+      }
+    }
+
+    Array.prototype.forEach.call(doc.querySelectorAll(selectors.links), function (link) {
+      if (link.matches(selectors.contentLinks) && !link.closest(selectors.excluded)) {
+        add(link, '');
+      }
+    });
+
+    Array.prototype.forEach.call(root ? root.querySelectorAll(selectors.contentLinks) : [], function (link) {
+      if (!link.closest(skipped)) {
+        add(link, recordName(link));
+      }
+    });
+
+    return links;
   }
 
   function fieldType(field) {
@@ -1035,6 +1131,29 @@
     var doc = options.doc;
     var loc = options.loc;
     var navigateDelayMs = typeof options.navigateDelayMs === 'number' ? options.navigateDelayMs : 400;
+    var leavingUntil = 0;
+
+    // Some agents run every call of a round, also those after the one that opens a page. The first one counts: what a
+    // later one read or changed here would be lost or go unseen. A page that did not go away after all, as for a file to
+    // download, can be used again.
+    function whileStaying(tool) {
+      var execute = tool.execute;
+
+      tool.execute = function () {
+        if (Date.now() < leavingUntil) {
+          throw new Error('Another page is opening, so this call did nothing. Wait for that page, and read it first.');
+        }
+
+        return execute.apply(tool, arguments);
+      };
+
+      return tool;
+    }
+
+    function leave(action) {
+      leavingUntil = Date.now() + navigateDelayMs + LEAVING_MS;
+      setTimeout(action, navigateDelayMs);
+    }
 
     return [
       {
@@ -1068,7 +1187,7 @@
       {
         name: 'page_read_content',
         title: 'Read page content',
-        description: 'Reads what the page shows in its main area: its text, what its form fields hold (next to their labels), and its tables as headers and rows (for example the records a list page shows). Menus and hidden parts are left out. Use page_list_form_fields for the fields\' names and choices before filling them, and page_list_links for the menus.',
+        description: 'Reads what the page shows in its main area: its text, what its form fields hold (next to their labels), and its tables as headers and rows (for example the records a list page shows). Menus and hidden parts are left out. Use page_list_form_fields for the fields\' names and choices before filling them, and page_list_links for its links, such as the one that edits a record.',
         inputSchema: { type: 'object', properties: {} },
         annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function () {
@@ -1078,39 +1197,31 @@
       {
         name: 'page_list_links',
         title: 'List page links',
-        description: 'Lists the links in the page\'s menus and navigation that stay on this site, with their text. Use it to find the page to open for a task.',
+        description: 'Lists the links on the page that stay on this site, with their text and address: the menus, and the links in what the page shows, such as the one that edits a record. A link in a row, card or list item has the name of its record (record), so you can tell the Edit link of one record from the next. Use it to find the page to open for a task. To open a record, filter by its name. When the page has more than 200 links, truncated is true: use filter to find the others.',
         inputSchema: {
           type: 'object',
           properties: {
-            filter: { type: 'string', description: 'Only list links whose text contains these words.' },
+            filter: { type: 'string', description: 'Only list links whose text or record has all of these words, such as a record\'s name.' },
           },
         },
         annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function (input) {
-          var filter = cleanText(input && input.filter).toLowerCase();
-          var seen = new Set();
-          var links = [];
-          var all = doc.querySelectorAll(selectors.links);
+          var words = cleanText(input && input.filter).toLowerCase().split(' ');
+          var links = listLinks(doc, loc).filter(function (link) {
+            var text = (link.text + ' ' + (link.record || '')).toLowerCase();
 
-          for (var i = 0; i < all.length && links.length < MAX_LINKS; i++) {
-            var url = resolveSameOrigin(all[i].getAttribute('href'), loc);
-            var text = cleanText(all[i].textContent);
+            return words.every(function (word) {
+              return text.indexOf(word) >= 0;
+            });
+          });
 
-            if (!url || !text || seen.has(url.href) || (filter && text.toLowerCase().indexOf(filter) < 0)) {
-              continue;
-            }
-
-            seen.add(url.href);
-            links.push({ text: text, url: url.href });
-          }
-
-          return ({ links: links });
+          return links.length > MAX_LINKS ? { links: links.slice(0, MAX_LINKS), truncated: true } : { links: links };
         },
       },
       {
         name: 'page_navigate',
         title: 'Open page',
-        description: 'Opens another page of this site in the current tab. Only addresses on this site are allowed; take them from page_list_links, and start a site path with /. Unsaved changes on the current page are lost.',
+        description: 'Opens another page of this site in the current tab, where the user follows along. Open one page at a time: this page closes, so any other call made together with it or after it does nothing. First tell the user in one short sentence which page you open and why. Then read the page that opened before you choose the next one. Only addresses on this site are allowed; take them from page_list_links, and start a site path with /. Unsaved changes on the current page are lost: when a form on it was changed, ask the user first.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1144,9 +1255,9 @@
           // Answer first and open the page a moment later, so the agent gets the result before this page (and
           // the chat connection on it) goes away. The chat finishes the reply on the server and shows it on the
           // next page.
-          setTimeout(function () {
+          leave(function () {
             loc.assign(url.href);
-          }, navigateDelayMs);
+          });
 
           return ({ navigatedTo: url.href });
         },
@@ -1246,7 +1357,7 @@
       {
         name: 'page_highlight_element',
         title: 'Highlight page element',
-        description: 'Outlines anything the page shows in red and scrolls it into view, found by its text, tooltip or name: a button, link, menu item, tab, heading, card, record in a table or list, or any other text. Use it to show the user where something is, such as the button to click. The text of a table cell outlines its row, and the title of a card its card. It clicks and changes nothing. matches says how many elements fit the text equally well: when it is more than 1, call it again with near, a text close to the one you mean, such as the name of the record in the same row. When visible is false, the element is in a part of the page that is closed: tell the user where to find it (tab, when it has one). The outline stays until page_clear_highlights removes it: for a new question, call that first, so only what you mean now is outlined. For a form field, use page_highlight_field.',
+        description: 'Outlines anything the page shows in red and scrolls it into view, found by its text, tooltip or name: a button, link, menu item, tab, heading, card, record in a table or list, or any other text. Use it to show the user where something is, such as the button to click. The text of a table cell outlines its row, and the title of a card its card. It clicks and changes nothing. matches says how many elements fit the text equally well: when it is more than 1, call it again with near, a text close to the one you mean, such as the name of the record in the same row. A link to a page of this site has its address (url), which page_navigate opens. When visible is false, the element is in a part of the page that is closed: tell the user where to find it (tab, when it has one). The outline stays until page_clear_highlights removes it: for a new question, call that first, so only what you mean now is outlined. For a form field, use page_highlight_field.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1270,8 +1381,9 @@
             matches: elements.length,
           };
           var tab = elementTab(element);
+          var url = element.tagName === 'A' ? resolveSameOrigin(element.getAttribute('href'), loc) : null;
 
-          return tab ? Object.assign(result, { tab: tab }) : result;
+          return Object.assign(result, tab ? { tab: tab } : {}, url ? { url: url.href } : {});
         },
       },
       {
@@ -1298,7 +1410,7 @@
           return ({ cleared: cleared });
         },
       },
-    ];
+    ].map(whileStaying);
   }
 
   /**
