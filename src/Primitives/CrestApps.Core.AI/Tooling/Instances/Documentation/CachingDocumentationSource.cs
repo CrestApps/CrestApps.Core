@@ -5,14 +5,26 @@ namespace CrestApps.Core.AI.Tooling.Instances.Documentation;
 /// and answer queries from it. The corpus is built lazily on first use and cached in memory until it
 /// expires, so derived sources only implement how the corpus is produced.
 /// </summary>
+/// <remarks>
+/// An empty corpus is kept for at most <see cref="EmptyCorpusRetryInterval"/>. Derived sources turn a
+/// failed download (a 403 from a WAF, a timeout, a 5xx) into an empty corpus, and caching that for the
+/// full duration would answer every search with "no results" for as long as an hour after the site
+/// recovered.
+/// </remarks>
 public abstract class CachingDocumentationSource : IDocumentationSource
 {
+    /// <summary>
+    /// The longest an empty corpus is cached before the source tries to build it again.
+    /// </summary>
+    internal static readonly TimeSpan EmptyCorpusRetryInterval = TimeSpan.FromMinutes(1);
+
     private readonly TimeSpan _cacheDuration;
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _loadLock = new(1, 1);
 
     private DocumentationCorpus _corpus;
     private DateTimeOffset _loadedAt = DateTimeOffset.MinValue;
+    private TimeSpan _corpusLifetime;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CachingDocumentationSource"/> class.
@@ -61,7 +73,7 @@ public abstract class CachingDocumentationSource : IDocumentationSource
     {
         var now = _timeProvider.GetUtcNow();
 
-        if (_corpus is not null && now - _loadedAt < _cacheDuration)
+        if (_corpus is not null && now - _loadedAt < _corpusLifetime)
         {
             return _corpus;
         }
@@ -72,13 +84,16 @@ public abstract class CachingDocumentationSource : IDocumentationSource
         {
             now = _timeProvider.GetUtcNow();
 
-            if (_corpus is not null && now - _loadedAt < _cacheDuration)
+            if (_corpus is not null && now - _loadedAt < _corpusLifetime)
             {
                 return _corpus;
             }
 
             _corpus = await BuildCorpusAsync(cancellationToken);
             _loadedAt = _timeProvider.GetUtcNow();
+            _corpusLifetime = _corpus.Count == 0 && _cacheDuration > EmptyCorpusRetryInterval
+                ? EmptyCorpusRetryInterval
+                : _cacheDuration;
 
             return _corpus;
         }
