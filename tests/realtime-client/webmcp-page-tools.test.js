@@ -998,64 +998,6 @@ describe('page_highlight_element', () => {
     });
 });
 
-describe('page_list_links: the links in what the page shows', () => {
-    const page = () => formDocument(`
-        <nav><a href="/Profiles">AI Profiles</a></nav>
-        <main>
-            <a class="btn" href="/Profiles/Create">Create</a><a href="#top">Top</a><a href="/files/1" download>Report</a><a href="https://other.example/">Elsewhere</a>
-            <table>
-                <tr><th>Title</th><th>Actions</th></tr>
-                <tr><td><input type="checkbox"></td><td><strong>AVA123</strong></td><td><a href="/Profiles/Edit/1">Edit</a> <button>Delete</button></td></tr>
-                <tr><td><input type="checkbox"></td><td><strong>Docs  Assistant</strong></td><td><a class="btn" href="/Profiles/Edit/2">Edit</a> <a href="/Chat?profile=2" title="Chat"><i></i></a></td></tr>
-                <tr><td></td><td><a href="/Profiles/Edit/3">Support Bot</a></td></tr>
-            </table>
-            <ul><li><a href="/Articles/1">Welcome</a> <a href="/Articles/1/History">History</a></li></ul>
-            <div class="card"><h5>Backups</h5><p><a href="/Backups">Open</a></p></div>
-            <p data-webmcp-ignore><a href="/Secret">Secret</a></p>
-            <div class="ai-chat-message-item"><a href="/FromAnAnswer">Click here</a></div>
-        </main>`);
-
-    it('lists them after the menus, with the name of the record each is in', async () => {
-        const { data } = await run(tools(page()).page_list_links);
-
-        assert.deepStrictEqual(data.links.map((link) => [link.text, link.record, link.url.replace(location.origin, '')]), [
-            ['AI Profiles', undefined, '/Profiles'],
-            ['Create', undefined, '/Profiles/Create'],
-            ['Edit', 'AVA123', '/Profiles/Edit/1'],
-            ['Edit', 'Docs Assistant', '/Profiles/Edit/2'],
-            ['Chat', 'Docs Assistant', '/Chat?profile=2'],
-            ['Support Bot', undefined, '/Profiles/Edit/3'],
-            ['Welcome', undefined, '/Articles/1'],
-            ['History', 'Welcome', '/Articles/1/History'],
-            ['Open', 'Backups', '/Backups'],
-        ]);
-    });
-
-    it('finds the links of a record by its name, with or without the text of the link', async () => {
-        for (const [filter, urls] of [['Docs Assistant', ['/Profiles/Edit/2', '/Chat?profile=2']], ['edit docs', ['/Profiles/Edit/2']], ['nothing', []]]) {
-            const { data } = await run(tools(page()).page_list_links, { filter });
-
-            assert.deepStrictEqual(data.links.map((link) => link.url.replace(location.origin, '')), urls, filter);
-        }
-    });
-
-    it('says when a page has more than 200, and still finds the rest by name', async () => {
-        const doc = formDocument(`<main><table>${Array.from({ length: 250 }, (_, i) => `<tr><td>Record ${i}</td><td><a href="/Edit/${i}">Edit</a></td></tr>`).join('')}</table></main>`);
-        const { data } = await run(tools(doc).page_list_links);
-
-        assert.deepStrictEqual([data.links.length, data.truncated], [200, true]);
-        assert.deepStrictEqual((await run(tools(doc).page_list_links, { filter: 'Record 249' })).data, { links: [{ text: 'Edit', record: 'Record 249', url: 'https://example.com/Edit/249' }] });
-    });
-
-    it('answers the address of a link it outlines, so the agent can open it', async () => {
-        const doc = page();
-
-        for (const [input, url] of [[{ text: 'Edit', near: 'Docs Assistant' }, 'https://example.com/Profiles/Edit/2'], [{ text: 'Delete' }, undefined], [{ text: 'Elsewhere' }, undefined]]) {
-            assert.strictEqual((await run(tools(doc).page_highlight_element, input)).data.url, url, input.text);
-        }
-    });
-});
-
 describe('page_set_live_field', () => {
     // JSDOM dispatches only its own events.
     function liveDocument(body) {

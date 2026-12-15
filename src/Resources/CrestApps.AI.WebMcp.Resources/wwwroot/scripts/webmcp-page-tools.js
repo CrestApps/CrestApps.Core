@@ -32,8 +32,6 @@
 			main: "main, [role=\"main\"]",
 			ignored: "script, style, noscript, template, svg, nav, aside, datalist, dialog:not([open]), [hidden], [aria-hidden=\"true\"], [role=\"navigation\"], [data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			links: "nav a[href], header a[href], aside a[href], [role=\"navigation\"] a[href]",
-			contentLinks: "a[href]:not([href^=\"#\"]):not([download])",
-			record: "tr, li, article, .card",
 			fields: "input, select, textarea",
 			excluded: "[data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			highlighted: "[" + HIGHLIGHT_ATTRIBUTE + "]",
@@ -217,49 +215,6 @@
 			} catch (error) {
 				return null;
 			}
-		}
-		function linkText(link) {
-			return cleanText(link.textContent) || cleanText(link.getAttribute("aria-label")) || cleanText(link.getAttribute("title"));
-		}
-		/**
-		* The name of the record a link is in: the first cell of its row that has a text, or the title of its card or list item,
-		* else the first link in it. Empty when that is the link itself, or the link is in no record.
-		*/
-		function recordName(link) {
-			var record = link.closest(selectors.record);
-			if (!record) return "";
-			var name = record.cells ? Array.prototype.find.call(record.cells, function(cell) {
-				return cleanText(cell.textContent);
-			}) : record.querySelector(selectors.title) || record.querySelector("a[href]");
-			return name && !name.contains(link) ? cellText(name) : "";
-		}
-		function listLinks(doc, loc) {
-			var skipped = selectors.ignored + ", " + selectors.unsearched;
-			var root = doc.querySelector(selectors.main) || doc.body;
-			var seen = /* @__PURE__ */ new Set();
-			var links = [];
-			function add(link, record) {
-				var url = resolveSameOrigin(link.getAttribute("href"), loc);
-				var text = linkText(link);
-				if (url && text && !seen.has(url.href)) {
-					seen.add(url.href);
-					links.push(record ? {
-						text,
-						record,
-						url: url.href
-					} : {
-						text,
-						url: url.href
-					});
-				}
-			}
-			Array.prototype.forEach.call(doc.querySelectorAll(selectors.links), function(link) {
-				add(link, "");
-			});
-			Array.prototype.forEach.call(root ? root.querySelectorAll(selectors.contentLinks) : [], function(link) {
-				if (!link.closest(skipped)) add(link, recordName(link));
-			});
-			return links;
 		}
 		function fieldType(field) {
 			var tag = (field.tagName || "").toLowerCase();
@@ -697,7 +652,7 @@
 				{
 					name: "page_read_content",
 					title: "Read page content",
-					description: "Reads what the page shows in its main area: its text, what its form fields hold (next to their labels), and its tables as headers and rows (for example the records a list page shows). Menus and hidden parts are left out. Use page_list_form_fields for the fields' names and choices before filling them, and page_list_links for its links, such as the one that edits a record.",
+					description: "Reads what the page shows in its main area: its text, what its form fields hold (next to their labels), and its tables as headers and rows (for example the records a list page shows). Menus and hidden parts are left out. Use page_list_form_fields for the fields' names and choices before filling them, and page_list_links for the menus.",
 					inputSchema: {
 						type: "object",
 						properties: {}
@@ -710,33 +665,37 @@
 				{
 					name: "page_list_links",
 					title: "List page links",
-					description: "Lists the links on the page that stay on this site, with their text and address: the menus, and the links in what the page shows, such as the one that edits a record. A link in a row, card or list item has the name of its record (record), so you can tell the Edit link of one record from the next. Use it to find the page to open for a task. To open a record, filter by its name. When the page has more than 200 links, truncated is true: use filter to find the others.",
+					description: "Lists the links in the page's menus and navigation that stay on this site, with their text. Use it to find the page to open for a task.",
 					inputSchema: {
 						type: "object",
 						properties: { filter: {
 							type: "string",
-							description: "Only list links whose text or record has all of these words, such as a record's name."
+							description: "Only list links whose text contains these words."
 						} }
 					},
 					annotations: { readOnlyHint: true },
 					execute: function(input) {
-						var words = cleanText(input && input.filter).toLowerCase().split(" ");
-						var links = listLinks(doc, loc).filter(function(link) {
-							var text = (link.text + " " + (link.record || "")).toLowerCase();
-							return words.every(function(word) {
-								return text.indexOf(word) >= 0;
+						var filter = cleanText(input && input.filter).toLowerCase();
+						var seen = /* @__PURE__ */ new Set();
+						var links = [];
+						var all = doc.querySelectorAll(selectors.links);
+						for (var i = 0; i < all.length && links.length < MAX_LINKS; i++) {
+							var url = resolveSameOrigin(all[i].getAttribute("href"), loc);
+							var text = cleanText(all[i].textContent);
+							if (!url || !text || seen.has(url.href) || filter && text.toLowerCase().indexOf(filter) < 0) continue;
+							seen.add(url.href);
+							links.push({
+								text,
+								url: url.href
 							});
-						});
-						return links.length > MAX_LINKS ? {
-							links: links.slice(0, MAX_LINKS),
-							truncated: true
-						} : { links };
+						}
+						return { links };
 					}
 				},
 				{
 					name: "page_navigate",
 					title: "Open page",
-					description: "Opens another page of this site in the current tab, where the user follows along. Open one page at a time: this page closes, so nothing you call together with it or after it runs. First tell the user in one short sentence which page you open and why. Then read the page that opened before you choose the next one. Only addresses on this site are allowed; take them from page_list_links, and start a site path with /. Unsaved changes on the current page are lost: when a form on it was changed, ask the user first.",
+					description: "Opens another page of this site in the current tab. Only addresses on this site are allowed; take them from page_list_links, and start a site path with /. Unsaved changes on the current page are lost.",
 					inputSchema: {
 						type: "object",
 						properties: { url: {
@@ -845,7 +804,7 @@
 				{
 					name: "page_highlight_element",
 					title: "Highlight page element",
-					description: "Outlines anything the page shows in red and scrolls it into view, found by its text, tooltip or name: a button, link, menu item, tab, heading, card, record in a table or list, or any other text. Use it to show the user where something is, such as the button to click. The text of a table cell outlines its row, and the title of a card its card. It clicks and changes nothing. matches says how many elements fit the text equally well: when it is more than 1, call it again with near, a text close to the one you mean, such as the name of the record in the same row. A link to a page of this site has its address (url), which page_navigate opens. When visible is false, the element is in a part of the page that is closed: tell the user where to find it (tab, when it has one). The outline stays until page_clear_highlights removes it: for a new question, call that first, so only what you mean now is outlined. For a form field, use page_highlight_field.",
+					description: "Outlines anything the page shows in red and scrolls it into view, found by its text, tooltip or name: a button, link, menu item, tab, heading, card, record in a table or list, or any other text. Use it to show the user where something is, such as the button to click. The text of a table cell outlines its row, and the title of a card its card. It clicks and changes nothing. matches says how many elements fit the text equally well: when it is more than 1, call it again with near, a text close to the one you mean, such as the name of the record in the same row. When visible is false, the element is in a part of the page that is closed: tell the user where to find it (tab, when it has one). The outline stays until page_clear_highlights removes it: for a new question, call that first, so only what you mean now is outlined. For a form field, use page_highlight_field.",
 					inputSchema: {
 						type: "object",
 						properties: {
@@ -874,8 +833,7 @@
 							matches: elements.length
 						};
 						var tab = elementTab(element);
-						var url = element.tagName === "A" ? resolveSameOrigin(element.getAttribute("href"), loc) : null;
-						return Object.assign(result, tab ? { tab } : {}, url ? { url: url.href } : {});
+						return tab ? Object.assign(result, { tab }) : result;
 					}
 				},
 				{

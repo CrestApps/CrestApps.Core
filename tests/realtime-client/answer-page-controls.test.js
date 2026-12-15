@@ -273,7 +273,6 @@ function startChat() {
 
     return {
         app,
-        page,
         // The cards of each message: the call's id, and what its card says.
         cards: () => app.messages.map(message => {
             const element = page.document.createElement('div');
@@ -285,96 +284,6 @@ function startChat() {
         html: index => app.messages[index].htmlContent
     };
 }
-
-// A run opens its stream once the page tools are sent.
-const streamOpens = () => new Promise(resolve => setImmediate(resolve));
-
-// Runs the agent ends by opening a page. Each asks for "asked" pages at once, of which the first opens, and the chat on
-// that page loads the session. Answers the runs the chat started by itself.
-async function openPages(app, runs, asked) {
-    const started = [];
-
-    app.getSessionId = () => 's1';
-    app.connection = {
-        stream: (name, input) => {
-            started.push(input.forwardedProps.continueRun === true);
-
-            return { subscribe: () => ({ dispose() { } }) };
-        }
-    };
-
-    for (let i = 0; i < runs; i++) {
-        const run = { threadId: 's1', message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set() };
-        const toolCalls = Array.from({ length: asked }, (_, n) => ({ id: `page${n}`, name: 'page_navigate', status: n ? 'requested' : 'completed', arguments: `{"url":"/${n}"}` }));
-        const message = { id: `m${i}`, role: 'assistant', content: 'Next, the crawler.', toolCalls, continuesOnNextPage: true };
-
-        for (const call of toolCalls) {
-            app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: call.id, toolCallName: call.name, parentMessageId: message.id });
-        }
-
-        app.stream = null;
-        app.messages = [];
-        app.addMessage(message);
-        app.continueRunOnThisPage({ sessionId: 's1', messages: [message] });
-        await streamOpens();
-    }
-
-    return started;
-}
-
-test('pages the agent asked for at once count as the one that opened, and the others show as skipped', async () => {
-    const { app, cards, html } = startChat();
-
-    assert.deepEqual(await openPages(app, 5, 5), [true, true, true, true, true]);
-    assert.deepEqual(cards()[0], ['page0: Done', 'page1: Skipped', 'page2: Skipped', 'page3: Skipped', 'page4: Skipped']);
-    assert.ok(!html(0).includes('fa-spin') && !html(0).includes('data-agui-keep-going'));
-});
-
-test('after five pages in a row the chat asks whether to keep going, and goes on only when the user says so', async () => {
-    const { app, page, html } = startChat();
-    const container = page.document.querySelector('#chat-container');
-    const started = await openPages(app, 6, 1);
-
-    assert.equal(started.length, 5);
-    assert.match(html(0), /Next, the crawler\.[^]*I opened 6 pages in a row\. Should I keep going\?/);
-
-    container.innerHTML = html(0);
-    container.querySelector('[data-agui-keep-going]').click();
-
-    await streamOpens();
-
-    assert.deepEqual(started.slice(5), [true]);
-    assert.ok(!html(0).includes('data-agui-keep-going'));
-
-    // The button is spent, and a look-alike in an answer does nothing.
-    app.stream = null;
-    container.querySelector('[data-agui-keep-going]').click();
-    await streamOpens();
-
-    assert.equal(started.length, 6);
-
-    // The pages count from the start again.
-    assert.equal((await openPages(app, 5, 1)).length, 5);
-});
-
-test('a message the user sends takes the question back and starts the count again', async () => {
-    const { app, html } = startChat();
-
-    await openPages(app, 6, 1);
-    app.streamAGUIRun('profile', 'Stop there.');
-    await streamOpens();
-
-    assert.ok(!html(0).includes('data-agui-keep-going'));
-    assert.equal((await openPages(app, 5, 1)).length, 5);
-});
-
-test('a page the agent asked for together with an action the user must allow still shows as waiting to run', () => {
-    const { app, cards } = startChat();
-
-    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'page', name: 'page_navigate', status: 'requested', arguments: '{"url":"/a"}' }, askingCall('awaitingApproval')] });
-
-    assert.deepEqual(cards(), [['page: Running', 'order: Waiting for your answer']]);
-});
 
 const askingCall = (status, extra) => Object.assign({ id: 'order', name: 'store_place_order', status, interruptId: 'i', arguments: '{"item":"lamp"}' }, extra);
 

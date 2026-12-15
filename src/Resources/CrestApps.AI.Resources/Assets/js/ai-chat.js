@@ -76,11 +76,6 @@ window.coreAIChatManager = function () {
         aguiDeniedLabel: 'Denied',
         aguiWaitingLabel: 'Waiting for your answer',
         aguiRunningLabel: 'Running',
-        // A call that never ran, because a call before it opened another page.
-        aguiSkippedLabel: 'Skipped',
-        // Asked when the agent opened as many pages in a row as it may; {0} is how many it opened.
-        aguiKeepGoingPrompt: 'I opened {0} pages in a row. Should I keep going?',
-        aguiKeepGoingLabel: 'Keep going',
         aguiCurrentPageLabel: 'Current page',
         aguiSelectedTextLabel: 'Text the user selected on the page',
         // Friendly names of tools, keyed by tool name, shown on the tool cards.
@@ -486,7 +481,7 @@ window.coreAIChatManager = function () {
         // Split here too: the copy is built from the expanded content rather than the display path's output,
         // so a combined marker would otherwise survive into the clipboard as a raw key.
         message.copyContent = buildCopyContent(splitCombinedCitations(displayContent), citationDisplay.citations);
-        message.htmlContent = buildActivityHtml(message) + parseMarkdownContent(citationDisplay.content, message) + buildKeepGoingHtml(message);
+        message.htmlContent = buildActivityHtml(message) + parseMarkdownContent(citationDisplay.content, message);
 
         return message;
     }
@@ -679,20 +674,12 @@ window.coreAIChatManager = function () {
         // A call an agent made stands for the assistant's call to that agent: one card per tool, which names the agent.
         const agentCallIds = new Set(ownCalls.filter(call => call.agentCallId).map(call => call.agentCallId));
 
-        // The page a call opens ends the turn, so the calls after it never ran.
-        const hasOpenedPage = !message.isStreaming && toolCalls.some(call => call.name === PAGE_NAVIGATE_TOOL_NAME && call.status === 'completed');
-
         for (const call of ownCalls) {
             if (agentCallIds.has(call.id)) {
                 continue;
             }
 
-            let status = call.isRunning ? 'requested' : call.status || 'requested';
-
-            if (status === 'requested' && hasOpenedPage) {
-                status = 'skipped';
-            }
-
+            const status = call.isRunning ? 'requested' : call.status || 'requested';
             let icon = 'fa-solid fa-circle-notch fa-spin';
             let state = defaultConfig.aguiRunningLabel;
 
@@ -702,9 +689,6 @@ window.coreAIChatManager = function () {
             } else if (status === 'rejected') {
                 icon = 'fa-solid fa-ban';
                 state = defaultConfig.aguiDeniedLabel;
-            } else if (status === 'skipped') {
-                icon = 'fa-solid fa-minus';
-                state = defaultConfig.aguiSkippedLabel;
             } else if (status === 'awaitingApproval') {
                 icon = 'fa-solid fa-hand';
                 state = defaultConfig.aguiWaitingLabel;
@@ -769,16 +753,6 @@ window.coreAIChatManager = function () {
         }
 
         return DOMPurify.sanitize('<div class="ai-chat-agui-activity">' + parts.join('') + '</div>');
-    }
-
-    // The question whether the agent may open more pages. It comes after the message's text, which says what is next.
-    function buildKeepGoingHtml(message) {
-        if (!message.pagesOpenedInARow) {
-            return '';
-        }
-
-        return DOMPurify.sanitize('<div class="ai-chat-agui-approval"><span>' + escapeHtmlText(String(defaultConfig.aguiKeepGoingPrompt).replace('{0}', () => message.pagesOpenedInARow)) + '</span>' +
-            '<button type="button" class="btn btn-sm btn-primary" data-agui-keep-going="true">' + escapeHtmlText(defaultConfig.aguiKeepGoingLabel) + '</button></div>');
     }
 
     function cloneJson(value) {
@@ -2795,7 +2769,7 @@ window.coreAIChatManager = function () {
 
                             // The page this tool opens continues the run, with its own tools.
                             if (evt.toolCallName === PAGE_NAVIGATE_TOOL_NAME) {
-                                this.markRunContinuesOnNextPage(run);
+                                this.markRunContinuesOnNextPage(run.threadId || this.getSessionId());
                             }
 
                             break;
@@ -2981,8 +2955,6 @@ window.coreAIChatManager = function () {
                         writeContinueRunMarker(null);
                     }
 
-                    this.askToKeepGoing(0);
-
                     if (this.stream) {
                         this.stream.dispose();
                         this.stream = null;
@@ -3004,7 +2976,6 @@ window.coreAIChatManager = function () {
                         textMessageId: null,
                         toolCalls: {},
                         rejectedCallIds: new Set(),
-                        pagesInARow: 0,
                         finished: false,
                         error: null,
                     };
@@ -3162,39 +3133,15 @@ window.coreAIChatManager = function () {
 
                     this.streamAGUIRun(this.getProfileId(), null, null, resume);
                 },
-                markRunContinuesOnNextPage(run) {
-                    const sessionId = run.threadId || this.getSessionId();
-
+                markRunContinuesOnNextPage(sessionId) {
                     if (!sessionId) {
                         return;
                     }
 
-                    // A run opens one page, however many it asks for, so it counts once.
-                    if (!run.pagesInARow) {
-                        const marker = readContinueRunMarker();
+                    const marker = readContinueRunMarker();
+                    const depth = marker && marker.sessionId === sessionId ? marker.depth : 0;
 
-                        run.pagesInARow = (marker && marker.sessionId === sessionId ? marker.depth : 0) + 1;
-                    }
-
-                    writeContinueRunMarker({ sessionId: sessionId, depth: run.pagesInARow, at: Date.now() });
-                },
-                // Asks on the last message whether the agent may open more pages, or takes the question back (0).
-                askToKeepGoing(pagesInARow) {
-                    const message = this.messages.find(m => m.pagesOpenedInARow) || this.messages[this.messages.length - 1];
-
-                    if (message && (message.pagesOpenedInARow || 0) !== pagesInARow) {
-                        message.pagesOpenedInARow = pagesInARow;
-                        updateMessagePresentation(message, message.references);
-                    }
-                },
-                keepGoing() {
-                    // Only the question the chat asked is answered, not a look-alike button in an answer.
-                    if (this.stream || !this.messages.some(m => m.pagesOpenedInARow)) {
-                        return;
-                    }
-
-                    writeContinueRunMarker(null);
-                    this.streamAGUIRun(this.getProfileId(), null, null, null, { continueRun: true });
+                    writeContinueRunMarker({ sessionId: sessionId, depth: depth + 1, at: Date.now() });
                 },
                 continueRunOnThisPage(data) {
                     const marker = readContinueRunMarker();
@@ -3225,9 +3172,9 @@ window.coreAIChatManager = function () {
                         return;
                     }
 
-                    // A chain of pages the agent opens stops after a few, and the user says whether it goes on.
+                    // A chain of pages the agent opens stops after a few.
                     if (marker.depth > MAX_CONTINUE_RUN_DEPTH) {
-                        this.askToKeepGoing(marker.depth);
+                        writeContinueRunMarker(null);
 
                         return;
                     }
@@ -4085,15 +4032,6 @@ window.coreAIChatManager = function () {
                         if (clearButton && this.chatContainer.contains(clearButton)) {
                             event.preventDefault();
                             clearPageHighlights();
-
-                            return;
-                        }
-
-                        const keepGoingButton = event.target && event.target.closest ? event.target.closest('[data-agui-keep-going]') : null;
-
-                        if (keepGoingButton && this.chatContainer.contains(keepGoingButton)) {
-                            event.preventDefault();
-                            this.keepGoing();
 
                             return;
                         }
