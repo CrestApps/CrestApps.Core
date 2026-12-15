@@ -205,7 +205,7 @@ This needs the [WebMCP page tools](../mcp/webmcp.md#page-tools), which give the 
 2. Turn on **Allow page tools** (`WebMcpProfileSettings.AllowPageTools`) on the AI profile the chat uses.
 3. Add the WebMCP scripts to the pages, before the chat scripts, as the [WebMCP quick start](../mcp/webmcp.md#quick-start) shows.
 
-A page tool can open another page (`page_navigate`), or submit a form, after which a page usually loads (`page_submit_form`). The tool answers first and the page goes away a moment later, so the agent gets the result. In a run on the chat hub, opening a page then ends the turn: the rest of the work needs the new page's tools, which only the chat on that page has.
+A page tool can open another page (`page_navigate`). The tool answers first and opens the page a moment later, so the agent gets the result. In a run on the chat hub, opening a page then ends the turn: the rest of the work needs the new page's tools, which only the chat on that page has.
 
 1. The turn is saved with the tool calls it made and marked to continue on the next page (`ChatTurnToolActivity.ContinuesOnNextPage`), and the run sends the `crestapps.continues_on_next_page` event.
 2. The chat on the next page loads the session (a new chat's run saves it as soon as it starts). When the tab that sent the message opened that page, and the session's last message is marked, the chat starts a run with `forwardedProps.continueRun` set to `true` and `forwardedProps.continuePage` set to the page's title and address.
@@ -213,7 +213,7 @@ A page tool can open another page (`page_navigate`), or submit a form, after whi
 
 An agent opens one page per turn. When the model asks for several at once, the first one opens and ends the turn; the others never run, show as skipped (`aguiSkippedLabel` in the chat configuration) and do not count.
 
-The chat continues at most five pages in a row. Then it asks whether to keep going (`aguiKeepGoingPrompt` and `aguiKeepGoingLabel`), and a click on **Keep going**, the next message the user sends, or their answer to an [approval](#tool-approvals), starts a new chain. When no page loads after all, such as when a page saves the form by itself, the chat continues the turn on the same page after two seconds. A run over HTTP (`MapAGUIChat`) has no page to continue on, so its turn goes on as usual.
+The chat continues at most five pages in a row. Then it asks whether to keep going (`aguiKeepGoingPrompt` and `aguiKeepGoingLabel`), and a click on **Keep going**, or the next message the user sends, starts a new chain. A run over HTTP (`MapAGUIChat`) has no page to continue on, so its turn goes on as usual.
 
 A run also keeps going on the server after its connection drops, for `AGUIChatOptions.DisconnectedRunTimeout` (two minutes by default), and its answer is saved. A stop the user asks for ends it at once. When it ends, the hub sends the session to its group, so the chat on the next page shows the answer, or continues the turn, as soon as it is saved.
 

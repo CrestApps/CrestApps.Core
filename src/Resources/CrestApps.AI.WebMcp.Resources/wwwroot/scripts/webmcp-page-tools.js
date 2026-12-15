@@ -48,8 +48,7 @@
 			unsearched: "script, style, noscript, template, datalist, option, optgroup, .ai-chat-message-item",
 			control: "a, button, summary, [role=\"button\"], [role=\"tab\"], [role=\"menuitem\"]",
 			button: "button, .btn, [role=\"button\"]",
-			title: "h1, h2, h3, h4, h5, h6, .card-header",
-			submit: "button, input[type=\"submit\"], input[type=\"image\"]"
+			title: "h1, h2, h3, h4, h5, h6, .card-header"
 		};
 		var SKIPPED_TYPES = [
 			"hidden",
@@ -632,46 +631,6 @@
 			};
 		}
 		/**
-		* The button page_submit_form presses: the one with exactly that text, so the user allows the button they read. Only
-		* a form the user can fill in counts: one without fields, such as the one behind a Delete button in a list, is an
-		* action and not a form to save. Throws, with what the page has, when there is none or more than one form has it.
-		*/
-		function requireSubmitButton(doc, text, near) {
-			var wanted = cleanText(text).toLowerCase();
-			var nearText = cleanText(near).toLowerCase();
-			var fields = listFields(doc);
-			var buttons = Array.prototype.filter.call(doc.querySelectorAll(selectors.submit), function(button) {
-				return button.form && /^(submit|image)$/.test(button.type) && !button.disabled && isVisible(button) && !button.closest(selectors.excluded) && fields.some(function(field) {
-					return field.form === button.form;
-				});
-			});
-			var found = buttons.filter(function(button) {
-				return elementNames(button).indexOf(wanted) >= 0;
-			});
-			if (!found.length) {
-				var names = Array.from(new Set(buttons.map(buttonText))).filter(Boolean);
-				throw new Error("No form on the page has a button \"" + cleanText(text) + "\"." + (names.length ? " The forms have: \"" + names.join("\", \"") + "\"." : ""));
-			}
-			if (nearText) found = lowest(found, function(button) {
-				return distanceTo(button, nearText);
-			});
-			if (found.some(function(button) {
-				return button.form !== found[0].form;
-			})) throw new Error("More than one form on the page has a button \"" + cleanText(text) + "\". Give near, a text in the form you mean, such as its title.");
-			return found[0];
-		}
-		function buttonText(button) {
-			return cleanText(button.textContent) || cleanText(button.value) || cleanText(button.getAttribute("aria-label") || button.getAttribute("title"));
-		}
-		function refusedFields(button) {
-			if (button.form.noValidate || button.formNoValidate) return "";
-			return Array.prototype.filter.call(button.form.elements, function(field) {
-				return field.willValidate && !field.validity.valid;
-			}).map(function(field) {
-				return (fieldLabel(field) || field.name || field.id) + ": " + cleanText(field.validationMessage);
-			}).join("; ");
-		}
-		/**
 		* Asks the site whether a page exists, with a HEAD request that downloads nothing. Only a 404 or 410 answer means it
 		* does not: a page that refuses HEAD (405), sends to the login page or cannot be reached is opened as asked.
 		*
@@ -699,8 +658,7 @@
 		*
 		* @param {{ doc: any, loc: any, isAdmin?: boolean, fetch?: Function, navigateDelayMs?: number }} options The document,
 		*   its location, whether it is an admin page, the fetch function page_navigate checks that a page exists with (no
-		*   check without it), and how long page_navigate and page_submit_form wait after answering before the
-		*   page goes away.
+		*   check without it), and how long page_navigate waits after answering before it opens the page.
 		*/
 		function createPageTools(options) {
 			var doc = options.doc;
@@ -824,7 +782,7 @@
 				{
 					name: "page_set_form_field",
 					title: "Set form field",
-					description: "Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it, or asks you to, with page_submit_form. For a field in no form (outsideForm), use page_set_live_field. The result has the field's value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.",
+					description: "Puts a value into one form field on the page, found by its name, id or label. It does not save or submit the form: the user reviews the change and saves it. For a field in no form (outsideForm), use page_set_live_field. The result has the field's value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.",
 					inputSchema: {
 						type: "object",
 						properties: {
@@ -860,42 +818,6 @@
 					annotations: { consequentialHint: true },
 					execute: function(input) {
 						return setField(requireField(doc, input && input.field), input.value);
-					}
-				},
-				{
-					name: "page_submit_form",
-					title: "Save form",
-					description: "Presses the button of a form on the page, such as Save, Create or Publish. The change takes effect, so the user is asked to allow it first. Use it only when the user asked you to save or submit; otherwise fill in the form and tell the user to review and save it. Fill in every field first and wait for the results: the user reviews the form before answering. Call it alone, because the page usually loads again and nothing you call together with it or after it runs. When the form refuses a value, it is not submitted, and the answer says which field. Then read the page to see whether it worked, and tell the user.",
-					inputSchema: {
-						type: "object",
-						properties: {
-							button: {
-								type: "string",
-								description: "The whole text of the button to press, as the page shows it, such as Save."
-							},
-							page: {
-								type: "string",
-								description: "The address of the page the form is on, as page_get_info answers it, so the user sees what is saved."
-							},
-							near: {
-								type: "string",
-								description: "A text in the form, such as its title, when more than one form on the page has a button with that text."
-							}
-						},
-						required: ["button", "page"]
-					},
-					annotations: { consequentialHint: true },
-					execute: function(input) {
-						var page = resolveSameOrigin(cleanText(input && input.page), loc);
-						var current = new URL(loc.href);
-						if (!page || page.pathname !== current.pathname || page.search !== current.search) throw new Error("The user is on \"" + current.pathname + current.search + "\" now, not on \"" + cleanText(input && input.page) + "\", so nothing was submitted. Open the page of the form first.");
-						var button = requireSubmitButton(doc, input.button, input.near);
-						var refused = refusedFields(button);
-						if (refused) throw new Error("The form was not submitted, because the page refuses: " + refused);
-						setTimeout(function() {
-							button.click();
-						}, navigateDelayMs);
-						return { submitted: buttonText(button) };
 					}
 				},
 				{

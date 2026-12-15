@@ -368,67 +368,6 @@ test('a message the user sends takes the question back and starts the count agai
     assert.equal((await openPages(app, 5, 1)).length, 5);
 });
 
-test('an answer to an approval starts the count of pages again', async () => {
-    const { app } = startChat();
-
-    await openPages(app, 5, 1);
-    app.stream = null;
-    app.streamAGUIRun('profile', null, null, [{ interruptId: 'i', status: 'resolved', payload: { approved: true } }]);
-    await streamOpens();
-
-    assert.equal((await openPages(app, 5, 1)).length, 5);
-});
-
-test('a message that only made the calls the user answered is not shown, and one that also answers is', () => {
-    const { app, cards } = startChat();
-    const made = () => [{ id: 'save', name: 'page_submit_form', status: 'completed', arguments: '{"button":"Save"}', result: '{"submitted":"Save"}' }];
-
-    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'approved', arguments: '{"button":"Save"}' }] });
-    app.addMessage({ id: 'm2', role: 'assistant', content: '', toolCalls: made() });
-
-    assert.deepEqual(cards(), [['save: Allowed']]);
-
-    app.addMessage({ id: 'm3', role: 'assistant', content: 'Saved.', toolCalls: made() });
-
-    assert.deepEqual(cards(), [['save: Allowed'], []]);
-});
-
-test('saving a form asks the user first, with the button it presses', () => {
-    const { app, cards, html } = startChat();
-
-    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'awaitingApproval', interruptId: 'i', arguments: '{"button":"Save","page":"/WebCrawlers/Edit/1"}' }] });
-
-    assert.deepEqual(cards(), [['save: Waiting for your answer']]);
-
-    for (const shown of ['Submitting the form: Save', '/WebCrawlers/Edit/1', 'data-agui-approved="true"', 'data-agui-approved="false"']) {
-        assert.ok(html(0).includes(shown), shown);
-    }
-});
-
-for (const [outcome, isNavigatingAway, expected] of [['goes on here when the page saved the form without loading another', false, [true]], ['waits for the next page when this one goes away', true, []]]) {
-    test(`a run that submitted a form ${outcome}`, async () => {
-        const { app, page } = startChat();
-        const started = await openPages(app, 0, 0);
-        const timers = [];
-        const run = { threadId: 's1', message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set() };
-
-        page.window.setTimeout = callback => timers.push(callback);
-
-        app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: 'save', toolCallName: 'page_submit_form', parentMessageId: 'm1' });
-        app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'save', content: '{"submitted":"Save"}' });
-        app.handleAGUIEvent(run, { type: 'CUSTOM', name: 'crestapps.continues_on_next_page', value: { messageId: 'm1' } });
-        app.finishAGUIRun(run);
-
-        assert.deepEqual(started, []);
-
-        app.isNavigatingAway = isNavigatingAway;
-        timers.forEach(callback => callback());
-        await streamOpens();
-
-        assert.deepEqual(started, expected);
-    });
-}
-
 test('a page the agent asked for together with an action the user must allow still shows as waiting to run', () => {
     const { app, cards } = startChat();
 

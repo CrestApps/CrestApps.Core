@@ -20,11 +20,6 @@ public sealed class WebMcpPageToolFunction : AIFunction
     /// </summary>
     public const string NavigateToolName = "page_navigate";
 
-    /// <summary>
-    /// The name of the page tool that submits a form, after which the page usually loads again.
-    /// </summary>
-    public const string SubmitFormToolName = "page_submit_form";
-
     private readonly WebMcpPageTool _tool;
     private readonly string _connectionId;
     private readonly IWebMcpPageToolClient _client;
@@ -85,7 +80,7 @@ public sealed class WebMcpPageToolFunction : AIFunction
             return $"The page tool failed: {result.Text}";
         }
 
-        if (_tool.Name is NavigateToolName or SubmitFormToolName)
+        if (string.Equals(_tool.Name, NavigateToolName, StringComparison.Ordinal))
         {
             EndTurnForNextPage();
         }
