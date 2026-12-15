@@ -234,13 +234,31 @@ public sealed class AgentToolApprovalTests
         Assert.Equal(3, harness.Model.AgentRequests.Count);
 
         var refusal = FindResult(harness.Model.AgentRequests[2], AgentApprovalTestHarness.DeleteCallId);
-        Assert.Contains("rejected", refusal, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(ToolApprovalRequests.NotAllowedReason, refusal, StringComparison.Ordinal);
         Assert.Equal($"The agent answered: The delete tool answered: {refusal}", resumed.Text);
 
         // The call to the agent was made again so the agent could report; the tool call shows as rejected.
         Assert.Equal(ChatTurnToolCallStatus.Approved, paused.Activity.ToolCalls[0].Status);
         Assert.Equal(ChatTurnToolCallStatus.Rejected, paused.Activity.ToolCalls[1].Status);
         Assert.Equal(ChatTurnToolCallStatus.Completed, Assert.Single(resumed.Activity.ToolCalls).Status);
+    }
+
+    [Fact]
+    public async Task Denying_TellsTheAssistantItMayMakeTheCallAgainWhenTheUserAsks()
+    {
+        using var harness = new AgentApprovalTestHarness { AssistantRunsTheTools = true };
+        harness.Model.ListsAndDeletesInOneRound = true;
+
+        var paused = await RunFirstTurnAsync(harness);
+        var resumed = await ResumeAsync(harness, paused, approved: false);
+
+        // What a later turn reads about the call decides what the model does when the user asks for it again.
+        var history = new List<ChatMessage>();
+
+        ChatConversationHistoryBuilder.AddToolCallMessages(history, resumed.Activity);
+
+        Assert.Equal(0, harness.DeleteTool.CallCount);
+        Assert.Equal(ToolApprovalRequests.NotAllowedReason, FindResult(history, AgentApprovalTestHarness.DeleteCallId));
     }
 
     [Fact]
