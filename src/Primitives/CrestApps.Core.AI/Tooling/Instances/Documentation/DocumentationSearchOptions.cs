@@ -35,4 +35,21 @@ public sealed class DocumentationSearchOptions
     /// crawl finishes within this budget still returns results on the very first search.
     /// </summary>
     public TimeSpan FirstSearchWaitBudget { get; set; } = TimeSpan.FromSeconds(8);
+
+    /// <summary>
+    /// The <c>User-Agent</c> the documentation sources send when they download a search index, a sitemap or a
+    /// page, unless <see cref="UserAgent"/> is set.
+    /// </summary>
+    public const string DefaultUserAgent = "CrestApps-DocumentationBot/1.0";
+
+    /// <summary>
+    /// Gets or sets the <c>User-Agent</c> the documentation sources send. Many hosts (Cloudflare and other
+    /// WAFs) answer 403 to a request without one when it comes from a hosting provider such as Azure, and the
+    /// rejected response reads as a site without a matching page. The header names whoever runs the crawler,
+    /// so an application should set its own product token, and a contact URL in the usual
+    /// <c>Name/1.0 (+https://example.com)</c> form, to let a site owner reach the right party. The default
+    /// names only the library. A value that is not a valid <c>User-Agent</c> falls back to
+    /// <see cref="DefaultUserAgent"/>.
+    /// </summary>
+    public string UserAgent { get; set; } = DefaultUserAgent;
 }
