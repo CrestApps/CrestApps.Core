@@ -4,6 +4,7 @@ using CrestApps.Core.Builders;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling.Instances.Documentation;
 
@@ -159,20 +160,58 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
         builder.Services.TryAddSingleton<ISitemapCrawler, SitemapCrawler>();
 
         builder.Services
-            .AddHttpClient(DocumentationToolConstants.HttpClientName, client =>
+            .AddHttpClient(DocumentationToolConstants.HttpClientName, (services, client) =>
             {
-                // Many hosts (Cloudflare and other WAFs) reject requests without a User-Agent, so the
-                // crawler always presents an identifiable one. A 30 second timeout keeps a slow or
-                // unresponsive site from stalling a search indefinitely.
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("CrestApps-DocumentationBot/1.0 (+https://crestapps.com)");
+                // Many hosts (Cloudflare and other WAFs) reject requests without a User-Agent, usually when
+                // they come from a hosting provider such as Azure rather than a residential address. The
+                // rejected index or page then reads as an empty corpus, and every search returns no results.
+                // The client always presents one, which the application can set through
+                // DocumentationSearchOptions. A 30 second timeout keeps a slow or unresponsive site from
+                // stalling a search indefinitely.
+                //
+                // Every documentation source registers this client, and each registration adds this action
+                // again, so it runs once per source. A User-Agent that is already there is kept rather than
+                // repeated.
+                if (client.DefaultRequestHeaders.UserAgent.Count == 0)
+                {
+                    var userAgent = services.GetService<IOptions<DocumentationSearchOptions>>()?.Value.UserAgent;
+
+                    if (string.IsNullOrWhiteSpace(userAgent) || !client.DefaultRequestHeaders.UserAgent.TryParseAdd(userAgent))
+                    {
+                        client.DefaultRequestHeaders.UserAgent.ParseAdd(DocumentationSearchOptions.DefaultUserAgent);
+                    }
+                }
+
                 client.Timeout = TimeSpan.FromSeconds(30);
             })
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-            {
-                // Transparently handle gzip/deflate/brotli responses (common for sitemaps and pages) and
-                // follow the redirects that sites such as Yoast/Rank Math use for /sitemap.xml.
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-                AllowAutoRedirect = true,
-            });
+            .ConfigurePrimaryHttpMessageHandler((handler, _) => ConfigurePrimaryHandler(handler));
+    }
+
+    /// <summary>
+    /// Turns on automatic decompression and redirects on the documentation client's primary handler.
+    /// </summary>
+    /// <param name="handler">The primary handler the factory built for the client.</param>
+    /// <remarks>
+    /// Search indexes, sitemaps and pages are commonly served compressed, and sites redirect requests such as
+    /// <c>/sitemap.xml</c>. The handler the factory already built is adjusted rather than replaced, so settings a
+    /// host applies to every client through <c>ConfigureHttpClientDefaults</c>, such as a proxy, still apply here.
+    /// A handler type other than the two built-in ones is left as the host made it.
+    /// </remarks>
+    private static void ConfigurePrimaryHandler(HttpMessageHandler handler)
+    {
+        const DecompressionMethods decompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli;
+
+        switch (handler)
+        {
+            case SocketsHttpHandler socketsHandler:
+                socketsHandler.AutomaticDecompression = decompression;
+                socketsHandler.AllowAutoRedirect = true;
+                break;
+
+            case HttpClientHandler clientHandler:
+                clientHandler.AutomaticDecompression = decompression;
+                clientHandler.AllowAutoRedirect = true;
+                break;
+        }
     }
 }
