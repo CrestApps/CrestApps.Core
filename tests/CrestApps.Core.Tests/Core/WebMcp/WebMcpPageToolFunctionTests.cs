@@ -123,8 +123,10 @@ public sealed class WebMcpPageToolFunctionTests
         Assert.Equal("The page tool failed: The page did not answer in time.", result);
     }
 
-    [Fact]
-    public async Task InvokeAsync_EndsTheTurnAfterOpeningAPageWhenTheClientContinuesThere()
+    [Theory]
+    [InlineData(WebMcpPageToolFunction.NavigateToolName)]
+    [InlineData(WebMcpPageToolFunction.SubmitFormToolName)]
+    public async Task InvokeAsync_EndsTheTurnAfterOpeningAPageWhenTheClientContinuesThere(string toolName)
     {
         using var scope = AIInvocationScope.Begin();
         var invocation = AIInvocationScope.Current;
@@ -132,7 +134,7 @@ public sealed class WebMcpPageToolFunctionTests
         invocation.CompletionContext = new AICompletionContext();
         invocation.CompletionContext.AdditionalProperties[AICompletionContextKeys.ContinuesOnNextPage] = true;
 
-        var result = await CreateNavigateFunction(WebMcpPageToolResult.Success("Opening /articles."))
+        var result = await CreatePageOpeningFunction(WebMcpPageToolResult.Success("Opening /articles."), toolName)
             .InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal("Opening /articles.", result);
@@ -147,7 +149,7 @@ public sealed class WebMcpPageToolFunctionTests
 
         invocation.CompletionContext = new AICompletionContext();
 
-        await CreateNavigateFunction(WebMcpPageToolResult.Success("Opening /articles."))
+        await CreatePageOpeningFunction(WebMcpPageToolResult.Success("Opening /articles."))
             .InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
 
         Assert.False(invocation.Items.ContainsKey(AICompletionContextKeys.EndTurnAfterToolCalls));
@@ -162,24 +164,24 @@ public sealed class WebMcpPageToolFunctionTests
         invocation.CompletionContext = new AICompletionContext();
         invocation.CompletionContext.AdditionalProperties[AICompletionContextKeys.ContinuesOnNextPage] = true;
 
-        await CreateNavigateFunction(WebMcpPageToolResult.Failure("No such page."))
+        await CreatePageOpeningFunction(WebMcpPageToolResult.Failure("No such page."))
             .InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
 
         Assert.False(invocation.Items.ContainsKey(AICompletionContextKeys.EndTurnAfterToolCalls));
     }
 
-    private static WebMcpPageToolFunction CreateNavigateFunction(WebMcpPageToolResult result)
+    private static WebMcpPageToolFunction CreatePageOpeningFunction(WebMcpPageToolResult result, string toolName = WebMcpPageToolFunction.NavigateToolName)
     {
         var client = new Mock<IWebMcpPageToolClient>();
 
         client
-            .Setup(c => c.ExecuteAsync(It.IsAny<string>(), WebMcpPageToolFunction.NavigateToolName, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Setup(c => c.ExecuteAsync(It.IsAny<string>(), toolName, It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(result);
 
         var tool = new WebMcpPageTool
         {
-            Name = WebMcpPageToolFunction.NavigateToolName,
-            FunctionName = WebMcpPageToolFunction.NavigateToolName,
+            Name = toolName,
+            FunctionName = toolName,
             Description = "Opens a page.",
             InputSchema = _tool.InputSchema,
         };

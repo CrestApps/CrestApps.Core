@@ -138,11 +138,11 @@ function formFields() {
 }
 
 describe('createPageTools', () => {
-    it('offers the ten page tools, marking the ones that change no data', () => {
+    it('offers the eleven page tools, marking the ones that change no data', () => {
         const list = pageTools.createPageTools({ doc: fakeDocument(), loc: location, isAdmin: true });
 
-        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field', 'page_set_live_field', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
-        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.consequentialHint).map((tool) => tool.name), ['page_set_live_field']);
+        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field', 'page_set_live_field', 'page_submit_form', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
+        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.consequentialHint).map((tool) => tool.name), ['page_set_live_field', 'page_submit_form']);
         assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
 
         // Text of the page, which others may have written, reaches an agent as data.
@@ -162,7 +162,7 @@ describe('createPageTools', () => {
 
         const tools = await modelContext.getTools();
 
-        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_clear_highlights', 'page_get_info', 'page_highlight_element', 'page_highlight_field', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field', 'page_set_live_field']);
+        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_clear_highlights', 'page_get_info', 'page_highlight_element', 'page_highlight_field', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field', 'page_set_live_field', 'page_submit_form']);
         assert.strictEqual(JSON.parse(await modelContext.executeTool(tools.find((tool) => tool.name === 'page_get_info'), {})).title, 'Orders');
 
         controller.abort();
@@ -1283,6 +1283,255 @@ describe('page_set_live_field', () => {
         for (const field of ['Title', 'Linked']) {
             assert.strictEqual((await run(tools(doc).page_set_form_field, { field, value: 'x' })).data.field.value, 'x');
         }
+    });
+});
+
+describe('page_submit_form', () => {
+    const here = '/Admin/Contents';
+
+    // A page whose forms only record that they were submitted, and by which button. JSDOM opens no pages.
+    function formsPage(body) {
+        const doc = formDocument(`<main>${body}</main>`);
+        const submitted = [];
+
+        doc.addEventListener('submit', (event) => {
+            event.preventDefault();
+            submitted.push(`${event.target.id}: ${event.submitter.textContent.trim() || event.submitter.value}`);
+        });
+
+        return { tool: tools(doc).page_submit_form, submitted, settled: () => new Promise((resolve) => setTimeout(resolve, 450)) };
+    }
+
+    it('answers first, then presses the button with that text, as the user would', async () => {
+        const { tool, submitted, settled } = formsPage('<form id="crawler"><input name="Title" value="Docs"><button type="button">Test</button><button name="go" value="draft">Save draft</button><button><i></i> Save</button></form>');
+
+        assert.deepStrictEqual((await run(tool, { button: 'save', page: here })).data, { submitted: 'Save' });
+        assert.deepStrictEqual(submitted, []);
+
+        await settled();
+
+        assert.deepStrictEqual(submitted, ['crawler: Save']);
+    });
+
+    it('submits nothing when the user is on another page than the one they allowed', async () => {
+        const { tool, submitted, settled } = formsPage('<form id="f"><input name="Title"><button>Save</button></form>');
+
+        for (const page of ['/Admin/Users', '/Admin/Contents?id=2', 'https://other.example/Admin/Contents', undefined]) {
+            await assert.rejects(async () => tool.execute({ button: 'Save', page }), /The user is on "\/Admin\/Contents" now.*so nothing was changed/);
+        }
+
+        await settled();
+
+        assert.deepStrictEqual(submitted, []);
+    });
+
+    it('presses no button that only looks alike, is disabled, is hidden or belongs to no form to fill in', async () => {
+        const { tool } = formsPage(`
+            <form id="row"><input type="hidden" name="id" value="1"><button>Delete</button></form>
+            <form id="edit"><input name="Title"><button>Save</button><button disabled>Publish</button><div style="display: none"><button>Archive</button></div></form>
+            <form id="kept" data-webmcp-ignore><input name="Key"><button>Rotate</button></form>
+            <button>Outside</button>`);
+
+        for (const button of ['Delete', 'Publish', 'Archive', 'Rotate', 'Outside', 'Sav', '']) {
+            await assert.rejects(async () => tool.execute({ button, page: here }), /No form on the page has a button .*The forms have: "Save"\./, button);
+        }
+    });
+
+    it('asks which form when more than one has the button', async () => {
+        const { tool, submitted, settled } = formsPage('<form id="mail"><h2>Mail</h2><input name="Host"><button>Save</button></form><form id="chat"><h2>Chat</h2><input name="Model"><button>Save</button></form>');
+
+        await assert.rejects(async () => tool.execute({ button: 'Save', page: here }), /More than one button/);
+
+        await run(tool, { button: 'Save', page: here, near: 'Chat' });
+        await settled();
+
+        assert.deepStrictEqual(submitted, ['chat: Save']);
+    });
+
+    it('says which fields the page refuses, and submits nothing, unless the page checks the form itself', async () => {
+        const { tool, submitted, settled } = formsPage('<form id="strict"><label for="t">Title</label><input id="t" required><button>Save</button></form><form id="own" novalidate><input required><button>Save draft</button></form>');
+
+        await assert.rejects(async () => tool.execute({ button: 'Save', page: here }), /not submitted, because the page refuses: Title:/);
+
+        await run(tool, { button: 'Save draft', page: here });
+        await settled();
+
+        assert.deepStrictEqual(submitted, ['own: Save draft']);
+    });
+});
+
+describe('describeChanges: what a card shows before the user allows it', () => {
+    const page = location.href;
+    const save = { button: 'Save', page };
+
+    // The page as it is when the agent first uses a tool on it, then changed.
+    async function changesOf(body, change, input = save, tool = 'page_submit_form') {
+        const doc = formDocument(`<main>${body}</main>`);
+
+        await run(tools(doc).page_get_info);
+        change(doc);
+
+        return pageTools.describeChanges(doc, location, tool, input);
+    }
+
+    it('lists each field of the form that changed, with what it held and holds', async () => {
+        const changes = await changesOf(`<form>
+            <label for="t">Title *</label><input id="t" name="Title" value="Docs">
+            <label for="p">Patterns</label><textarea id="p" name="Patterns">/chat</textarea>
+            <label for="e">Enabled</label><input id="e" type="checkbox" name="Enabled">
+            <label for="s">State</label><select id="s" name="State"><option value="1">Open</option><option value="2">Closed</option></select>
+            <label for="m">Days</label><select id="m" name="Days" multiple><option selected>Mon</option><option>Tue</option></select>
+            <label for="o">Owner</label><select id="o" name="Owner"><option value="7">John Smith</option><option value="9">John Smith</option></select>
+            <input name="Same" value="x"><input type="hidden" name="Token" value="a"><input name="Off" value="a" disabled>
+            <button>Save</button></form>`, (doc) => {
+            doc.getElementById('p').value = '/chat\n/workflows';
+            doc.getElementById('e').checked = true;
+            doc.getElementById('s').value = '2';
+            doc.getElementById('m').options[1].selected = true;
+            doc.getElementById('o').value = '9';
+            doc.getElementById('t').value = '';
+            doc.querySelector('[name="Token"]').value = 'b';
+            doc.querySelector('[name="Off"]').value = 'b';
+        });
+
+        assert.deepStrictEqual(changes, [
+            { label: 'Title', before: 'Docs', after: '' },
+            { label: 'Patterns', before: '/chat', after: '/chat\n/workflows' },
+            { label: 'Enabled', before: false, after: true },
+            { label: 'State', before: 'Open', after: 'Closed' },
+            { label: 'Days', before: 'Mon', after: 'Mon, Tue' },
+            { label: 'Owner', before: 'John Smith (7)', after: 'John Smith (9)' },
+        ]);
+    });
+
+    it('does not trust the defaults of the page, which some libraries never set and others change with the value', async () => {
+        const doc = formDocument('<main><form><input name="Set" aria-label="Set"><input name="Synced" aria-label="Synced" value="10"><button>Save</button></form></main>');
+
+        // Set by a script as a property only, before anyone looks at the page.
+        doc.querySelector('[name="Set"]').value = 'Docs';
+        await run(tools(doc).page_get_info);
+
+        doc.querySelector('[name="Synced"]').value = '0';
+        doc.querySelector('[name="Synced"]').setAttribute('value', '0');
+
+        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_submit_form', save), [{ label: 'Synced', before: '10', after: '0' }]);
+    });
+
+    it('says that a password or a field kept from the tools changed, but not its value', async () => {
+        const changes = await changesOf('<form><input name="Title"><input type="password" name="Secret" aria-label="Secret"><input name="Key" aria-label="Key" value="old" data-webmcp-ignore><button>Save</button></form>', (doc) => {
+            doc.querySelector('[name="Secret"]').value = 'hunter2';
+            doc.querySelector('[name="Key"]').value = 'new';
+        });
+
+        assert.deepStrictEqual(changes, [{ label: 'Secret', before: '', after: '•••' }, { label: 'Key', before: '•••', after: '•••' }]);
+    });
+
+    it('says which of several fields with the same label is meant', async () => {
+        const changes = await changesOf(`<form>
+            <fieldset><legend>Send email</legend><label><input type="radio" name="Mail" id="m1">Yes</label></fieldset>
+            <fieldset><legend>Delete data</legend><label><input type="radio" name="Drop" id="d1">Yes</label></fieldset>
+            <table><tr><td>Alpha</td><td><input type="checkbox" name="Ids" id="r1" aria-label="Select"></td></tr><tr><td>Beta</td><td><input type="checkbox" name="Ids" id="r2" aria-label="Select"></td></tr></table>
+            <input name="Other"><button>Save</button></form>`, (doc) => ['d1', 'r2'].forEach((id) => { doc.getElementById(id).checked = true; }));
+
+        assert.deepStrictEqual(changes.map((change) => change.label), ['Delete data: Yes', 'Beta: Select']);
+    });
+
+    it('answers nothing for a form that did not change, and null for one that is not here', async () => {
+        const form = '<form><input name="Title" value="Docs"><button>Save</button></form>';
+
+        assert.deepStrictEqual(await changesOf(form, () => { }), []);
+
+        for (const input of [{ button: 'Publish', page }, { button: 'Save', page: '/Admin/Users' }, {}]) {
+            assert.strictEqual(await changesOf(form, () => { }, input), null);
+        }
+    });
+
+    it('shows the field page_set_live_field would set by its label, with the value it would get', async () => {
+        const body = '<label for="a">Days kept</label><input id="a" name="Days" value="30"><label for="b">On</label><input id="b" type="checkbox" checked><label for="c">Model</label><select id="c"><option value="1">Small</option><option value="2">Large</option></select>';
+
+        for (const [input, expected] of [
+            [{ field: 'Days', value: 7 }, { label: 'Days kept', before: '30', after: '7' }],
+            [{ field: 'b', value: 'false' }, { label: 'On', before: true, after: false }],
+            [{ field: 'c', value: '2' }, { label: 'Model', before: 'Small', after: 'Large' }],
+        ]) {
+            assert.deepStrictEqual(await changesOf(body, () => { }, { ...input, page }, 'page_set_live_field'), [expected]);
+        }
+
+        assert.strictEqual(await changesOf(body, () => { }, { field: 'Nope', value: 1, page }, 'page_set_live_field'), null);
+    });
+});
+
+describe('page_submit_form: the user allows what they were shown', () => {
+    const save = { button: 'Save', page: location.href };
+
+    function shownPage(body = '<form id="f"><input name="Price" value="10"><button>Save</button></form>') {
+        const doc = formDocument(`<main>${body}</main>`);
+        const submitted = [];
+
+        globalThis.Event = doc.defaultView.Event;
+        doc.addEventListener('submit', (event) => { event.preventDefault(); submitted.push(event.target.id); });
+
+        return { doc, list: tools(doc), submitted, show: () => pageTools.describeChanges(doc, location, 'page_submit_form', save), settled: () => new Promise((resolve) => setTimeout(resolve, 450)) };
+    }
+
+    it('submits nothing when a field was set after the card, as in one round of calls, and again once it is shown', async () => {
+        const { list, submitted, show, settled } = shownPage();
+
+        assert.deepStrictEqual(show(), []);
+        await run(list.page_set_form_field, { field: 'Price', value: '0' });
+        await assert.rejects(async () => list.page_submit_form.execute(save), /changed after the user was asked, so nothing was submitted/);
+        await settled();
+        assert.deepStrictEqual(submitted, []);
+
+        assert.deepStrictEqual(show().map((change) => [change.before, change.after]), [['10', '0']]);
+        await run(list.page_submit_form, save);
+        await settled();
+        assert.deepStrictEqual(submitted, ['f']);
+    });
+
+    it('submits nothing when the card could not show the form, which is here now', async () => {
+        const { doc, list, submitted, show, settled } = shownPage();
+
+        doc.querySelector('button').disabled = true;
+        assert.strictEqual(show(), null);
+        doc.querySelector('button').disabled = false;
+
+        await assert.rejects(async () => list.page_submit_form.execute(save), /changed after the user was asked/);
+        await settled();
+        assert.deepStrictEqual(submitted, []);
+    });
+
+    it('lets no tool change the form between the answer and the press of the button', async () => {
+        const { doc, list, submitted, show, settled } = shownPage();
+
+        show();
+        await run(list.page_submit_form, save);
+        await assert.rejects(async () => list.page_set_form_field.execute({ field: 'Price', value: '0' }), /Another page is opening/);
+        await settled();
+
+        assert.deepStrictEqual([submitted, doc.querySelector('input').value], [['f'], '10']);
+    });
+
+    it('refuses a button that several records have, and a text near it that the page does not show', async () => {
+        const row = (name) => `<tr><td>${name}</td><td><button name="del" value="${name}">Delete</button></td></tr>`;
+        const { list } = shownPage(`<form id="f"><input name="Note"><button>Save</button><table>${row('Alpha')}${row('Beta')}</table><button>Save</button></form>`);
+        const press = (input) => async () => list.page_submit_form.execute({ page: location.href, ...input });
+
+        await assert.rejects(press({ button: 'Delete' }), /More than one button on the page says "Delete"/);
+        await assert.rejects(press({ button: 'Delete', near: 'Gamma' }), /does not show "Gamma"/);
+        // The Save above and the one below do the same.
+        assert.deepStrictEqual((await run(list.page_submit_form, save)).data, { submitted: 'Save' });
+    });
+
+    it('presses the button of the record it is near to', async () => {
+        const doc = formDocument('<main><form><input name="Note"><table><tr><td>Alpha</td><td><button name="del" value="1">Delete</button></td></tr><tr><td>Beta</td><td><button name="del" value="2">Delete</button></td></tr></table></form></main>');
+        const pressed = [];
+
+        doc.addEventListener('submit', (event) => { event.preventDefault(); pressed.push(event.submitter.value); });
+        await run(tools(doc).page_submit_form, { button: 'Delete', near: 'Beta', page: location.href });
+        await new Promise((resolve) => setTimeout(resolve, 450));
+
+        assert.deepStrictEqual(pressed, ['2']);
     });
 });
 

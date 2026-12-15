@@ -120,6 +120,11 @@
     white-space: nowrap;
 }
 
+/* The labels of a page's own fields can be long. */
+.ai-chat-agui-tool .ai-chat-agui-tool-changes th {
+    white-space: normal;
+}
+
 .ai-chat-agui-tool .ai-chat-agui-tool-fields td {
     color: var(--bs-body-color, #212529);
     white-space: pre-wrap;

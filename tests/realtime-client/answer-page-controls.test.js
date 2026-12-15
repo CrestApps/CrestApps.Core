@@ -368,6 +368,144 @@ test('a message the user sends takes the question back and starts the count agai
     assert.equal((await openPages(app, 5, 1)).length, 5);
 });
 
+test('an answer to an approval starts the count of pages again', async () => {
+    const { app } = startChat();
+
+    await openPages(app, 5, 1);
+    app.stream = null;
+    app.streamAGUIRun('profile', null, null, [{ interruptId: 'i', status: 'resolved', payload: { approved: true } }]);
+    await streamOpens();
+
+    assert.equal((await openPages(app, 5, 1)).length, 5);
+});
+
+test('a message that only made the calls the user answered is not shown, and one that also answers is', () => {
+    const { app, cards } = startChat();
+    const made = () => [{ id: 'save', name: 'page_submit_form', status: 'completed', arguments: '{"button":"Save"}', result: '{"submitted":"Save"}' }];
+
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'approved', arguments: '{"button":"Save"}' }] });
+    app.addMessage({ id: 'm2', role: 'assistant', content: '', toolCalls: made() });
+
+    assert.deepEqual(cards(), [['save: Allowed']]);
+
+    app.addMessage({ id: 'm3', role: 'assistant', content: 'Saved.', toolCalls: made() });
+
+    assert.deepEqual(cards(), [['save: Allowed'], []]);
+});
+
+test('saving a form asks the user first, with the button it presses', () => {
+    const { app, cards, html } = startChat();
+
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'awaitingApproval', interruptId: 'i', arguments: '{"button":"Save","page":"/WebCrawlers/Edit/1"}' }] });
+
+    assert.deepEqual(cards(), [['save: Waiting for your answer']]);
+
+    for (const shown of ['Submitting the form: Save', '/WebCrawlers/Edit/1', 'data-agui-approved="true"', 'data-agui-approved="false"']) {
+        assert.ok(html(0).includes(shown), shown);
+    }
+});
+
+test('the card of a form to save shows what changed, read from the page, until the user answers', () => {
+    const { app, page, html } = startChat();
+    const asked = [];
+    let changes = [{ label: 'Max output tokens', before: '60', after: '800' }, { label: 'Enabled', before: false, after: true }, { label: '<img src=x>', before: '', after: '<b>x</b>' }];
+
+    page.window.CrestAppsWebMcpPageTools = { describeChanges: (doc, loc, tool, input) => { asked.push([doc === page.document, loc.href, tool, input.button, input.page]); return changes; } };
+
+    const show = status => {
+        app.messages = [];
+        app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status, interruptId: 'i', arguments: '{"button":"Save","page":"/Edit/1"}' }] });
+
+        const element = page.document.createElement('div');
+
+        element.innerHTML = html(0);
+
+        return { rows: Array.from(element.querySelectorAll('.ai-chat-agui-tool-changes tr'), row => row.textContent), element };
+    };
+    const { rows, element } = show('awaitingApproval');
+
+    assert.deepEqual(rows, ['Max output tokens60 → 800', 'EnabledOff → On', '<img src=x>empty → <b>x</b>']);
+    assert.equal(element.querySelector('img'), null);
+    assert.deepEqual(asked, [[true, PAGE, 'page_submit_form', 'Save', '/Edit/1']]);
+
+    changes = [];
+    assert.ok(show('awaitingApproval').element.textContent.includes('No field of this form was changed.'));
+
+    changes = null;
+    assert.ok(show('awaitingApproval').element.textContent.includes('not on the page you have open, so nothing would change'));
+
+    changes = [{ label: 'Title', before: 'a', after: 'b' }];
+    assert.deepEqual(show('approved').rows, []);
+});
+
+test('a click on Allow after the page changed shows the changes again instead of answering', () => {
+    const { app, page, html } = startChat();
+    const resumed = [];
+    let price = '5';
+
+    page.window.CrestAppsWebMcpPageTools = { describeChanges: () => [{ label: 'Price', before: '10', after: price }] };
+    app.streamAGUIRun = (profileId, prompt, sessionProfileId, resume) => resumed.push(resume[0].payload.approved);
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'awaitingApproval', interruptId: 'i', arguments: '{"button":"Save","page":"/Edit/1"}' }] });
+
+    price = '0';
+    app.answerApproval('i', true);
+
+    assert.deepEqual(resumed, []);
+    assert.ok(html(0).includes('<strong>0</strong>') && html(0).includes('Please check it again') && html(0).includes('data-agui-approved="true"'));
+
+    app.answerApproval('i', true);
+
+    assert.deepEqual(resumed, [true]);
+});
+
+test('Deny answers whatever the page shows now', () => {
+    const { app, page } = startChat();
+    const resumed = [];
+    let price = '5';
+
+    page.window.CrestAppsWebMcpPageTools = { describeChanges: () => [{ label: 'Price', before: '10', after: price }] };
+    app.streamAGUIRun = (profileId, prompt, sessionProfileId, resume) => resumed.push(resume[0].payload.approved);
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'awaitingApproval', interruptId: 'i', arguments: '{"button":"Save"}' }] });
+
+    price = '0';
+    app.answerApproval('i', false);
+
+    assert.deepEqual(resumed, [false]);
+});
+
+for (const [outcome, isNavigatingAway, expected] of [['goes on here when the page saved the form without loading another', false, [true]], ['waits for the next page when this one goes away', true, []]]) {
+    test(`a run that submitted a form ${outcome}`, async () => {
+        const { app, page } = startChat();
+        const started = await openPages(app, 0, 0);
+        const timers = [];
+        const run = { threadId: 's1', message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set() };
+
+        page.window.setTimeout = callback => timers.push(callback);
+
+        app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: 'save', toolCallName: 'page_submit_form', parentMessageId: 'm1' });
+        app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'save', content: '{"submitted":"Save"}' });
+        app.handleAGUIEvent(run, { type: 'CUSTOM', name: 'crestapps.continues_on_next_page', value: { messageId: 'm1' } });
+        app.finishAGUIRun(run);
+
+        assert.deepEqual(started, []);
+
+        app.isNavigatingAway = isNavigatingAway;
+        timers.forEach(callback => callback());
+        await streamOpens();
+
+        assert.deepEqual(started, expected);
+
+        // A page that said it goes away and is still here much later, as after a download: the run goes on here.
+        if (isNavigatingAway) {
+            timers.pop()();
+            await streamOpens();
+
+            assert.deepEqual(started, [true]);
+            assert.equal(app.isNavigatingAway, false);
+        }
+    });
+}
+
 test('a page the agent asked for together with an action the user must allow still shows as waiting to run', () => {
     const { app, cards } = startChat();
 

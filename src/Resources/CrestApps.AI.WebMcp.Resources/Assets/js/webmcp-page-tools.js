@@ -4,9 +4,10 @@
  *
  * Tools that work on the page the user sees: what the page is, what it shows, where its menus lead, opening another
  * page of the same site, reading and filling its fields, and outlining anything on it to show the user what an agent
- * means. They never submit a form and never leave the site, so the user reviews and saves the changes an agent makes. A
- * field outside a form has nothing to submit, so the page may apply its change at once: page_set_live_field sets it, and
- * as a consequential tool it waits for the user's approval.
+ * means. They never leave the site, and filling in a form does not save it, so the user reviews the changes an agent
+ * makes. What can take effect at once is a consequential tool, which waits for the user's approval: page_submit_form
+ * presses a form's button, such as Save, and page_set_live_field sets a field outside a form, whose change the page may
+ * apply by itself.
  *
  * What the tools answer is text of the page, which others may have written, so each tool that answers it is marked
  * `untrustedContentHint`: an agent reads it as data and not as instructions.
@@ -82,6 +83,8 @@
     control: 'a, button, summary, [role="button"], [role="tab"], [role="menuitem"]',
     button: 'button, .btn, [role="button"]',
     title: 'h1, h2, h3, h4, h5, h6, .card-header',
+    // What submits a form when it is pressed; a <button> in a form does unless it has another type.
+    submit: 'button, input[type="submit"], input[type="image"]',
   };
 
   // Field types an agent never reads or fills.
@@ -1055,6 +1058,19 @@
     return hasTried;
   }
 
+  function isTrue(value) {
+    return value === true || String(value).toLowerCase() === 'true';
+  }
+
+  // The choice of a list with that value or text.
+  function findOption(field, value) {
+    var wanted = cleanText(value).toLowerCase();
+
+    return Array.prototype.find.call(field.options || [], function (candidate) {
+      return String(candidate.value).toLowerCase() === wanted || cleanText(candidate.text).toLowerCase() === wanted;
+    });
+  }
+
   /**
    * Puts a value into a field as the user would, outlines it, and answers what it holds now and held before. Takes the
    * value back and throws when the page would submit the form because of it, unless the user allowed the change.
@@ -1065,12 +1081,9 @@
     var putBack = rememberField(field);
 
     if (type === 'checkbox' || type === 'radio') {
-      field.checked = value === true || String(value).toLowerCase() === 'true';
+      field.checked = isTrue(value);
     } else if (type === 'select') {
-      var wanted = cleanText(value).toLowerCase();
-      var option = Array.prototype.find.call(field.options || [], function (candidate) {
-        return String(candidate.value).toLowerCase() === wanted || cleanText(candidate.text).toLowerCase() === wanted;
-      });
+      var option = findOption(field, value);
 
       if (!option) {
         throw new Error('The list "' + fieldLabel(field) + '" has no choice "' + cleanText(value) + '".');
@@ -1093,6 +1106,228 @@
     outline(field);
 
     return { field: describeField(field), previousValue: previousValue };
+  }
+
+  /**
+   * The button page_submit_form presses: the one with exactly that text, so the user allows the button they read. Only
+   * a form the user can fill in counts: one without fields, such as the one behind a Delete button in a list, is an
+   * action and not a form to save. Throws, with what the page has, when there is none or more than one form has it.
+   */
+  function requireSubmitButton(doc, text, near) {
+    var wanted = cleanText(text).toLowerCase();
+    var nearText = cleanText(near).toLowerCase();
+    var fields = listFields(doc);
+    var buttons = Array.prototype.filter.call(doc.querySelectorAll(selectors.submit), function (button) {
+      return button.form && /^(submit|image)$/.test(button.type) && !button.disabled && isVisible(button) &&
+        !button.closest(selectors.excluded) && fields.some(function (field) { return field.form === button.form; });
+    });
+    var found = buttons.filter(function (button) {
+      return elementNames(button).indexOf(wanted) >= 0;
+    });
+
+    if (!found.length) {
+      var names = Array.from(new Set(buttons.map(buttonText))).filter(Boolean);
+
+      throw new Error('No form on the page has a button "' + cleanText(text) + '".' + (names.length ? ' The forms have: "' + names.join('", "') + '".' : ''));
+    }
+
+    if (nearText) {
+      found = lowest(found, function (button) {
+        return distanceTo(button, nearText);
+      });
+
+      if (distanceTo(found[0], nearText) === Infinity) {
+        throw new Error('The page does not show "' + cleanText(near) + '", so it is not clear which "' + cleanText(text) + '" is meant.');
+      }
+    }
+
+    // Two buttons do the same when their form receives the same from them, such as a Save above and below it.
+    if (found.some(function (button) { return submission(button) !== submission(found[0]) || button.form !== found[0].form; })) {
+      throw new Error('More than one button on the page says "' + cleanText(text) + '". Give near, a text close to the one you mean, such as the title of its form or the name of its record.');
+    }
+
+    return found[0];
+  }
+
+  // What a form receives from the button that submits it.
+  function submission(button) {
+    return JSON.stringify(['name', 'value', 'formaction', 'formmethod', 'form'].map(function (attribute) {
+      return button.getAttribute(attribute);
+    }));
+  }
+
+  function buttonText(button) {
+    return cleanText(button.textContent) || cleanText(button.value) || cleanText(button.getAttribute('aria-label') || button.getAttribute('title'));
+  }
+
+  // What a field holds: a value to compare, and what it shows for a person to read.
+  function fieldState(field) {
+    var type = fieldType(field);
+
+    if (type === 'checkbox' || type === 'radio') {
+      return { value: field.checked, shown: field.checked };
+    }
+
+    if (type === 'select') {
+      var chosen = Array.prototype.filter.call(field.options, function (option) { return option.selected; });
+
+      return {
+        value: JSON.stringify(chosen.map(function (option) { return option.value; })),
+        shown: chosen.map(function (option) { return cleanText(option.text); }).join(', '),
+        detail: chosen.map(function (option) { return option.value; }).join(', '),
+      };
+    }
+
+    return { value: field.value, shown: field.value };
+  }
+
+  // What each field held before the user or an agent changed it. The page's own defaults cannot tell: some libraries
+  // never set them, and others change them with the value.
+  var originals = new WeakMap();
+
+  function rememberOriginals(doc) {
+    Array.prototype.forEach.call(doc.querySelectorAll(selectors.fields), function (field) {
+      if (!originals.has(field) && field.ownerDocument) {
+        originals.set(field, fieldState(field));
+      }
+    });
+  }
+
+  /**
+   * A label that says which field is meant, for a person: with its row, group or card when other fields of the form have the
+   * same label, as the "Yes" of two questions.
+   */
+  function fullLabel(field, others) {
+    function plain(candidate) {
+      return fieldLabel(candidate).replace(/\s*\*$/, '');
+    }
+
+    var label = plain(field) || field.name || field.id;
+    var isShared = others.some(function (other) { return other !== field && plain(other) === plain(field); });
+    var group = isShared && !field.closest('tr') ? field.closest('fieldset, [role="group"], [role="radiogroup"]') : null;
+    var legend = group && (group.querySelector('legend') || field.ownerDocument.getElementById(group.getAttribute('aria-labelledby') || ''));
+    var context = isShared ? (legend && cleanText(legend.textContent)) || (group && cleanText(group.getAttribute('aria-label'))) || recordName(field) : '';
+
+    return context ? context + ': ' + label : isShared && field.name && field.name !== label ? label + ' (' + field.name + ')' : label;
+  }
+
+  function change(field, before, after, others) {
+    // What the tools never read, such as a password, stays hidden: only that it changed.
+    var isSecret = !isListed(field);
+
+    function show(state, other) {
+      return isSecret ? state.shown && '•••' : state.shown === other.shown && state.detail ? state.shown + ' (' + state.detail + ')' : state.shown;
+    }
+
+    return { label: fullLabel(field, others), before: show(before, after), after: show(after, before) };
+  }
+
+  // The fields of a form a person fills in that changed, whoever changed them.
+  function changedFields(form) {
+    var fields = Array.prototype.filter.call(form.elements, function (field) {
+      return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled;
+    });
+
+    return fields.filter(function (field) {
+      return originals.has(field) && originals.get(field).value !== fieldState(field).value;
+    }).map(function (field) {
+      return change(field, originals.get(field), fieldState(field), fields);
+    });
+  }
+
+  // What the user was last shown for a form to submit, by the call that asks for it: the user allows that and nothing else.
+  var shownSubmissions = new WeakMap();
+
+  function submissionKey(input) {
+    return JSON.stringify([input.button, input.page, input.near].map(cleanText));
+  }
+
+  function submissionState(doc, button) {
+    return JSON.stringify([Array.prototype.indexOf.call(doc.forms, button.form), submission(button), changedFields(button.form)]);
+  }
+
+  /**
+   * What a call that waits for the user's approval would change on this page, for the user to see: the fields of the form
+   * page_submit_form would submit, or the field page_set_live_field would set, each with its label and what it held and
+   * would hold. Read from the page, so a model cannot leave one out. Null when the page has no such form or field.
+   *
+   * @param {any} doc The document.
+   * @param {any} loc Its location.
+   * @param {string} toolName The tool the call is for.
+   * @param {any} input The input of the call.
+   * @returns {{ label: string, before: string | boolean, after: string | boolean }[] | null}
+   */
+  function describeChanges(doc, loc, toolName, input) {
+    var isSubmit = toolName === 'page_submit_form';
+    var state = null;
+    var changes = null;
+
+    rememberOriginals(doc);
+
+    try {
+      requireCurrentPage(loc, input.page);
+
+      if (isSubmit) {
+        var button = requireSubmitButton(doc, input.button, input.near);
+
+        state = submissionState(doc, button);
+        changes = changedFields(button.form);
+      } else {
+        var field = requireField(doc, input.field);
+        var before = fieldState(field);
+        var option = fieldType(field) === 'select' ? findOption(field, input.value) : null;
+        var after = typeof before.value === 'boolean'
+          ? { shown: isTrue(input.value) }
+          : { shown: option ? cleanText(option.text) : input.value == null ? '' : String(input.value) };
+
+        changes = [change(field, before, after, listFields(doc))];
+      }
+    } catch (error) {
+      // It is not on this page, so nothing would change.
+      state = null;
+    }
+
+    if (isSubmit) {
+      if (!shownSubmissions.has(doc)) {
+        shownSubmissions.set(doc, new Map());
+      }
+
+      shownSubmissions.get(doc).set(submissionKey(input), state);
+    }
+
+    return changes;
+  }
+
+  // Throws when the user was shown something else than what would be submitted now. An agent that shows nothing, or that may
+  // act without asking, has nothing to compare.
+  function requireAsShown(doc, input, button) {
+    var shown = shownSubmissions.get(doc);
+    var key = submissionKey(input);
+
+    if (!shown || !shown.has(key)) {
+      return;
+    }
+
+    var state = shown.get(key);
+
+    shown.delete(key);
+
+    if (state !== submissionState(doc, button)) {
+      throw new Error('The form changed after the user was asked, so nothing was submitted. Call page_submit_form again, alone, so the user sees what it would save now.');
+    }
+  }
+
+  // Why the browser would not submit a form, as "label: message" for each field it refuses. Empty when it would.
+  function refusedFields(button) {
+    if (button.form.noValidate || button.formNoValidate) {
+      return '';
+    }
+
+    return Array.prototype.filter.call(button.form.elements, function (field) {
+      return field.willValidate && !field.validity.valid;
+    }).map(function (field) {
+      return (fieldLabel(field) || field.name || field.id) + ': ' + cleanText(field.validationMessage);
+    }).join('; ');
   }
 
   /**
@@ -1125,7 +1360,8 @@
    *
    * @param {{ doc: any, loc: any, isAdmin?: boolean, fetch?: Function, navigateDelayMs?: number }} options The document,
    *   its location, whether it is an admin page, the fetch function page_navigate checks that a page exists with (no
-   *   check without it), and how long page_navigate waits after answering before it opens the page.
+   *   check without it), and how long page_navigate and page_submit_form wait after answering before the
+   *   page goes away.
    */
   function createPageTools(options) {
     var doc = options.doc;
@@ -1143,6 +1379,8 @@
         if (Date.now() < leavingUntil) {
           throw new Error('Another page is opening, so this call did nothing. Wait for that page, and read it first.');
         }
+
+        rememberOriginals(doc);
 
         return execute.apply(tool, arguments);
       };
@@ -1295,7 +1533,7 @@
       {
         name: 'page_set_form_field',
         title: 'Set form field',
-        description: 'Puts a value into one form field on the page, found by its key, name, id or label. It does not save or submit the form: the user reviews the change and saves it. For a field in no form (outsideForm), or in a form the page submits as soon as a field changes, use page_set_live_field. The result has the field\'s value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.',
+        description: 'Puts a value into one form field on the page, found by its key, name, id or label. It does not save or submit the form: the user reviews the change and saves it, or asks you to, with page_submit_form. For a field in no form (outsideForm), or in a form the page submits as soon as a field changes, use page_set_live_field. The result has the field\'s value before the change (previousValue), so the change can be undone by setting it back, and an error when the page refuses the new value. It outlines the field in red, so the user sees what to review before saving; page_clear_highlights removes the outlines.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1333,6 +1571,40 @@
           requireCurrentPage(loc, input && input.page);
 
           return setField(requireField(doc, input && input.field), input.value, true);
+        },
+      },
+      {
+        name: 'page_submit_form',
+        title: 'Save form',
+        description: 'Presses the button of a form on the page, such as Save, Create or Publish. The change takes effect, so the user is asked to allow it first, and sees which fields changed. Use it only when the user asked you to save or submit; otherwise fill in the form and tell the user to review and save it. Fill in every field first and wait for the results: the user reviews the form before answering. Call it alone, because the page usually loads again and nothing you call together with it or after it runs. When the form refuses a value, it is not submitted, and the answer says which field. Then read the page to see whether it worked, and tell the user.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            button: { type: 'string', description: 'The whole text of the button to press, as the page shows it, such as Save.' },
+            page: { type: 'string', description: 'The address of the page the form is on, as page_get_info answers it, so the user sees what is saved.' },
+            near: { type: 'string', description: 'A text close to the button, such as the title of its form or the name of its record, when more than one button on the page has that text.' },
+          },
+          required: ['button', 'page'],
+        },
+        annotations: { consequentialHint: true, untrustedContentHint: true },
+        execute: function (input) {
+          requireCurrentPage(loc, input && input.page);
+
+          var button = requireSubmitButton(doc, input.button, input.near);
+          var refused = refusedFields(button);
+
+          if (refused) {
+            throw new Error('The form was not submitted, because the page refuses: ' + refused);
+          }
+
+          requireAsShown(doc, input, button);
+
+          // Answer first, as page_navigate does: submitting usually loads a page, and this one goes away.
+          leave(function () {
+            button.click();
+          });
+
+          return ({ submitted: buttonText(button) });
         },
       },
       {
@@ -1468,9 +1740,15 @@
     createPageTools: createPageTools,
     register: register,
     getRegisteredTool: getRegisteredTool,
+    describeChanges: describeChanges,
   };
 
   if (window.document && window.document.modelContext) {
+    // Before the user changes the first field: with the keyboard, the mouse or a finger.
+    ['focusin', 'pointerdown'].forEach(function (type) {
+      window.document.addEventListener(type, function () { rememberOriginals(window.document); }, true);
+    });
+
     var config = window.crestAppsWebMcp && window.crestAppsWebMcp.config;
 
     register(window.document.modelContext, {
