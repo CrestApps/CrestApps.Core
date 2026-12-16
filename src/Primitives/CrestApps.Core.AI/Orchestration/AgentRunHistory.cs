@@ -137,7 +137,7 @@ internal static class AgentRunHistory
                 : ChatTurnToolCallStatus.Rejected;
 
             requests.Add(request);
-            responses.Add(request.CreateResponse(approved, approved ? null : ToolApprovalRequests.NotAllowedReason));
+            responses.Add(request.CreateResponse(approved, reason: null));
         }
 
         if (requests.Count > 0)

@@ -122,7 +122,7 @@ internal static class ChatTurnResume
                 }
 
                 approvalRequests.Add(approvalRequest);
-                approvalResponses.Add(approvalRequest.CreateResponse(approved, approved ? null : ToolApprovalRequests.NotAllowedReason));
+                approvalResponses.Add(approvalRequest.CreateResponse(approved, reason: null));
             }
             else if (call.Status == ChatTurnToolCallStatus.Requested && call.NeedsNoApproval)
             {
