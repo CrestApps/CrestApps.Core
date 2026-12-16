@@ -480,6 +480,42 @@ describe('page_navigate', () => {
         assert.deepStrictEqual(location.assign.mock.calls.map((call) => call.arguments), [['https://example.com/Admin/Article']]);
     });
 
+    it('refuses what is called while it asks the site about the first page, and works again when there is no such page', async () => {
+        location.assign.mock.resetCalls();
+
+        const asked = [];
+        const list = pageTools.createPageTools({
+            doc: fakeDocument(),
+            loc: location,
+            fetch: async (url) => {
+                asked.push(url);
+                await new Promise((resolve) => setTimeout(resolve, 10));
+
+                return { status: url.endsWith('/Missing') ? 404 : 200 };
+            },
+            navigateDelayMs: 0,
+        });
+        const call = async (name, input) => list.find((tool) => tool.name === name).execute(input || {}, { signal: new AbortController().signal });
+
+        const missing = call('page_navigate', { url: '/Missing' });
+
+        await assert.rejects(call('page_navigate', { url: '/Admin/Roles' }), /Another page is opening/);
+        await assert.rejects(call('page_get_info'), /Another page is opening/);
+
+        await assert.rejects(missing, /no page at "\/Missing"/);
+        assert.strictEqual((await call('page_get_info')).title, 'Page');
+
+        const first = call('page_navigate', { url: '/Admin/Users' });
+
+        await assert.rejects(call('page_navigate', { url: '/Admin/Roles' }), /Another page is opening/);
+
+        assert.deepStrictEqual(await first, { navigatedTo: 'https://example.com/Admin/Users' });
+        assert.deepStrictEqual(asked, ['https://example.com/Missing', 'https://example.com/Admin/Users']);
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.deepStrictEqual(location.assign.mock.calls.map((each) => each.arguments), [['https://example.com/Admin/Users']]);
+    });
+
     it('opens the page when the site refuses HEAD, sends elsewhere or cannot be reached', async () => {
         for (const fetch of [() => Promise.resolve({ status: 405 }), () => Promise.resolve({ status: 302 }), () => Promise.reject(new Error('Offline.'))]) {
             location.assign.mock.resetCalls();
