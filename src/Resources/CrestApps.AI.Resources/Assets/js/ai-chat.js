@@ -70,6 +70,8 @@ window.coreAIChatManager = function () {
         aguiAgentLabel: 'by {0}',
         aguiAllowLabel: 'Allow',
         aguiDenyLabel: 'Deny',
+        // Removes the outlines the agent put on the page, by pointing at something or by filling in a field.
+        aguiClearHighlightLabel: 'Clear highlight',
         aguiAllowedLabel: 'Allowed',
         aguiDeniedLabel: 'Denied',
         aguiWaitingLabel: 'Waiting for your answer',
@@ -493,8 +495,18 @@ window.coreAIChatManager = function () {
         page_navigate: 'Opening a page',
         page_list_form_fields: 'Reading the form',
         page_set_form_field: 'Filling in a field',
+        page_set_live_field: 'Changing a setting',
+        page_highlight_field: 'Highlighting a field',
+        page_highlight_element: 'Highlighting on the page',
+        page_clear_highlights: 'Clearing the highlights',
         update_shared_state: 'Updating what you share',
     };
+
+    // The page tools that outline something on the page, which Clear highlight removes.
+    const aguiOutliningTools = ['page_highlight_field', 'page_highlight_element', 'page_set_form_field', 'page_set_live_field'];
+
+    // The page tools whose card names the field they work on.
+    const aguiFieldTools = ['page_highlight_field', 'page_set_form_field', 'page_set_live_field'];
 
     // The order of ChatTurnToolCallStatus on the server, for tool calls loaded with a session.
     const aguiToolCallStatuses = ['requested', 'completed', 'awaitingApproval', 'approved', 'rejected', 'awaitingClient'];
@@ -615,8 +627,10 @@ window.coreAIChatManager = function () {
 
         const args = parseToolArguments(call.arguments);
 
-        if (args && call.name === 'page_set_form_field' && args.field) {
+        if (args && aguiFieldTools.includes(call.name) && args.field) {
             label += ': ' + args.field;
+        } else if (args && call.name === 'page_highlight_element' && args.text) {
+            label += ': ' + args.text;
         } else if (args && call.name === 'page_navigate' && args.url) {
             label += ': ' + args.url;
         }
@@ -635,6 +649,16 @@ window.coreAIChatManager = function () {
         return value;
     }
 
+    // Runs page_clear_highlights in this tab, the same tool the agent calls.
+    function clearPageHighlights() {
+        const pageTools = window.CrestAppsWebMcpPageTools;
+        const tool = pageTools && document.modelContext ? pageTools.getRegisteredTool(document.modelContext, 'page_clear_highlights') : null;
+
+        if (tool) {
+            tool.execute({});
+        }
+    }
+
     function buildActivityHtml(message) {
         const toolCalls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
         const parts = [];
@@ -644,15 +668,18 @@ window.coreAIChatManager = function () {
                 '</summary><div class="ai-chat-agui-reasoning-text">' + escapeHtmlText(message.reasoning) + '</div></details>');
         }
 
-        // A call an agent made stands for the assistant's call to that agent: one card per tool, which names the agent.
-        const agentCallIds = new Set(toolCalls.filter(call => call.agentCallId).map(call => call.agentCallId));
+        // A call the user answered keeps its card in the message that asked; see joinAnsweredCalls.
+        const ownCalls = toolCalls.filter(call => !call.answeredEarlier);
 
-        for (const call of toolCalls) {
+        // A call an agent made stands for the assistant's call to that agent: one card per tool, which names the agent.
+        const agentCallIds = new Set(ownCalls.filter(call => call.agentCallId).map(call => call.agentCallId));
+
+        for (const call of ownCalls) {
             if (agentCallIds.has(call.id)) {
                 continue;
             }
 
-            const status = call.status || 'requested';
+            const status = call.isRunning ? 'requested' : call.status || 'requested';
             let icon = 'fa-solid fa-circle-notch fa-spin';
             let state = defaultConfig.aguiRunningLabel;
 
@@ -711,6 +738,14 @@ window.coreAIChatManager = function () {
 
             html += '</div>';
             parts.push(html);
+        }
+
+        // The user clears the outlines the agent drew on what it pointed at or filled in, without asking the agent: one
+        // button for the message. The stylesheet shows it only while something on the page is outlined, however the
+        // outlines were removed.
+        if (toolCalls.some(call => aguiOutliningTools.includes(call.name) && call.status === 'completed')) {
+            parts.push('<div class="ai-chat-agui-actions"><button type="button" class="btn btn-sm btn-outline-secondary" data-agui-clear-highlights="true">' +
+                escapeHtmlText(defaultConfig.aguiClearHighlightLabel) + '</button></div>');
         }
 
         if (!parts.length) {
@@ -2082,6 +2117,33 @@ window.coreAIChatManager = function () {
                         }, 100);
                     });
                 },
+                /**
+                 * Keeps one card for a call the user allowed or denied. The message that asked ends there, and the answer
+                 * goes on in the next message, which makes the call again: the card stays where the user answered, shows
+                 * the call running and then its result, and the next message does not repeat it.
+                 */
+                joinAnsweredCalls(message) {
+                    for (const call of message.toolCalls || []) {
+                        const asking = this.messages.find(other => other.id !== message.id && (other.toolCalls || []).some(c => c.id === call.id && !c.answeredEarlier));
+                        const asked = asking ? asking.toolCalls.find(c => c.id === call.id) : null;
+
+                        // The card of a call to an agent is the one of the agent's own call that asked, so it is not shown.
+                        if (!asked || asked.status === 'awaitingApproval' || asking.toolCalls.some(c => c.agentCallId === asked.id)) {
+                            continue;
+                        }
+
+                        call.answeredEarlier = true;
+
+                        const isRunning = asked.status === 'approved' && call.status === 'requested' && message.isStreaming === true;
+                        const result = asked.status === 'rejected' ? asked.result : call.result;
+
+                        if (asked.isRunning !== isRunning || asked.result !== result) {
+                            asked.isRunning = isRunning;
+                            asked.result = result;
+                            updateMessagePresentation(asking, asking.references);
+                        }
+                    }
+                },
                 addMessageInternal(message) {
                     if (message.role === 'assistant') {
                         message.appearance = this.normalizeAssistantAppearance(message.appearance);
@@ -2106,6 +2168,7 @@ window.coreAIChatManager = function () {
 
                     if (message.role === 'assistant' && message.toolCalls) {
                         message.toolCalls = normalizeToolCalls(message.toolCalls);
+                        this.joinAnsweredCalls(message);
                     }
 
                     if (message.content || (message.toolCalls && message.toolCalls.length)) {
@@ -2641,6 +2704,7 @@ window.coreAIChatManager = function () {
                     }
 
                     message.rawContent = run.content;
+                    this.joinAnsweredCalls(message);
                     updateMessagePresentation(message, run.references);
                     this.messages[run.messageIndex] = message;
 
@@ -2864,6 +2928,8 @@ window.coreAIChatManager = function () {
                     if (run.message) {
                         this.processReferences(run.references, run.messageIndex);
                         run.message.isStreaming = false;
+                        // A run that stopped before the call's result leaves no card running.
+                        this.joinAnsweredCalls(run.message);
                     } else {
                         this.hideTypingIndicator();
                     }
@@ -3954,10 +4020,22 @@ window.coreAIChatManager = function () {
                         return false;
                     }
 
+                    // The page tools list the fields of the page, not the box the user types to the agent in.
+                    this.inputElement.setAttribute('data-webmcp-ignore', '');
+
                     this.applyOrchestratorAvailability();
 
-                    // AG-UI: the approval buttons are part of the rendered message, so their clicks are handled here.
+                    // AG-UI: the approval and Clear highlight buttons are part of the rendered message, so their clicks are handled here.
                     this.chatContainer.addEventListener('click', (event) => {
+                        const clearButton = event.target && event.target.closest ? event.target.closest('[data-agui-clear-highlights]') : null;
+
+                        if (clearButton && this.chatContainer.contains(clearButton)) {
+                            event.preventDefault();
+                            clearPageHighlights();
+
+                            return;
+                        }
+
                         const button = event.target && event.target.closest ? event.target.closest('[data-agui-interrupt]') : null;
 
                         if (!button || !this.chatContainer.contains(button)) {

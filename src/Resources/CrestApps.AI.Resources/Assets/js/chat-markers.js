@@ -946,8 +946,9 @@ window.CoreAIImages = window.CoreAIImages || (function () {
                 return;
             }
 
-            // data-agui-* marks the approval buttons the chat renders for a tool call; an answer may not forge one.
-            if (name.startsWith('data-coreai-') || name.startsWith('data-chat-interaction-') || name.startsWith('data-agui-')) {
+            // data-agui-* marks the approval buttons the chat renders for a tool call, and data-webmcp-* what the page
+            // tools outlined or leave alone; an answer may not forge either.
+            if (name.startsWith('data-coreai-') || name.startsWith('data-chat-interaction-') || name.startsWith('data-agui-') || name.startsWith('data-webmcp-')) {
                 data.keepAttr = false;
             }
         };

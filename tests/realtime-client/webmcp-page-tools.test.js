@@ -9,8 +9,12 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { JSDOM } = require('jsdom');
 
 const { createFakeModelContext } = require('./fake-model-context.js');
+
+// The browser's CSS.escape, which the page tools use to find a field's validation message and its tab.
+globalThis.CSS = new JSDOM('').window.CSS;
 
 const assetsDirectory = path.join(__dirname, '../../src/Resources/CrestApps.AI.WebMcp.Resources/Assets/js');
 
@@ -36,8 +40,19 @@ function element(tagName, props) {
         required: false,
         labels: [],
         options: [],
+        // As in a browser, a style property the element does not set inline reads as an empty string.
+        style: { outlineColor: '', outlineStyle: '', outlineWidth: '', outlineOffset: '' },
         events,
+        scrollIntoView: mock.fn(),
+        focus: mock.fn(),
         getAttribute: (name) => (name in attributes ? attributes[name] : null),
+        hasAttribute: (name) => name in attributes,
+        setAttribute: (name, value) => {
+            attributes[name] = String(value);
+        },
+        removeAttribute: (name) => {
+            delete attributes[name];
+        },
         dispatchEvent: (event) => {
             events.push(event.type);
 
@@ -70,6 +85,8 @@ function fakeDocument({ title = 'Page', description = null, headings = [], links
                     return links;
                 case selectors.fields:
                     return fields;
+                case selectors.highlighted:
+                    return fields.filter((field) => field.hasAttribute('data-webmcp-highlight'));
                 default:
                     return [];
             }
@@ -121,11 +138,15 @@ function formFields() {
 }
 
 describe('createPageTools', () => {
-    it('offers the six page tools, marking the ones that only read', () => {
+    it('offers the ten page tools, marking the ones that change no data', () => {
         const list = pageTools.createPageTools({ doc: fakeDocument(), loc: location, isAdmin: true });
 
-        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field']);
-        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields']);
+        assert.deepStrictEqual(list.map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_navigate', 'page_list_form_fields', 'page_set_form_field', 'page_set_live_field', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
+        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.consequentialHint).map((tool) => tool.name), ['page_set_live_field']);
+        assert.deepStrictEqual(list.filter((tool) => tool.annotations && tool.annotations.readOnlyHint).map((tool) => tool.name), ['page_get_info', 'page_read_content', 'page_list_links', 'page_list_form_fields', 'page_highlight_field', 'page_highlight_element', 'page_clear_highlights']);
+
+        // Text of the page, which others may have written, reaches an agent as data.
+        assert.deepStrictEqual(list.filter((tool) => !(tool.annotations && tool.annotations.untrustedContentHint)).map((tool) => tool.name), ['page_navigate', 'page_clear_highlights']);
 
         list.forEach((tool) => {
             assert.ok(tool.description.length > 10);
@@ -141,8 +162,8 @@ describe('createPageTools', () => {
 
         const tools = await modelContext.getTools();
 
-        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_get_info', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field']);
-        assert.strictEqual(JSON.parse(await modelContext.executeTool(tools[0], {})).title, 'Orders');
+        assert.deepStrictEqual(tools.map((tool) => tool.name), ['page_clear_highlights', 'page_get_info', 'page_highlight_element', 'page_highlight_field', 'page_list_form_fields', 'page_list_links', 'page_navigate', 'page_read_content', 'page_set_form_field', 'page_set_live_field']);
+        assert.strictEqual(JSON.parse(await modelContext.executeTool(tools.find((tool) => tool.name === 'page_get_info'), {})).title, 'Orders');
 
         controller.abort();
 
@@ -538,5 +559,739 @@ describe('page_set_form_field', () => {
 
         assert.strictEqual(fields.token.value, 'secret');
         assert.strictEqual(fields.password.value, 'secret');
+    });
+});
+
+const redOutline = { outlineColor: '#dc3545', outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '2px' };
+
+describe('page_highlight_field', () => {
+    it('outlines a field found by its name, id or label in red and scrolls it into view', async () => {
+        for (const key of ['TitlePart.Title', 'TitlePart_Title', 'Title']) {
+            const fields = formFields();
+            const doc = fakeDocument({ fields: Object.values(fields) });
+
+            const { data } = await run(tools(doc).page_highlight_field, { field: key });
+
+            assert.strictEqual(data.field.name, 'TitlePart.Title');
+            assert.strictEqual(data.visible, true);
+            assert.deepStrictEqual(fields.title.style, redOutline);
+            assert.ok(fields.title.hasAttribute('data-webmcp-highlight'));
+            assert.deepStrictEqual(fields.title.scrollIntoView.mock.calls.map((call) => call.arguments), [[{ block: 'center', behavior: 'smooth' }]]);
+        }
+    });
+
+    it('says when the field is in a closed part of the page, such as another tab, so the agent tells the user where it is', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        fields.title.checkVisibility = () => false;
+
+        const { data } = await run(tools(doc).page_highlight_field, { field: 'Title' });
+
+        assert.strictEqual(data.visible, false);
+        assert.deepStrictEqual(fields.title.style, redOutline);
+    });
+
+    it('never focuses the field, changes its value or raises events on it', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        await run(tools(doc).page_highlight_field, { field: 'Title' });
+
+        assert.strictEqual(fields.title.value, 'Hello');
+        assert.deepStrictEqual(fields.title.events, []);
+        assert.strictEqual(fields.title.focus.mock.callCount(), 0);
+    });
+
+    it('refuses fields it does not list', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        for (const field of ['__RequestVerificationToken', 'Password', 'Nope']) {
+            await rejects(tools(doc).page_highlight_field, { field });
+        }
+
+        assert.ok(!fields.token.hasAttribute('data-webmcp-highlight'));
+        assert.ok(!fields.password.hasAttribute('data-webmcp-highlight'));
+    });
+});
+
+describe('page_clear_highlights', () => {
+    it('puts back the outline each field had, and answers how many fields it cleared', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        Object.assign(fields.title.style, { outlineColor: 'blue', outlineStyle: 'dotted' });
+
+        await run(tools(doc).page_highlight_field, { field: 'Title' });
+        await run(tools(doc).page_highlight_field, { field: 'Status' });
+
+        const { data } = await run(tools(doc).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 2 });
+        assert.deepStrictEqual(fields.title.style, { outlineColor: 'blue', outlineStyle: 'dotted', outlineWidth: '', outlineOffset: '' });
+        assert.deepStrictEqual(fields.status.style, { outlineColor: '', outlineStyle: '', outlineWidth: '', outlineOffset: '' });
+        assert.ok(!fields.title.hasAttribute('data-webmcp-highlight'));
+        assert.ok(!fields.status.hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('puts back the field\'s own outline after the field was outlined twice', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        fields.title.style.outlineColor = 'blue';
+
+        await run(tools(doc).page_highlight_field, { field: 'Title' });
+        await run(tools(doc).page_highlight_field, { field: 'TitlePart.Title' });
+
+        const { data } = await run(tools(doc).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 1 });
+        assert.deepStrictEqual(fields.title.style, { outlineColor: 'blue', outlineStyle: '', outlineWidth: '', outlineOffset: '' });
+    });
+
+    it('answers 0 when no field is outlined', async () => {
+        const { data } = await run(tools(fakeDocument({ fields: Object.values(formFields()) })).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 0 });
+    });
+});
+
+// A real form, for the details page_list_form_fields reads from the markup around a field: its help text, tooltips,
+// tab, limits and validation messages.
+function formDocument(body) {
+    const { window } = new JSDOM(`<!doctype html><html><body>${body}</body></html>`, { url: location.href });
+
+    // JSDOM lays nothing out: it has neither of these.
+    window.Element.prototype.scrollIntoView = () => {};
+    window.Element.prototype.checkVisibility = function () {
+        return !this.closest('[style*="display: none"]');
+    };
+
+    return window.document;
+}
+
+async function listedFields(doc) {
+    const { data } = await run(tools(doc).page_list_form_fields);
+    const byName = {};
+
+    data.fields.forEach((field) => {
+        byName[field.name] = field;
+    });
+
+    return byName;
+}
+
+describe('page_list_form_fields: what a field expects', () => {
+    it('takes a hint from the elements aria-describedby names, else from a wrapper that holds that field alone', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><label for="a">A</label><input id="a" name="A" aria-describedby="a-help"><div id="a-help">Help for A.</div><div class="form-text">Not this.</div></div>
+            <div class="mb-3"><label for="b">B</label><input id="b" name="B"><div class="form-text">  Help   for B. </div></div>
+            <div class="form-group"><input name="C" aria-label="C"><input name="D" aria-label="D"><div class="form-text">Shared.</div></div>
+            <input name="E" aria-label="E">
+        </form>`));
+
+        assert.strictEqual(fields.A.hint, 'Help for A.');
+        assert.strictEqual(fields.B.hint, 'Help for B.');
+        assert.ok(!('hint' in fields.C));
+        assert.ok(!('hint' in fields.D));
+        assert.ok(!('hint' in fields.E));
+    });
+
+    it('takes a check box\'s hint from its .form-check or right after it, when one wrapper holds several check boxes', async () => {
+        const fields = await listedFields(formDocument(`<form><div class="mb-3">
+            <div class="form-check"><input type="checkbox" name="One" id="one"><label for="one">One</label></div>
+            <div class="form-text">Help for one.</div>
+            <div class="form-check"><input type="checkbox" name="Two" id="two"><label for="two">Two</label><div class="hint">Help for two.</div></div>
+            <div class="form-check"><input type="checkbox" name="Three" id="three"><label for="three">Three</label></div>
+        </div></form>`));
+
+        assert.strictEqual(fields.One.hint, 'Help for one.');
+        assert.strictEqual(fields.Two.hint, 'Help for two.');
+        assert.ok(!('hint' in fields.Three));
+    });
+
+    it('adds the label\'s tooltips and the field\'s title to the hint, and cuts a long hint', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><label for="t">Temperature <span data-bs-original-title="Randomness, up to 2."></span></label><input id="t" name="T" title="Own title."><div class="form-text">Controls randomness.</div></div>
+            <div class="mb-3"><label for="l">Long</label><input id="l" name="L"><div class="form-text">${'x'.repeat(600)}</div></div>
+        </form>`));
+
+        assert.strictEqual(fields.T.hint, 'Controls randomness. Randomness, up to 2. Own title.');
+        assert.strictEqual(fields.L.hint.length, 500);
+    });
+
+    it('reports the limits a field sets, and only those', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <input name="N" type="number" min="0" max="2" step="0.01">
+            <input name="S" minlength="3" maxlength="50" pattern="[a-z]+">
+            <input name="P">
+            <select name="M" multiple><option>a</option></select>
+            <select name="One"><option>a</option></select>
+        </form>`));
+
+        assert.deepStrictEqual([fields.N.min, fields.N.max, fields.N.step], ['0', '2', '0.01']);
+        assert.deepStrictEqual([fields.S.minLength, fields.S.maxLength, fields.S.pattern], ['3', '50', '[a-z]+']);
+        assert.deepStrictEqual(Object.keys(fields.P), ['key', 'name', 'id', 'label', 'type', 'value', 'required']);
+        assert.strictEqual(fields.M.multiple, true);
+        assert.ok(!('multiple' in fields.One));
+    });
+
+    it('names the tab a field is on, so the agent can tell the user which tab to open', async () => {
+        const fields = await listedFields(formDocument(`
+            <ul><li><button data-bs-target="#basic">Basic Info</button></li><li><a href="#params">AI Parameters</a></li><li><button aria-controls="adv">Advanced</button></li></ul>
+            <span id="extra-tab">Extra</span>
+            <form>
+                <div class="tab-pane" id="basic"><input name="A"></div>
+                <div class="tab-pane" id="params"><input name="B"></div>
+                <div role="tabpanel" aria-labelledby="extra-tab"><input name="C"></div>
+                <div class="tab-pane" id="adv"><input name="D"></div>
+                <input name="E">
+            </form>`));
+
+        assert.deepStrictEqual(['A', 'B', 'C', 'D'].map((name) => fields[name].tab), ['Basic Info', 'AI Parameters', 'Extra', 'Advanced']);
+        assert.ok(!('tab' in fields.E));
+    });
+
+    it('shows a long list\'s first 50 choices and the chosen ones, and how many it has', async () => {
+        const options = Array.from({ length: 120 }, (value, index) => `<option value="v${index}"${index === 100 ? ' selected' : ''}>Voice ${index}</option>`).join('');
+        const fields = await listedFields(formDocument(`<form><select name="Voice">${options}</select><select name="Short"><option>a</option><option>b</option></select></form>`));
+
+        assert.strictEqual(fields.Voice.options.length, 51);
+        assert.deepStrictEqual(fields.Voice.options[50], { value: 'v100', text: 'Voice 100', selected: true });
+        assert.strictEqual(fields.Voice.optionCount, 120);
+        assert.strictEqual(fields.Short.options.length, 2);
+        assert.ok(!('optionCount' in fields.Short));
+    });
+
+    it('tells why the page refuses a value, but not that a required field is empty, which required already says', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <input name="High" type="number" max="2" value="3">
+            <input name="Fine" type="number" max="2" value="1">
+            <input name="Empty" required>
+            <input name="Name"><span data-valmsg-for="Name" class="field-validation-error">The Name field is required.</span>
+            <input name="Quiet"><span data-valmsg-for="Quiet" class="field-validation-valid"></span>
+            <div class="mb-3"><input name="Taken" class="is-invalid"><div class="invalid-feedback">That name is taken.</div></div>
+        </form>`));
+
+        assert.ok(fields.High.error);
+        assert.strictEqual(fields.Name.error, 'The Name field is required.');
+        assert.strictEqual(fields.Taken.error, 'That name is taken.');
+
+        for (const name of ['Fine', 'Empty', 'Quiet']) {
+            assert.ok(!('error' in fields[name]), name);
+        }
+    });
+});
+
+describe('page_set_form_field: outlines', () => {
+    it('outlines the field it filled, so the user sees what to review, and page_clear_highlights clears it', async () => {
+        const fields = formFields();
+        const doc = fakeDocument({ fields: Object.values(fields) });
+
+        Object.assign(fields.title.style, { outlineColor: 'blue' });
+
+        await run(tools(doc).page_set_form_field, { field: 'Title', value: 'New title' });
+
+        assert.deepStrictEqual(fields.title.style, redOutline);
+        assert.strictEqual(fields.title.scrollIntoView.mock.callCount(), 0);
+
+        const { data } = await run(tools(doc).page_clear_highlights);
+
+        assert.deepStrictEqual(data, { cleared: 1 });
+        assert.deepStrictEqual(fields.title.style, { outlineColor: 'blue', outlineStyle: '', outlineWidth: '', outlineOffset: '' });
+        assert.strictEqual(fields.title.value, 'New title');
+    });
+
+    it('answers why the page refuses the new value', async () => {
+        const temperature = element('input', { type: 'number', name: 'Temperature', labels: [{ textContent: 'Temperature' }] });
+        const doc = fakeDocument({ fields: [temperature] });
+
+        // As a browser checks a field with max="2".
+        Object.defineProperty(temperature, 'validity', { get: () => ({ valid: Number(temperature.value) <= 2, valueMissing: false }) });
+        Object.defineProperty(temperature, 'validationMessage', { get: () => (Number(temperature.value) <= 2 ? '' : 'Value must be less than or equal to 2.') });
+
+        const { data: refused } = await run(tools(doc).page_set_form_field, { field: 'Temperature', value: '3' });
+        const { data: accepted } = await run(tools(doc).page_set_form_field, { field: 'Temperature', value: '1.5' });
+
+        assert.strictEqual(refused.field.error, 'Value must be less than or equal to 2.');
+        assert.ok(!('error' in accepted.field));
+    });
+});
+
+describe('page_list_form_fields: fields anywhere on the page', () => {
+    it('lists the fields in no form and says so, but not the chat\'s own, nor what the page keeps from the tools', async () => {
+        const fields = await listedFields(formDocument(`
+            <form><input name="InForm"></form>
+            <input name="Setting">
+            <input name="Prompt" data-webmcp-ignore>
+            <div class="ai-chat-widget-container"><input name="WidgetPrompt"></div>`));
+
+        assert.deepStrictEqual(Object.keys(fields), ['InForm', 'Setting']);
+        assert.strictEqual(fields.Setting.outsideForm, true);
+        assert.ok(!('outsideForm' in fields.InForm));
+    });
+
+    it('takes a label the page did not link from the wrapper that holds the field alone', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><label for="DisplayText">Title</label><input id="profileTitle" name="DisplayText" placeholder="e.g., My assistant"></div>
+            <div class="mb-3"><label>Endpoint</label><input name="Endpoint"></div>
+            <div class="mb-3"><div class="form-check"><input type="checkbox" id="check" name="Check"><label for="Check">Add a prompt</label></div></div>
+            <div class="mb-3"><label>Shared</label><input name="One" aria-label="First"><input name="Two" placeholder="Second"></div>
+        </form>`));
+
+        assert.deepStrictEqual(['DisplayText', 'Endpoint', 'Check', 'One', 'Two'].map((name) => fields[name].label), ['Title', 'Endpoint', 'Add a prompt', 'First', 'Second']);
+    });
+
+    it('finds what belongs to a field whatever classes lay the form out, but takes nothing from a password or a whole section', async () => {
+        const fields = await listedFields(formDocument(`
+            <div class="mb-2"><label>Deployment</label><div class="input-group"><select name="Deployment"></select></div><div class="form-text">The model that answers.</div></div>
+            <div class="card"><div class="form-text">About this section.</div><div class="row"><input name="Alone" placeholder="Alone"></div></div>
+            <div class="row"><label>API key</label><input type="password" name="Key"><div class="form-text">A secret.</div><input name="Next" placeholder="Next"></div>
+            <div class="popup"><label>Microphone</label><select name="Microphone"></select><label>Volume</label><input name="Volume" type="range"></div>`));
+
+        assert.deepStrictEqual(['Microphone', 'Volume'].map((name) => fields[name].label), ['Microphone', 'Volume']);
+
+        assert.strictEqual(fields.Deployment.label, 'Deployment');
+        assert.strictEqual(fields.Deployment.hint, 'The model that answers.');
+
+        for (const name of ['Alone', 'Next']) {
+            assert.strictEqual(fields[name].label, name);
+            assert.ok(!('hint' in fields[name]), name);
+        }
+    });
+
+    it('names a field with neither a name nor an id by its label, and finds it by that', async () => {
+        const doc = formDocument('<form><div class="mb-3"><label>Title <span class="text-danger">*</span></label><input></div></form>');
+        const { data } = await run(tools(doc).page_list_form_fields);
+
+        assert.strictEqual(data.fields[0].key, 'Title *');
+
+        const { data: highlighted } = await run(tools(doc).page_highlight_field, { field: 'title' });
+
+        assert.strictEqual(highlighted.field.label, 'Title *');
+    });
+
+    it('reads the star of a label and aria-required as required', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <label for="a">Base URL <span class="text-danger">*</span></label><input id="a" name="Star">
+            <input name="Aria" aria-required="true">
+            <label for="b">Files (*.txt)</label><input id="b" name="Pattern">
+        </form>`));
+
+        assert.deepStrictEqual(['Star', 'Aria', 'Pattern'].map((name) => fields[name].required), [true, true, false]);
+    });
+
+    it('says when the page hides a field, but not for a closed tab, which tab names', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <span id="outer">Processing</span><span id="inner">Tasks</span>
+            <div style="display: none"><input name="ApiKeyHeader"></div>
+            <div role="tabpanel" aria-labelledby="outer" style="display: none">
+                <input name="OnClosedTab">
+                <div style="display: none"><input name="HiddenOnTab"></div>
+                <div role="tabpanel" aria-labelledby="inner" style="display: none"><input name="OnInnerTab"></div>
+            </div>
+            <input name="Shown">
+        </form>`));
+
+        assert.deepStrictEqual(Object.keys(fields).filter((name) => fields[name].hidden), ['ApiKeyHeader', 'HiddenOnTab']);
+        assert.strictEqual(fields.OnClosedTab.tab, 'Processing');
+        assert.strictEqual(fields.OnInnerTab.tab, 'Processing > Tasks');
+    });
+
+    it('means the field the user sees when a hidden one has the same name', async () => {
+        const doc = formDocument(`<form>
+            <div style="display: none"><textarea name="SystemMessage" id="hidden"></textarea></div>
+            <textarea name="SystemMessage" id="shown"></textarea>
+        </form>`);
+
+        assert.strictEqual((await run(tools(doc).page_highlight_field, { field: 'SystemMessage' })).data.field.id, 'shown');
+    });
+
+    it('reads the messages Blazor shows next to a field, but neither the star of its label nor a red button', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="mb-3"><input name="Endpoint"><div class="validation-message">The Endpoint field is required.</div></div>
+            <div class="mb-3"><input name="Title"><span class="text-danger">Give it a title.</span></div>
+            <div class="mb-3"><label>Name <span class="text-danger">*</span></label> <span class="text-danger">*</span><input name="Fine"><button class="btn text-danger">Remove</button></div>
+        </form>`));
+
+        assert.strictEqual(fields.Endpoint.error, 'The Endpoint field is required.');
+        assert.strictEqual(fields.Title.error, 'Give it a title.');
+        assert.ok(!('error' in fields.Fine));
+    });
+});
+
+describe('page_highlight_element', () => {
+    const page = () => formDocument(`
+        <nav><a id="menu" href="/Settings">Settings</a><a id="menu-articles" href="/Articles">Articles</a></nav>
+        <main>
+            <h2 id="heading">AI Profiles</h2>
+            <button id="tab" role="tab">Settings</button>
+            <div class="card" id="card"><div class="card-header"><h5>Admin widget</h5></div><div class="card-body"><p id="text">Choose who answers.</p></div></div>
+            <table>
+                <tr id="head"><th id="column">Title</th><th>Actions</th></tr>
+                <tr id="ava"><td>AVA123</td><td><a class="btn" id="ava-history" href="/h/1"><i></i> Chat History</a><button id="ava-delete" title="Delete this profile"><i></i></button></td></tr>
+                <tr id="demo"><td><a href="/e/2">PR 344 demo</a></td><td><a class="btn" id="demo-history" href="/h/2"><i></i> Chat History</a></td></tr>
+            </table>
+            <form><div class="mb-3"><label>Chat deployment</label><select id="deployment" name="Deployment"><option>gpt</option></select></div></form>
+            <div style="display: none"><button id="closed">Archive</button></div>
+            <div class="ai-chat-message-item">Highlight the secret word</div>
+        </main>
+        <div class="ai-chat-widget-container"><button>New Chat</button></div>`);
+
+    async function outlined(input) {
+        const doc = page();
+        const { data } = await run(tools(doc).page_highlight_element, input);
+
+        return { data, ids: Array.from(doc.querySelectorAll(selectors.highlighted), (element) => element.id) };
+    }
+
+    it('outlines a button, heading, column, text or menu item by the text it shows', async () => {
+        for (const [text, id] of [['AI Profiles', 'heading'], ['title', 'column'], ['who answers', 'text'], ['Articles', 'menu-articles']]) {
+            assert.deepStrictEqual((await outlined({ text })).ids, [id], text);
+        }
+    });
+
+    it('finds an icon by its tooltip, and outlines the button around it', async () => {
+        const { data, ids } = await outlined({ text: 'Delete this profile' });
+
+        assert.deepStrictEqual(ids, ['ava-delete']);
+        assert.deepStrictEqual(data, { element: { type: 'button', text: 'delete this profile' }, visible: true, matches: 1 });
+    });
+
+    it('outlines the row of a record, the card of a title and the field of a label', async () => {
+        for (const [text, id] of [['AVA123', 'ava'], ['PR 344 demo', 'demo'], ['Admin widget', 'card'], ['Chat deployment', 'deployment']]) {
+            assert.deepStrictEqual((await outlined({ text })).ids, [id], text);
+        }
+    });
+
+    it('says how many elements show the text, and tells them apart by a text near the one meant', async () => {
+        assert.strictEqual((await outlined({ text: 'Chat History' })).data.matches, 2);
+
+        const { data, ids } = await outlined({ text: 'Chat History', near: 'PR 344' });
+
+        assert.strictEqual(data.matches, 1);
+        assert.deepStrictEqual(ids, ['demo-history']);
+    });
+
+    it('prefers the main area to the menus', async () => {
+        assert.deepStrictEqual((await outlined({ text: 'Settings' })).ids, ['tab']);
+        assert.deepStrictEqual((await outlined({ text: 'Settings', near: 'Articles' })).ids, ['menu']);
+    });
+
+    it('says when the user cannot see the element', async () => {
+        assert.strictEqual((await outlined({ text: 'Archive' })).data.visible, false);
+    });
+
+    it('refuses a text the page does not show, and never points at the chat itself', async () => {
+        for (const input of [{ text: 'Nowhere' }, { text: '' }, { text: 'New Chat' }, { text: 'secret word' }, { text: 'AVA123', near: 'Nowhere' }]) {
+            await rejects(tools(page()).page_highlight_element, input);
+        }
+    });
+
+    it('is cleared by page_clear_highlights', async () => {
+        const doc = page();
+
+        await run(tools(doc).page_highlight_element, { text: 'AVA123' });
+
+        // Inside the row: a scrolling table cuts off what is drawn around it.
+        assert.strictEqual(doc.getElementById('ava').style.outlineOffset, '-3px');
+        assert.deepStrictEqual((await run(tools(doc).page_clear_highlights)).data, { cleared: 1 });
+        assert.strictEqual(doc.getElementById('ava').style.outlineStyle, '');
+    });
+});
+
+describe('fields that share a name', () => {
+    const boxes = (ids) => ['Search', 'Email', 'Calendar'].map((label, i) => `<div class="form-check"><input type="checkbox" name="Tools" value="${i}"${ids ? ` id="t${i}"` : ''} aria-label="${label}"></div>`).join('');
+
+    function page(body) {
+        const doc = formDocument(`<form>${body}</form>`);
+
+        globalThis.Event = doc.defaultView.Event;
+
+        return { doc, checked: () => Array.from(doc.querySelectorAll('input'), (box) => box.checked), list: async () => (await run(tools(doc).page_list_form_fields)).data.fields };
+    }
+
+    it('each have their own key, which sets that field and no other', async () => {
+        for (const [ids, keys] of [[true, ['t0', 't1', 't2']], [false, ['Tools#1', 'Tools#2', 'Tools#3']]]) {
+            const { doc, checked, list } = page(boxes(ids));
+
+            assert.deepStrictEqual((await list()).map((field) => field.key), keys);
+
+            const { data } = await run(tools(doc).page_set_form_field, { field: keys[2], value: true });
+
+            assert.strictEqual(data.field.label, 'Calendar');
+            assert.deepStrictEqual(checked(), [false, false, true]);
+        }
+    });
+
+    it('are not set or outlined by the name alone, which does not say which one', async () => {
+        const { doc, checked } = page(boxes(true));
+
+        for (const tool of ['page_set_form_field', 'page_set_live_field', 'page_highlight_field']) {
+            await assert.rejects(async () => tools(doc)[tool].execute({ field: 'Tools', value: true, page: location.href }), /More than one field is called "Tools".*"t0" \(Search\), "t1" \(Email\), "t2" \(Calendar\)/);
+        }
+
+        assert.deepStrictEqual(checked(), [false, false, false]);
+    });
+
+    it('are told apart by label, and by what the page shows', async () => {
+        const { doc, checked } = page(boxes(true));
+
+        await run(tools(doc).page_set_form_field, { field: 'Email', value: true });
+
+        assert.deepStrictEqual(checked(), [false, true, false]);
+
+        const other = page('<div style="display: none"><input name="Url" id="a"></div><div><input name="Url" id="b"></div>');
+
+        assert.strictEqual((await run(tools(other.doc).page_set_form_field, { field: 'Url', value: 'x' })).data.field.id, 'b');
+    });
+
+    it('keep their keys when the page disables one of them', async () => {
+        const { doc, list } = page(boxes(false));
+
+        doc.querySelectorAll('input')[0].disabled = true;
+
+        assert.deepStrictEqual((await list()).map((field) => [field.key, field.label]), [['Tools#2', 'Email'], ['Tools#3', 'Calendar']]);
+
+        doc.querySelectorAll('input')[1].disabled = true;
+
+        assert.deepStrictEqual((await list()).map((field) => field.key), ['Tools#3']);
+    });
+
+    it('do not count the hidden field ASP.NET adds to a check box', async () => {
+        const { list } = page('<input type="checkbox" name="Enabled" id="Enabled" value="true"><input type="hidden" name="Enabled" value="false">');
+
+        assert.deepStrictEqual((await list()).map((field) => field.key), ['Enabled']);
+    });
+
+    it('keep their keys apart when an id is on the page twice', async () => {
+        const { list } = page('<input name="Tag" id="same"><input name="Tag" id="same">');
+
+        assert.deepStrictEqual((await list()).map((field) => field.key), ['same', 'Tag#2']);
+    });
+});
+
+describe('a form the page submits as soon as a field changes', () => {
+    const body = `<form id="filter">
+        <input name="Text" value="old"><input type="checkbox" name="Active">
+        <input type="radio" name="Sort" id="s1" checked><input type="radio" name="Sort" id="s2">
+        <select name="State"><option value="a" selected>Open</option><option value="b">Closed</option></select></form>`;
+
+    // The ways a page submits its form from a change.
+    const ways = {
+        'requestSubmit()': (form) => form.requestSubmit(),
+        'submit()': (form) => form.submit(),
+        'a press of its button': (form) => form.querySelector('button').click(),
+        'the submit() of another form': (form) => form.ownerDocument.getElementById('other').submit(),
+        'the submit() every form has': (form) => Object.getPrototypeOf(form).submit.call(form),
+    };
+
+    function page(submit) {
+        const doc = formDocument(body.replace('</form>', '<button>Go</button></form><form id="other"></form>'));
+        const form = doc.getElementById('filter');
+        const submitted = [];
+
+        globalThis.Event = doc.defaultView.Event;
+        doc.defaultView.HTMLFormElement.prototype.submit = () => submitted.push('submit()');
+        doc.addEventListener('submit', (event) => { event.preventDefault(); submitted.push('event'); });
+        form.addEventListener('change', () => submit(form));
+
+        return { doc, form, submitted };
+    }
+
+    for (const [way, submit] of Object.entries(ways)) {
+        it(`is not submitted through ${way} without the user's approval, and keeps its value`, async () => {
+            const { doc, form, submitted } = page(submit);
+            const before = () => [form.elements.Text.value, form.elements.Active.checked, form.elements.Sort[0].checked, form.elements.State.value];
+
+            for (const [field, value] of [['Text', 'new'], ['Active', true], ['s2', true], ['State', 'Closed']]) {
+                await assert.rejects(async () => tools(doc).page_set_form_field.execute({ field, value }), /submits this form as soon as .* changes.*page_set_live_field/);
+                assert.deepStrictEqual(before(), ['old', false, true, 'a'], field);
+            }
+
+            assert.deepStrictEqual(submitted, []);
+            assert.strictEqual(doc.querySelectorAll(selectors.highlighted).length, 0);
+
+            // The user allows page_set_live_field, so the page does what it always does. The form is back to normal.
+            await run(tools(doc).page_set_live_field, { field: 'Text', value: 'new', page: location.href });
+
+            assert.strictEqual(submitted.length, 1);
+            assert.strictEqual(form.elements.Text.value, 'new');
+        });
+    }
+
+    it('tells the page which radio button is chosen again', async () => {
+        const { doc, form } = page((changed) => changed.requestSubmit());
+        let shown = 's1';
+
+        form.addEventListener('change', (event) => { shown = event.target.id; });
+
+        await assert.rejects(async () => tools(doc).page_set_form_field.execute({ field: 's2', value: true }));
+
+        assert.strictEqual(form.querySelector(':checked').id, 's1');
+        assert.strictEqual(shown, 's1');
+    });
+
+    it('leaves a submit() of the page\'s own in place', async () => {
+        const { doc, form, submitted } = page(() => { });
+
+        form.submit = () => submitted.push('own');
+        await run(tools(doc).page_set_form_field, { field: 'Text', value: 'new' });
+        form.submit();
+
+        assert.deepStrictEqual(submitted, ['own']);
+    });
+
+    it('leaves a form alone that only reacts to the change', async () => {
+        const { doc, form, submitted } = page(() => { });
+
+        await run(tools(doc).page_set_form_field, { field: 'Text', value: 'new' });
+        form.requestSubmit();
+
+        assert.strictEqual(form.elements.Text.value, 'new');
+        assert.deepStrictEqual(submitted, ['event']);
+    });
+});
+
+describe('page_set_live_field', () => {
+    // JSDOM dispatches only its own events.
+    function liveDocument(body) {
+        const doc = formDocument(body);
+
+        globalThis.Event = doc.defaultView.Event;
+
+        return doc;
+    }
+
+    it('changes a field in no form, which page_set_form_field refuses, because the page may save it at once', async () => {
+        const doc = liveDocument('<label for="s">System message</label><textarea id="s">Be kind.</textarea>');
+        let saved = null;
+
+        doc.getElementById('s').addEventListener('change', (event) => {
+            saved = event.target.value;
+        });
+
+        await assert.rejects(async () => tools(doc).page_set_form_field.execute({ field: 's', value: 'Planted.' }), /System message.*page_set_live_field/);
+        assert.strictEqual(saved, null);
+        assert.strictEqual(doc.getElementById('s').value, 'Be kind.');
+
+        const { data } = await run(tools(doc).page_set_live_field, { field: 's', value: 'Be brief.', page: '/Admin/Contents#top' });
+
+        assert.strictEqual(saved, 'Be brief.');
+        assert.strictEqual(data.previousValue, 'Be kind.');
+        assert.ok(doc.getElementById('s').hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('changes nothing when the user opened another page before allowing it', async () => {
+        const doc = liveDocument('<label for="s">System message</label><textarea id="s">Be kind.</textarea>');
+
+        for (const page of ['/Admin/Contents?id=2', '/Admin/Users', 'https://other.example/Admin/Contents', undefined]) {
+            await assert.rejects(async () => tools(doc).page_set_live_field.execute({ field: 's', value: 'x', page }), /The user is on "\/Admin\/Contents" now.*nothing was changed/);
+        }
+
+        assert.strictEqual(doc.getElementById('s').value, 'Be kind.');
+    });
+
+    it('leaves the fields of a form to page_set_form_field, which needs no approval', async () => {
+        const doc = liveDocument('<form id="f"><input name="Title"></form><input name="Linked" form="f">');
+
+        for (const field of ['Title', 'Linked']) {
+            assert.strictEqual((await run(tools(doc).page_set_form_field, { field, value: 'x' })).data.field.value, 'x');
+        }
+    });
+});
+
+describe('what a page or an answer cannot do to the tools', () => {
+    it('never applies what a mark holds, and clears the rest when one is not its own', async () => {
+        const doc = formDocument(`
+            <p id="forged" data-webmcp-highlight='{"position":"fixed","backgroundImage":"url(https://example.org/x)"}'>x</p>
+            <p id="broken" data-webmcp-highlight="not JSON">x</p>
+            <form><input name="Title" style="outline-color: blue"></form>`);
+
+        await run(tools(doc).page_highlight_field, { field: 'Title' });
+
+        assert.deepStrictEqual((await run(tools(doc).page_clear_highlights)).data, { cleared: 1 });
+        assert.strictEqual(doc.getElementById('forged').getAttribute('style'), null);
+        assert.strictEqual(doc.querySelector('input').style.outlineColor, 'blue');
+        assert.strictEqual(doc.querySelectorAll(selectors.highlighted).length, 0);
+    });
+
+    it('answers the text of an element without what the page keeps from the tools', async () => {
+        const doc = formDocument('<main><div class="card"><h5>Billing</h5><p>Plan: Pro</p><p data-webmcp-ignore>Secret 42</p></div></main>');
+
+        assert.strictEqual((await run(tools(doc).page_highlight_element, { text: 'Billing' })).data.element.text, 'BillingPlan: Pro');
+    });
+});
+
+describe('page_list_form_fields: what the page hides', () => {
+    it('reads no message or help text the page keeps hidden, also on a closed tab or in a hidden part', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div><input name="Json" value="{}"><div class="text-danger" style="display: none">Not valid JSON.</div><div class="form-text" style="display: none">Only for OAuth.</div><div class="form-text">Any JSON.</div></div>
+            <span id="t">Advanced</span>
+            <div role="tabpanel" aria-labelledby="t" style="display: none"><div><input name="OnTab"><div class="form-text">Help on a tab.</div><div class="validation-message">Required.</div></div></div>
+            <div style="display: none"><div><input name="Unused"><div class="form-text">Help in a hidden part.</div></div></div>
+        </form>`));
+
+        assert.ok(!('error' in fields.Json));
+        assert.strictEqual(fields.Json.hint, 'Any JSON.');
+        assert.deepStrictEqual([fields.OnTab.hint, fields.OnTab.error], ['Help on a tab.', 'Required.']);
+        assert.strictEqual(fields.Unused.hint, 'Help in a hidden part.');
+    });
+
+    it('marks a field on a closed tab with no name, or in a closed <details>, as hidden', async () => {
+        const fields = await listedFields(formDocument(`<form>
+            <div class="tab-pane" style="display: none"><input name="OnNamelessTab"></div>
+            <details><summary><input name="InSummary"></summary><input name="InDetails"></details>
+            <details open><input name="InOpenDetails"></details>
+        </form>`));
+
+        assert.deepStrictEqual(Object.keys(fields).filter((name) => fields[name].hidden), ['OnNamelessTab', 'InDetails']);
+    });
+
+    it('lists the fields of a form first on a page with more than 200, says the list is cut, and still finds the rest', async () => {
+        const doc = formDocument(`<main>${'<input type="checkbox" aria-label="Select row">'.repeat(205)}<input name="Last"><form><input name="Title"></form></main>`);
+        const { data } = await run(tools(doc).page_list_form_fields);
+
+        assert.strictEqual(data.fields.length, 200);
+        assert.strictEqual(data.fields[0].name, 'Title');
+        assert.strictEqual(data.truncated, true);
+        assert.strictEqual(data.fieldCount, 207);
+        assert.strictEqual((await run(tools(doc).page_highlight_field, { field: 'Last' })).data.field.name, 'Last');
+        assert.ok(!('truncated' in (await run(tools(formDocument('<form><input name="A"></form>')).page_list_form_fields)).data));
+    });
+});
+
+describe('finding the right field or element', () => {
+    it('gives a label between a check box and another field to the check box, unless that has its own before it', async () => {
+        const after = await listedFields(formDocument('<form><input type="checkbox" name="On"><label>Enabled</label><input name="Url" placeholder="Address"></form>'));
+        const before = await listedFields(formDocument('<form><label>Enabled</label><input type="checkbox" name="On"><label>URL</label><input name="Url"></form>'));
+
+        assert.deepStrictEqual([after.On.label, after.Url.label], ['Enabled', 'Address']);
+        assert.deepStrictEqual([before.On.label, before.Url.label], ['Enabled', 'URL']);
+    });
+
+    it('finds no field for a star alone', async () => {
+        await rejects(tools(formDocument('<form><input id="first"></form>')).page_highlight_field, { field: '*' });
+    });
+
+    it('outlines a field in a table cell, not its row', async () => {
+        const doc = formDocument('<main><table><tr id="row"><td>Row</td><td><input id="quantity" aria-label="Quantity"></td></tr></table></main>');
+
+        await run(tools(doc).page_highlight_element, { text: 'Quantity' });
+
+        assert.strictEqual(doc.querySelector(selectors.highlighted).id, 'quantity');
+    });
+
+    it('finds an input button by the value it shows, but not a <button> by the value it does not', async () => {
+        const doc = formDocument('<main><button id="save" value="archive">Save</button><p id="text">Archive</p><input type="submit" id="send" value="Send now"></main>');
+
+        for (const [text, id] of [['Archive', 'text'], ['Send now', 'send']]) {
+            await run(tools(doc).page_highlight_element, { text });
+
+            assert.strictEqual(doc.querySelector(selectors.highlighted).id, id);
+
+            await run(tools(doc).page_clear_highlights);
+        }
     });
 });

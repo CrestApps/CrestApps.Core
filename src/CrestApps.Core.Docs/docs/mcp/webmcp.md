@@ -16,7 +16,7 @@ CrestApps uses only that standard API, in both directions:
 | Part | What it does |
 | --- | --- |
 | **Your AI tools as WebMCP tools** | Registers the AI tools and tool instances you select with `document.modelContext`. Calling one posts to your application, which runs the tool as the signed-in user. Any WebMCP agent can find and run them. |
-| **Page tools** | Registers tools that read the page, list its links, open another page of the site, and read and fill its forms. |
+| **Page tools** | Registers tools that read the page, list its links, open another page of the site, read and fill its fields, and outline anything on the page to show the user what the agent means. |
 | **The AI chat as a WebMCP agent** | Lets the CrestApps AI chat discover and run **every** WebMCP tool the page exposes, whoever registered it: your page tools, tools your own scripts register, a third-party script's tools, or a frame's tools shared with `exposedTo`. Only for the AI profiles that allow it. |
 
 There are two parts to install:
@@ -182,8 +182,35 @@ registration.abort();
 | `page_read_content` | Yes | What the page shows in `main` (or `[role="main"]`, else the body): its text, one line per block and cut to 8,000 characters, and up to 10 tables as caption, headers and the first 50 rows (cells cut to 300 characters), each marked `[table N]` in the text. Form fields show what they hold next to their labels (a list's chosen option, `[x]` or `[ ]` for a check box, values cut to 500 characters); hidden, disabled, password, file and button fields and the antiforgery token show nothing. Menus, scripts, hidden parts, the chat and anything marked `data-webmcp-ignore` are left out. `truncated` says whether something was cut. |
 | `page_list_links` | Yes | Up to 200 same-origin links in `nav`, `header`, `aside` and `[role="navigation"]`, with their text. An optional `filter` keeps the links whose text contains it. |
 | `page_navigate` | No | Opens a same-origin address: a path that starts with `/`, or a full address on the site. Before it opens the page, it asks the site with a `HEAD` request whether the page exists. A bare relative path such as `ArticlesAdmin`, which is usually a guess, a page the site answers with 404 or 410, other origins and script addresses are refused with a message that tells the agent to call `page_list_links`. A page that refuses `HEAD` (405) or sends elsewhere is opened as asked. It answers first and opens the page a moment later (`navigateDelayMs`, 400 ms by default), so a chat that called it gets the result; an [AG-UI run](../core/ag-ui.md#runs-that-continue-on-the-next-page) then ends its turn, and the chat on the next page continues it with that page's tools. |
-| `page_list_form_fields` | Yes | Up to 200 form fields: name, id, label, type, value (cut to 2,000 characters), required and, for lists, the choices. Hidden, password, file, button and disabled fields and the antiforgery token are left out. |
-| `page_set_form_field` | No | Puts a value into one listed field, found by name, id or label, and raises `input` and `change`. For a list, the value is a choice's value or text. It never submits the form. It answers the field as it is now and its `previousValue`, so an agent can undo the change. |
+| `page_list_form_fields` | Yes | Up to 200 fields, in a form or not: key, name, id, label, type, value (cut to 2,000 characters), required, for lists the choices, and [what each field expects](#what-a-field-expects). Hidden, password, file, button and disabled fields, the antiforgery token, the chat's own fields and those marked `data-webmcp-ignore` are left out. On a page with more fields, the ones in a form come first, `truncated` is `true`, `fieldCount` says how many there are, and the other tools still find the rest by name, id or label. |
+| `page_set_form_field` | No | Puts a value into one listed field, found by its key, name, id or label, and raises `input` and `change`. Each field has its own `key`: its name, or its id when other fields share the name, as the check boxes of a group do. A name or label several visible fields share is refused, with the keys to choose from. For a list, the value is a choice's value or text. It never submits the form. It refuses a field in no form, which `page_set_live_field` sets. When the page submits a form as soon as the field changes, the submit is stopped, the value is put back, and the agent is sent to `page_set_live_field` too. It outlines the field in red, as `page_highlight_field` does but without scrolling, so the user sees what to review before saving. It answers the field as it is now, with its `error` when the page refuses the new value, and its `previousValue`, so an agent can undo the change. |
+| `page_set_live_field` | No | Does the same for a field in no form, or in a form the page submits as soon as a field changes. The page may apply such a change at once, as a settings panel that saves each change or a filter does. It changes nothing when the user has opened another page than the one the call names (`page`) before allowing it. The tool is therefore marked `consequentialHint`: each call waits for the user's **Allow** or **Deny**, unless the profile allows consequential page tools (see [Annotations](#annotations)). |
+| `page_highlight_field` | Yes | Outlines one listed field, found by its key, name, id or label, in red and scrolls it into view, so the user sees which field the agent explains or asks about. It sets the outline as inline style, so the page needs no stylesheet, and marks the field with `data-webmcp-highlight`. It never focuses the field, changes its value or raises events. It answers the field and `visible`, which is `false` when the field is in a closed part of the page, such as another tab, so the agent tells the user where to find it, by the field's `tab` when it has one; the outline shows once that part opens. The outline stays until `page_clear_highlights` removes it. |
+| `page_highlight_element` | Yes | Outlines anything else the page shows, found by its text, its tooltip or its name for screen readers (`text`): a button, link, menu item, tab, heading, card, table row, list item or any other text. A text in a table cell outlines its row, unless it is a button's or a field's; the title of a card outlines the card, and a label its field. An exact match wins over one that contains the text, what the user sees over what is hidden, and the main area over the menus. `matches` says how many elements fit equally well, and `near`, a text close to the one meant, such as the name of the record in the same row, tells them apart. It answers the element's type and text, `visible` and `tab`. The chat itself and anything marked `data-webmcp-ignore` are never outlined, nor is their text answered. |
+| `page_clear_highlights` | Yes | Removes every outline the page tools drew, puts back the outline each element had before, and answers how many it cleared. |
+
+:::warning[A page that saves a form by itself]
+
+`page_set_form_field` stops a form that submits itself while the field changes. It cannot see a page that saves another way, or later: with a request from its script, after a delay, or when the field loses the focus. On such a page the agent's change is saved **without asking the user**. Add `data-webmcp-ignore` to those fields, or take them out of the form, so that only `page_set_live_field`, which waits for **Allow** or **Deny**, sets them.
+
+:::
+
+### What a field expects
+
+`page_list_form_fields` also tells the agent what each field expects, so it explains a field from the page's own help text and fills in values the page accepts. `label` is the label the page links to the field, else the one in the field's own wrapper. `required` is also `true` for `aria-required` and for a label with a star (`*`). Each of these is present only when it applies:
+
+| Member | What it holds |
+| --- | --- |
+| `hint` | The help text, cut to 500 characters: the elements the field names in `aria-describedby`; else, for a check box, the `.form-text` or `.hint` in its `.form-check` or right after it; else the one in the closest element around the field that holds no other field, whatever its classes, so a hint never attaches to the wrong field. Help the page hides at the time is left out. The tooltips in the field's label and the field's own `title` are added. |
+| `min`, `max`, `step`, `minLength`, `maxLength`, `pattern` | The limits the field's attributes set. |
+| `multiple` | `true` for a list that allows several choices. |
+| `error` | Why the page refuses the value: the browser's own check (except an empty required field, which `required` already says), ASP.NET's validation message (`data-valmsg-for`), Blazor's (`.validation-message`) or a `.text-danger` message in the field's own wrapper, or Bootstrap's `.invalid-feedback` next to a field marked invalid. A message the page renders but keeps hidden is left out. |
+| `tab` | The name of the tab the field is on, so the agent can tell the user which tab to open; `Processing > Tasks` for a tab inside another. Tabs need the standard markup: a panel with `role="tabpanel"` or `.tab-pane`, and `aria-labelledby` on it, or `aria-controls`, `data-bs-target` or `href` on its tab. |
+| `hidden` | `true` when the page hides the field for another reason than a closed tab with a name, usually because another choice does not need it, or because it is in a closed `<details>`. The description tells the model not to fill it in. |
+| `outsideForm` | `true` for a field in no form, whose change the page may apply at once. `page_set_live_field` sets it, after the user allows it. |
+| `optionCount` | How many choices a list has, when it has more than 50. Only the first 50 and the chosen ones are listed; `page_set_form_field` still accepts any of them. |
+
+The tool's description tells the model to ask the user before it sets a value outside a field's limits. Help text is page text: it reaches the model as data, like labels and values.
 
 ## The AI chat as a WebMCP agent
 
@@ -195,7 +222,7 @@ With `AddPageTools<THub>()`, the AI chat acts as a WebMCP agent for the browser 
 4. `WebMcpPageToolRegistryProvider`, an `IToolRegistryProvider`, adds one `WebMcpPageToolFunction` per page tool when the chat session's profile has `WebMcpProfileSettings.AllowPageTools` set.
 5. When the model calls a page tool, `HubWebMcpPageToolClient<THub>` invokes `ExecutePageTool` on the connection with SignalR client results. The tab runs the tool with `executeTool()` and returns `{ text, isError }`, which the server waits for up to `WebMcpPageToolOptions.ToolCallTimeout` (60 seconds by default).
 
-In an [AG-UI run](../core/ag-ui.md), the chat shows each page tool call and its result as it happens.
+In an [AG-UI run](../core/ag-ui.md), the chat shows each page tool call and its result as it happens. While something on the page is outlined, an answer that pointed at it (`page_highlight_field`, `page_highlight_element`) or filled in a field (`page_set_form_field`, `page_set_live_field`) shows one **Clear highlight** button (`aguiClearHighlightLabel` in the chat configuration), which runs `page_clear_highlights` in the tab without asking the agent. The button goes away once nothing is outlined, whoever removed the outlines.
 
 ### Why a page tool failed
 
@@ -251,7 +278,8 @@ Both sample hosts have a **WebMCP Playground** page (`/webmcp/playground`) for c
 - The server checks the user, `IWebMcpAccessEvaluator`, `WebMcpOptions` and `IAIToolAccessEvaluator` on every list and every call. The script's list only decides what is registered in the browser.
 - Calls need the antiforgery token, so another site cannot make the user's browser call a tool.
 - A browser agent acts as the signed-in user. Give agents only the tools you would let the user run, and prefer read-only tools.
-- Page tools never submit forms and never leave the site, so the user reviews and saves what an agent changes.
+- Page tools never submit forms and never leave the site, so the user reviews and saves what an agent changes. A field in no form may be saved as soon as it changes, so the agent changes it only with `page_set_live_field`, which waits for the user's approval. Mark fields an agent must not read or change with `data-webmcp-ignore`.
+- Text an agent reads from a page may be written by others, such as the name of a record. Every page tool that answers such text is marked `untrustedContentHint`.
 - Page tools only reach the completions of messages sent from the same connection, and only for profiles that allow them. A profile that allows page tools lets the model run any tool the page exposes, including a third-party script's, so allow them only on profiles used on pages whose scripts you trust.
 - Tools marked `consequentialHint` wait for the user's approval in an AG-UI run, or need a second opt-in, and results marked `untrustedContentHint` reach the model as data.
 - Frames on other origins reach the chat only when the page allows them with `allow="tools"` and you list their origin in `pageToolOrigins`.

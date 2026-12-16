@@ -120,29 +120,29 @@
             {
                 <!-- Profile-style tabbed form -->
                 <ul class="nav nav-tabs mt-3" role="tablist">
-                    <li class="nav-item">
-                        <button type="button" class="nav-link @(_activeTab == "basic" ? "active" : "")" @onclick='() => _activeTab = "basic"'>Basic Info</button>
+                    <li class="nav-item" role="presentation">
+                        <button type="button" id="tab-basic" role="tab" aria-controls="tab-panel-basic" aria-selected="@(_activeTab == "basic" ? "true" : "false")" class="nav-link @(_activeTab == "basic" ? "active" : "")" @onclick='() => _activeTab = "basic"'>Basic Info</button>
                     </li>
-                    <li class="nav-item">
-                        <button type="button" class="nav-link @(_activeTab == "params" ? "active" : "")" @onclick='() => _activeTab = "params"'>AI Parameters</button>
+                    <li class="nav-item" role="presentation">
+                        <button type="button" id="tab-params" role="tab" aria-controls="tab-panel-params" aria-selected="@(_activeTab == "params" ? "true" : "false")" class="nav-link @(_activeTab == "params" ? "active" : "")" @onclick='() => _activeTab = "params"'>AI Parameters</button>
                     </li>
-                    <li class="nav-item">
-                        <button type="button" class="nav-link @(_activeTab == "capabilities" ? "active" : "")" @onclick='() => _activeTab = "capabilities"'>Capabilities</button>
+                    <li class="nav-item" role="presentation">
+                        <button type="button" id="tab-capabilities" role="tab" aria-controls="tab-panel-capabilities" aria-selected="@(_activeTab == "capabilities" ? "true" : "false")" class="nav-link @(_activeTab == "capabilities" ? "active" : "")" @onclick='() => _activeTab = "capabilities"'>Capabilities</button>
                     </li>
-                    <li class="nav-item">
-                        <button type="button" class="nav-link @(_activeTab == "knowledge" ? "active" : "")" @onclick='() => _activeTab = "knowledge"'>Knowledge</button>
+                    <li class="nav-item" role="presentation">
+                        <button type="button" id="tab-knowledge" role="tab" aria-controls="tab-panel-knowledge" aria-selected="@(_activeTab == "knowledge" ? "true" : "false")" class="nav-link @(_activeTab == "knowledge" ? "active" : "")" @onclick='() => _activeTab = "knowledge"'>Knowledge</button>
                     </li>
-                    <li class="nav-item">
-                        <button type="button" class="nav-link @(_activeTab == "processing" ? "active" : "")" @onclick='() => _activeTab = "processing"'>Data Processing &amp; Metrics</button>
+                    <li class="nav-item" role="presentation">
+                        <button type="button" id="tab-processing" role="tab" aria-controls="tab-panel-processing" aria-selected="@(_activeTab == "processing" ? "true" : "false")" class="nav-link @(_activeTab == "processing" ? "active" : "")" @onclick='() => _activeTab = "processing"'>Data Processing &amp; Metrics</button>
                     </li>
-                    <li class="nav-item">
-                        <button type="button" class="nav-link @(_activeTab == "settings" ? "active" : "")" @onclick='() => _activeTab = "settings"'>Settings</button>
+                    <li class="nav-item" role="presentation">
+                        <button type="button" id="tab-settings" role="tab" aria-controls="tab-panel-settings" aria-selected="@(_activeTab == "settings" ? "true" : "false")" class="nav-link @(_activeTab == "settings" ? "active" : "")" @onclick='() => _activeTab = "settings"'>Settings</button>
                     </li>
                 </ul>
 
                 <div class="p-3 border border-top-0 rounded-bottom">
                     <!-- Basic Info -->
-                    <div style="display: @(_activeTab == "basic" ? "block" : "none")">
+                    <div id="tab-panel-basic" role="tabpanel" aria-labelledby="tab-basic" style="display: @(_activeTab == "basic" ? "block" : "none")">
                         <div class="mb-3">
                             <label class="form-label">Profile type</label>
                             <select class="form-select" value="@_model.ProfileType" @onchange="OnProfileTypeChanged">
@@ -387,7 +387,7 @@
                     </div>
 
                     <!-- AI Parameters -->
-                    <div style="display: @(_activeTab == "params" ? "block" : "none")">
+                    <div id="tab-panel-params" role="tabpanel" aria-labelledby="tab-params" style="display: @(_activeTab == "params" ? "block" : "none")">
                         @if (_model.AvailablePromptTemplates.Count > 0)
                         {
                             <div class="mb-3">
@@ -479,7 +479,7 @@
                     </div>
 
                     <!-- Capabilities -->
-                    <div style="display: @(_activeTab == "capabilities" ? "block" : "none")">
+                    <div id="tab-panel-capabilities" role="tabpanel" aria-labelledby="tab-capabilities" style="display: @(_activeTab == "capabilities" ? "block" : "none")">
                         <h6 class="mb-2 border-bottom pb-2"><i class="fa-solid fa-robot"></i> AI Agents</h6>
                         @foreach (var agent in _model.AvailableAgents)
                         {
@@ -522,7 +522,7 @@
                     </div>
 
                     <!-- Knowledge -->
-                    <div style="display: @(_activeTab == "knowledge" ? "block" : "none")">
+                    <div id="tab-panel-knowledge" role="tabpanel" aria-labelledby="tab-knowledge" style="display: @(_activeTab == "knowledge" ? "block" : "none")">
                         <div class="mb-3"><div class="form-check form-switch"><InputCheckbox class="form-check-input" @bind-Value="_model.EnableUserMemory" /><label class="form-check-label">Enable user memory</label></div><div class="form-text">Store and recall user conversation history for personalized responses.</div></div>
                         <h6 class="mb-2 border-bottom pb-2"><i class="fa-solid fa-database"></i> Data Source</h6>
                         <div class="mb-3">
@@ -581,7 +581,7 @@
                     </div>
 
                     <!-- Data Processing & Metrics -->
-                    <div style="display: @(_activeTab == "processing" ? "block" : "none")">
+                    <div id="tab-panel-processing" role="tabpanel" aria-labelledby="tab-processing" style="display: @(_activeTab == "processing" ? "block" : "none")">
                         <div class="mb-3"><div class="form-check form-switch"><InputCheckbox class="form-check-input" @bind-Value="_model.EnableDataExtraction" /><label class="form-check-label">Enable data extraction</label></div><div class="form-text">Run AI-powered extraction on conversation messages to populate structured fields.</div></div>
                         @if (_model.EnableDataExtraction)
                         {
@@ -654,7 +654,7 @@
                     </div>
 
                     <!-- Settings -->
-                    <div style="display: @(_activeTab == "settings" ? "block" : "none")">
+                    <div id="tab-panel-settings" role="tabpanel" aria-labelledby="tab-settings" style="display: @(_activeTab == "settings" ? "block" : "none")">
                         <div class="mb-3"><div class="form-check form-switch"><InputCheckbox class="form-check-input" @bind-Value="_model.IsRemovable" /><label class="form-check-label">Removable</label></div><div class="form-text">Allow profiles created from this template to be deleted.</div></div>
                         <div class="mb-3"><div class="form-check form-switch"><InputCheckbox class="form-check-input" @bind-Value="_model.LockSystemMessage" /><label class="form-check-label">Lock system message</label></div><div class="form-text">Prevent modification of the system message after creation.</div></div>
 

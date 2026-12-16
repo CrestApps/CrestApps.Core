@@ -2129,6 +2129,9 @@ window.chatInteractionManager = function () {
                     this.chatContainer = document.querySelector(config.chatContainerElementSelector);
                     this.placeholder = document.querySelector(config.placeholderElementSelector);
 
+                    // The page tools list the settings of the interaction, not the box the user types its messages in.
+                    this.inputElement?.setAttribute('data-webmcp-ignore', '');
+
                     const itemId = this.getItemId();
                     if (itemId) {
                         this.loadInteraction(itemId);

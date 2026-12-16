@@ -52,18 +52,18 @@
     <div class="row">
         <div class="col-12">
             <ul class="nav nav-tabs" role="tablist">
-                <li class="nav-item">
-                    <button type="button" class="nav-link @(_activeTab == "settings" ? "active" : "")" @onclick='() => _activeTab = "settings"'>Settings</button>
+                <li class="nav-item" role="presentation">
+                    <button type="button" id="tab-settings" role="tab" aria-controls="tab-panel" aria-selected="@(_activeTab == "settings" ? "true" : "false")" class="nav-link @(_activeTab == "settings" ? "active" : "")" @onclick='() => _activeTab = "settings"'>Settings</button>
                 </li>
-                <li class="nav-item">
-                    <button type="button" class="nav-link @(_activeTab == "kb" ? "active" : "")" @onclick='() => _activeTab = "kb"'>Knowledge</button>
+                <li class="nav-item" role="presentation">
+                    <button type="button" id="tab-kb" role="tab" aria-controls="tab-panel" aria-selected="@(_activeTab == "kb" ? "true" : "false")" class="nav-link @(_activeTab == "kb" ? "active" : "")" @onclick='() => _activeTab = "kb"'>Knowledge</button>
                 </li>
-                <li class="nav-item">
-                    <button type="button" class="nav-link @(_activeTab == "capabilities" ? "active" : "")" @onclick='() => _activeTab = "capabilities"'>Capabilities</button>
+                <li class="nav-item" role="presentation">
+                    <button type="button" id="tab-capabilities" role="tab" aria-controls="tab-panel" aria-selected="@(_activeTab == "capabilities" ? "true" : "false")" class="nav-link @(_activeTab == "capabilities" ? "active" : "")" @onclick='() => _activeTab = "capabilities"'>Capabilities</button>
                 </li>
             </ul>
 
-            <div class="p-3 border border-top-0 rounded-bottom">
+            <div id="tab-panel" role="tabpanel" aria-labelledby="@($"tab-{_activeTab}")" class="p-3 border border-top-0 rounded-bottom">
                 @if (_activeTab == "settings")
                 {
                     <div class="mb-3">
