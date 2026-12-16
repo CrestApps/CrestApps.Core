@@ -19,6 +19,7 @@
 		var MAX_FIELD_TEXT_LENGTH = 500;
 		var MAX_ELEMENT_TEXT_LENGTH = 200;
 		var LEAVING_MS = 1500;
+		var PAGE_CHECK_MS = 5e3;
 		var HIGHLIGHT_ATTRIBUTE = "data-webmcp-highlight";
 		var ownOutlines = /* @__PURE__ */ new WeakMap();
 		var HIGHLIGHT_OUTLINE = {
@@ -34,6 +35,7 @@
 			ignored: "script, style, noscript, template, svg, nav, aside, datalist, dialog:not([open]), [hidden], [aria-hidden=\"true\"], [role=\"navigation\"], [data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			links: "nav a[href], header a[href], aside a[href], [role=\"navigation\"] a[href]",
 			contentLinks: "a[href]:not([href^=\"#\"]):not([download])",
+			actionLink: "[onclick], [data-confirm], [data-method], [data-url-af], [data-bs-toggle=\"modal\"]",
 			record: "tr, li, article, .card",
 			actionMenu: "[role=\"menu\"], .dropdown-menu",
 			fields: "input, select, textarea",
@@ -288,10 +290,10 @@
 				}
 			}
 			Array.prototype.forEach.call(doc.querySelectorAll(selectors.links), function(link) {
-				if (link.matches(selectors.contentLinks) && !link.closest(selectors.excluded)) add(link, "");
+				if (link.matches(selectors.contentLinks) && !link.matches(selectors.actionLink) && !link.closest(selectors.excluded)) add(link, "");
 			});
 			Array.prototype.forEach.call(root ? root.querySelectorAll(selectors.contentLinks) : [], function(link) {
-				if (!link.closest(skipped)) add(link, recordName(link));
+				if (!link.matches(selectors.actionLink) && !link.closest(skipped)) add(link, recordName(link));
 			});
 			return links;
 		}
@@ -778,22 +780,34 @@
 		}
 		/**
 		* Asks the site whether a page exists, with a HEAD request that downloads nothing. Only a 404 or 410 answer means it
-		* does not: a page that refuses HEAD (405), sends to the login page or cannot be reached is opened as asked.
+		* does not: a page that refuses HEAD (405), sends to the login page, cannot be reached or takes longer than
+		* PAGE_CHECK_MS to answer is opened as asked.
 		*
 		* @param {Function | undefined} fetchImpl The fetch function, or nothing to skip the check.
 		* @param {string} href The address.
 		*/
 		async function pageIsMissing(fetchImpl, href) {
 			if (typeof fetchImpl !== "function") return false;
+			var request = new AbortController();
+			var timer;
+			var timeout = new Promise(function(resolve, reject) {
+				timer = setTimeout(function() {
+					reject(/* @__PURE__ */ new Error("The site did not answer in time."));
+					request.abort();
+				}, PAGE_CHECK_MS);
+			});
 			try {
-				var response = await fetchImpl(href, {
+				var response = await Promise.race([fetchImpl(href, {
 					method: "HEAD",
 					credentials: "same-origin",
-					redirect: "follow"
-				});
+					redirect: "follow",
+					signal: request.signal
+				}), timeout]);
 				return response.status === 404 || response.status === 410;
 			} catch (error) {
 				return false;
+			} finally {
+				clearTimeout(timer);
 			}
 		}
 		function raise(field, type) {
@@ -813,6 +827,7 @@
 			var askingForPage = false;
 			var leavingUntil = 0;
 			function whileStaying(tool) {
+				if (tool.name === "page_clear_highlights") return tool;
 				var execute = tool.execute;
 				tool.execute = function() {
 					if (askingForPage || Date.now() < leavingUntil) throw new Error("Another page is opening, so this call did nothing. Wait for that page, and read it first.");
@@ -921,8 +936,12 @@
 						var url = resolveSameOrigin(address, loc);
 						if (!url) throw new Error("Only addresses on this site can be opened. Call page_list_links to find the page to open.");
 						askingForPage = true;
-						var isMissing = await pageIsMissing(options.fetch, url.href);
-						askingForPage = false;
+						var isMissing;
+						try {
+							isMissing = await pageIsMissing(options.fetch, url.href);
+						} finally {
+							askingForPage = false;
+						}
 						if (isMissing) throw new Error("The site has no page at \"" + url.pathname + url.search + "\" (404). Do not guess addresses: call page_list_links to find the page to open.");
 						leave(function() {
 							loc.assign(url.href);
@@ -1072,7 +1091,7 @@
 							matches: elements.length
 						};
 						var tab = elementTab(element);
-						var url = element.tagName === "A" ? resolveSameOrigin(element.getAttribute("href"), loc) : null;
+						var url = element.tagName === "A" && !element.matches(selectors.actionLink) ? resolveSameOrigin(element.getAttribute("href"), loc) : null;
 						return Object.assign(result, tab ? { tab } : {}, url ? { url: url.href } : {});
 					}
 				},

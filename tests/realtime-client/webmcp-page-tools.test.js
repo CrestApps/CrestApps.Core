@@ -415,6 +415,9 @@ describe('page_navigate', () => {
             await assert.rejects(async () => list[name].execute(input), /Another page is opening/);
         }
 
+        // The user's own button runs this one, and it only removes outlines.
+        assert.deepStrictEqual((await run(list.page_clear_highlights)).data, { cleared: 0 });
+
         await new Promise((resolve) => setTimeout(resolve, 450));
 
         assert.deepStrictEqual(location.assign.mock.calls.map((call) => call.arguments), [['https://example.com/Admin/Users']]);
@@ -527,6 +530,42 @@ describe('page_navigate', () => {
             await new Promise((resolve) => setTimeout(resolve, 0));
             assert.strictEqual(location.assign.mock.callCount(), 1);
         }
+    });
+
+    it('opens the page when the site does not say in time whether it exists, so the tools are never locked for good', async (test) => {
+        location.assign.mock.resetCalls();
+        test.mock.timers.enable({ apis: ['setTimeout'] });
+
+        let signal;
+        const list = pageTools.createPageTools({
+            doc: fakeDocument(),
+            loc: location,
+            fetch: (url, init) => {
+                signal = init.signal;
+
+                return new Promise(() => { });
+            },
+            navigateDelayMs: 0,
+        });
+        const call = async (name, input) => list.find((tool) => tool.name === name).execute(input || {}, { signal: new AbortController().signal });
+        const opened = call('page_navigate', { url: '/Admin/Users' });
+
+        test.mock.timers.tick(4999);
+        await assert.rejects(call('page_get_info'), /Another page is opening/);
+        assert.deepStrictEqual(await call('page_clear_highlights'), { cleared: 0 });
+        assert.strictEqual(signal.aborted, false);
+
+        test.mock.timers.tick(1);
+        assert.deepStrictEqual(await opened, { navigatedTo: 'https://example.com/Admin/Users' });
+        assert.strictEqual(signal.aborted, true);
+
+        test.mock.timers.tick(0);
+        assert.deepStrictEqual(location.assign.mock.calls.map((each) => each.arguments), [['https://example.com/Admin/Users']]);
+
+        const now = Date.now();
+
+        test.mock.method(Date, 'now', () => now + 5000);
+        assert.strictEqual((await call('page_get_info')).title, 'Page');
     });
 
     it('points to page_list_links when the address is missing or on another site', async () => {
@@ -1247,6 +1286,27 @@ describe('page_list_links: the links in what the page shows', () => {
             ['Adjust', 'Nightly job', '/Jobs/Edit/7'],
             ['Log', 'Nightly job', '/Jobs/Log/7'],
         ]);
+    });
+
+    it('leaves out the links the page\'s script handles, which ask first or post, and never answers their address', async () => {
+        const doc = formDocument(`
+            <nav><a href="/Help">Help</a><a href="/Cache/Clear" onclick="return confirm('Sure?')">Clear cache</a></nav>
+            <main><table><tr><td>Help Desk Bot</td><td>
+                <a href="/Bots/Edit/1">Edit</a>
+                <a class="btn" href="/Bots/Delete/1" data-url-af="UnsafeUrl">Delete</a>
+                <a class="btn" href="/Bots/Toggle/1" data-method="post">Disable</a>
+                <a class="btn" href="/Bots/Reset/1" data-confirm="Sure?">Reset</a>
+                <a class="btn" href="/Bots/Rename/1" data-bs-toggle="modal">Rename</a>
+            </td></tr></table></main>`);
+        const { data } = await run(tools(doc).page_list_links);
+
+        assert.deepStrictEqual(data.links.map((link) => link.text), ['Help', 'Edit']);
+
+        for (const text of ['Clear cache', 'Delete', 'Disable', 'Reset', 'Rename']) {
+            const outlined = (await run(tools(doc).page_highlight_element, { text })).data;
+
+            assert.deepStrictEqual([outlined.element.type, outlined.url], ['a', undefined], text);
+        }
     });
 
     it('finds the links of a record by its name, with or without the text of the link', async () => {
