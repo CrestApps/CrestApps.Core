@@ -1367,6 +1367,7 @@
     var doc = options.doc;
     var loc = options.loc;
     var navigateDelayMs = typeof options.navigateDelayMs === 'number' ? options.navigateDelayMs : 400;
+    var askingForPage = false;
     var leavingUntil = 0;
 
     // Some agents run every call of a round, also those after the one that opens a page. The first one counts: what a
@@ -1376,7 +1377,7 @@
       var execute = tool.execute;
 
       tool.execute = function () {
-        if (Date.now() < leavingUntil) {
+        if (askingForPage || Date.now() < leavingUntil) {
           throw new Error('Another page is opening, so this call did nothing. Wait for that page, and read it first.');
         }
 
@@ -1486,7 +1487,14 @@
             throw new Error('Only addresses on this site can be opened. Call page_list_links to find the page to open.');
           }
 
-          if (await pageIsMissing(options.fetch, url.href)) {
+          // The site takes a moment to answer, and a call made in that moment is also one too many.
+          askingForPage = true;
+
+          var isMissing = await pageIsMissing(options.fetch, url.href);
+
+          askingForPage = false;
+
+          if (isMissing) {
             throw new Error('The site has no page at "' + url.pathname + url.search + '" (404). Do not guess addresses: call page_list_links to find the page to open.');
           }
 

@@ -1003,11 +1003,12 @@
 			var doc = options.doc;
 			var loc = options.loc;
 			var navigateDelayMs = typeof options.navigateDelayMs === "number" ? options.navigateDelayMs : 400;
+			var askingForPage = false;
 			var leavingUntil = 0;
 			function whileStaying(tool) {
 				var execute = tool.execute;
 				tool.execute = function() {
-					if (Date.now() < leavingUntil) throw new Error("Another page is opening, so this call did nothing. Wait for that page, and read it first.");
+					if (askingForPage || Date.now() < leavingUntil) throw new Error("Another page is opening, so this call did nothing. Wait for that page, and read it first.");
 					rememberOriginals(doc);
 					return execute.apply(tool, arguments);
 				};
@@ -1113,7 +1114,10 @@
 						if (address.charAt(0) !== "/" && !ABSOLUTE_ADDRESS.test(address)) throw new Error("\"" + address + "\" is not an address on this site. Give a path that starts with \"/\" or a full address on this site, as page_list_links lists them. Call page_list_links to find the page to open.");
 						var url = resolveSameOrigin(address, loc);
 						if (!url) throw new Error("Only addresses on this site can be opened. Call page_list_links to find the page to open.");
-						if (await pageIsMissing(options.fetch, url.href)) throw new Error("The site has no page at \"" + url.pathname + url.search + "\" (404). Do not guess addresses: call page_list_links to find the page to open.");
+						askingForPage = true;
+						var isMissing = await pageIsMissing(options.fetch, url.href);
+						askingForPage = false;
+						if (isMissing) throw new Error("The site has no page at \"" + url.pathname + url.search + "\" (404). Do not guess addresses: call page_list_links to find the page to open.");
 						leave(function() {
 							loc.assign(url.href);
 						});
