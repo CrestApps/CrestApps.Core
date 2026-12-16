@@ -36,6 +36,9 @@
   // How long the tools wait for a page they opened to take the place of this one.
   var LEAVING_MS = 1500;
 
+  // How long the site may take to say whether a page exists. Nothing else runs while it is asked.
+  var PAGE_CHECK_MS = 5000;
+
   // Marks what the tools outlined. It holds nothing: anything on the page, an AI answer included, can carry an attribute.
   var HIGHLIGHT_ATTRIBUTE = 'data-webmcp-highlight';
 
@@ -57,6 +60,8 @@
     links: 'nav a[href], header a[href], aside a[href], [role="navigation"] a[href]',
     // The links in what the page shows, such as the one that edits a record: pages, not files or places on this page.
     contentLinks: 'a[href]:not([href^="#"]):not([download])',
+    // A link the page's script handles, to ask first or to post: opening its address would skip that.
+    actionLink: '[onclick], [data-confirm], [data-method], [data-url-af], [data-bs-toggle="modal"]',
     // What holds one record of a list, so the "Edit" of one can be told from the next.
     record: 'tr, li, article, .card',
     // A menu of actions on a record, whose items are no records themselves.
@@ -346,6 +351,7 @@
   }
 
   // The links that stay on this site, each address once: those of the menus first, then those in what the page shows.
+  // Those the page's script handles are left out.
   function listLinks(doc, loc) {
     var skipped = selectors.ignored + ', ' + selectors.unsearched;
     var root = doc.querySelector(selectors.main) || doc.body;
@@ -363,13 +369,13 @@
     }
 
     Array.prototype.forEach.call(doc.querySelectorAll(selectors.links), function (link) {
-      if (link.matches(selectors.contentLinks) && !link.closest(selectors.excluded)) {
+      if (link.matches(selectors.contentLinks) && !link.matches(selectors.actionLink) && !link.closest(selectors.excluded)) {
         add(link, '');
       }
     });
 
     Array.prototype.forEach.call(root ? root.querySelectorAll(selectors.contentLinks) : [], function (link) {
-      if (!link.closest(skipped)) {
+      if (!link.matches(selectors.actionLink) && !link.closest(skipped)) {
         add(link, recordName(link));
       }
     });
@@ -1332,7 +1338,8 @@
 
   /**
    * Asks the site whether a page exists, with a HEAD request that downloads nothing. Only a 404 or 410 answer means it
-   * does not: a page that refuses HEAD (405), sends to the login page or cannot be reached is opened as asked.
+   * does not: a page that refuses HEAD (405), sends to the login page, cannot be reached or takes longer than
+   * PAGE_CHECK_MS to answer is opened as asked.
    *
    * @param {Function | undefined} fetchImpl The fetch function, or nothing to skip the check.
    * @param {string} href The address.
@@ -1342,12 +1349,23 @@
       return false;
     }
 
+    var request = new AbortController();
+    var timer;
+    var timeout = new Promise(function (resolve, reject) {
+      timer = setTimeout(function () {
+        reject(new Error('The site did not answer in time.'));
+        request.abort();
+      }, PAGE_CHECK_MS);
+    });
+
     try {
-      var response = await fetchImpl(href, { method: 'HEAD', credentials: 'same-origin', redirect: 'follow' });
+      var response = await Promise.race([fetchImpl(href, { method: 'HEAD', credentials: 'same-origin', redirect: 'follow', signal: request.signal }), timeout]);
 
       return response.status === 404 || response.status === 410;
     } catch (error) {
       return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -1372,8 +1390,12 @@
 
     // Some agents run every call of a round, also those after the one that opens a page. The first one counts: what a
     // later one read or changed here would be lost or go unseen. A page that did not go away after all, as for a file to
-    // download, can be used again.
+    // download, can be used again. Clearing the highlights only removes outlines, and the user has a button for it.
     function whileStaying(tool) {
+      if (tool.name === 'page_clear_highlights') {
+        return tool;
+      }
+
       var execute = tool.execute;
 
       tool.execute = function () {
@@ -1490,9 +1512,13 @@
           // The site takes a moment to answer, and a call made in that moment is also one too many.
           askingForPage = true;
 
-          var isMissing = await pageIsMissing(options.fetch, url.href);
+          var isMissing;
 
-          askingForPage = false;
+          try {
+            isMissing = await pageIsMissing(options.fetch, url.href);
+          } finally {
+            askingForPage = false;
+          }
 
           if (isMissing) {
             throw new Error('The site has no page at "' + url.pathname + url.search + '" (404). Do not guess addresses: call page_list_links to find the page to open.');
@@ -1661,7 +1687,7 @@
             matches: elements.length,
           };
           var tab = elementTab(element);
-          var url = element.tagName === 'A' ? resolveSameOrigin(element.getAttribute('href'), loc) : null;
+          var url = element.tagName === 'A' && !element.matches(selectors.actionLink) ? resolveSameOrigin(element.getAttribute('href'), loc) : null;
 
           return Object.assign(result, tab ? { tab: tab } : {}, url ? { url: url.href } : {});
         },
