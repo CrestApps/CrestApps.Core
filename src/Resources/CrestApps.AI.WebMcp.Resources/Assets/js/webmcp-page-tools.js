@@ -1228,87 +1228,116 @@
     return { label: fullLabel(field, others), before: show(before, after), after: show(after, before) };
   }
 
-  // The fields of a form a person fills in that changed, whoever changed them.
-  function changedFields(form) {
+  // The fields of a form a person fills in that changed, whoever changed them, without the one given.
+  function changedFields(form, except) {
     var fields = Array.prototype.filter.call(form.elements, function (field) {
       return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled;
     });
 
     return fields.filter(function (field) {
-      return originals.has(field) && originals.get(field).value !== fieldState(field).value;
+      return field !== except && originals.has(field) && originals.get(field).value !== fieldState(field).value;
     }).map(function (field) {
       return change(field, originals.get(field), fieldState(field), fields);
     });
   }
 
-  // What the user was last shown for a form to submit, by the call that asks for it: the user allows that and nothing else.
-  var shownSubmissions = new WeakMap();
+  // Where a form goes when that button, if any, submits it, such as "POST /Admin/Bots/Edit/1". Empty when it names no
+  // address: the page itself, or its script, takes it.
+  function submitAddress(doc, loc, form, button) {
+    var action = button && button.hasAttribute('formaction') ? button.getAttribute('formaction') : form.getAttribute('action');
+    var method = (button && button.getAttribute('formmethod')) || form.getAttribute('method') || '';
 
-  function submissionKey(input) {
-    return JSON.stringify([input.button, input.page, input.near].map(cleanText));
-  }
+    if (!cleanText(action)) {
+      return '';
+    }
 
-  function submissionState(doc, button) {
-    return JSON.stringify([Array.prototype.indexOf.call(doc.forms, button.form), submission(button), changedFields(button.form)]);
+    try {
+      var url = new URL(action, doc.baseURI);
+
+      action = url.origin === loc.origin ? url.pathname + url.search : url.href;
+    } catch (error) {
+      // Shown as the page has it.
+    }
+
+    return (/^(post|dialog)$/i.test(method) ? method.toUpperCase() : 'GET') + ' ' + action;
   }
 
   /**
-   * What a call that waits for the user's approval would change on this page, for the user to see: the fields of the form
-   * page_submit_form would submit, or the field page_set_live_field would set, each with its label and what it held and
-   * would hold. Read from the page, so a model cannot leave one out. Null when the page has no such form or field.
+   * What a call that waits for the user's approval would change: the fields that changed in the form page_submit_form would
+   * submit; or the field page_set_live_field would set and, as the page may submit its form because of it, the others that
+   * changed there. Throws when the page does not have what the call names.
+   */
+  function planChanges(doc, loc, toolName, input) {
+    requireCurrentPage(loc, input.page);
+
+    if (toolName === 'page_submit_form') {
+      var button = requireSubmitButton(doc, input.button, input.near);
+
+      return { form: button.form, button: button, submitsTo: submitAddress(doc, loc, button.form, button), changes: changedFields(button.form) };
+    }
+
+    var field = requireField(doc, input.field);
+    var form = field.form || null;
+    var before = fieldState(field);
+    var option = fieldType(field) === 'select' ? findOption(field, input.value) : null;
+    var after = typeof before.value === 'boolean'
+      ? { shown: isTrue(input.value) }
+      : { shown: option ? cleanText(option.text) : input.value == null ? '' : String(input.value) };
+    var changes = [change(field, before, after, listFields(doc))];
+
+    return { form: form, button: null, submitsTo: form ? submitAddress(doc, loc, form, null) : '', changes: form ? changes.concat(changedFields(form, field)) : changes };
+  }
+
+  // What the user was last shown, by the call that asks for it: the user allows that and nothing else.
+  var shownCalls = new WeakMap();
+
+  function callKey(toolName, input) {
+    return JSON.stringify([toolName, input.button, input.field, input.value, input.page, input.near].map(cleanText));
+  }
+
+  function planState(doc, plan) {
+    return JSON.stringify([Array.prototype.indexOf.call(doc.forms, plan.form), plan.button && submission(plan.button), plan.submitsTo, plan.changes]);
+  }
+
+  /**
+   * What a call to page_submit_form or page_set_live_field would change on this page, for the user to see before they allow
+   * it. Read from the page, so a model cannot leave anything out.
    *
    * @param {any} doc The document.
    * @param {any} loc Its location.
    * @param {string} toolName The tool the call is for.
    * @param {any} input The input of the call.
-   * @returns {{ label: string, before: string | boolean, after: string | boolean }[] | null}
+   * @returns {{ problem: 'otherPage' | 'notFound' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
+   *   Why the call would change nothing: it is for another page, or no single button or field fits it. Else each field with
+   *   its label and what it held and would hold, whether they are in a form, and where that form goes, when it says so.
    */
   function describeChanges(doc, loc, toolName, input) {
-    var isSubmit = toolName === 'page_submit_form';
-    var state = null;
-    var changes = null;
+    var plan = null;
 
     rememberOriginals(doc);
 
     try {
-      requireCurrentPage(loc, input.page);
-
-      if (isSubmit) {
-        var button = requireSubmitButton(doc, input.button, input.near);
-
-        state = submissionState(doc, button);
-        changes = changedFields(button.form);
-      } else {
-        var field = requireField(doc, input.field);
-        var before = fieldState(field);
-        var option = fieldType(field) === 'select' ? findOption(field, input.value) : null;
-        var after = typeof before.value === 'boolean'
-          ? { shown: isTrue(input.value) }
-          : { shown: option ? cleanText(option.text) : input.value == null ? '' : String(input.value) };
-
-        changes = [change(field, before, after, listFields(doc))];
-      }
+      plan = planChanges(doc, loc, toolName, input);
     } catch (error) {
-      // It is not on this page, so nothing would change.
-      state = null;
+      // The call itself tells the agent why.
     }
 
-    if (isSubmit) {
-      if (!shownSubmissions.has(doc)) {
-        shownSubmissions.set(doc, new Map());
-      }
-
-      shownSubmissions.get(doc).set(submissionKey(input), state);
+    if (!shownCalls.has(doc)) {
+      shownCalls.set(doc, new Map());
     }
 
-    return changes;
+    shownCalls.get(doc).set(callKey(toolName, input), plan && planState(doc, plan));
+
+    return plan
+      ? { problem: null, changes: plan.changes, inForm: !!plan.form, submitsTo: plan.submitsTo }
+      : { problem: isCurrentPage(loc, input.page) ? 'notFound' : 'otherPage', changes: [], inForm: false, submitsTo: '' };
   }
 
-  // Throws when the user was shown something else than what would be submitted now. An agent that shows nothing, or that may
-  // act without asking, has nothing to compare.
-  function requireAsShown(doc, input, button) {
-    var shown = shownSubmissions.get(doc);
-    var key = submissionKey(input);
+  // Throws when the user was shown something else than what the call would change now. An agent that shows nothing, or that
+  // may act without asking, has nothing to compare.
+  function requireAsShown(doc, loc, toolName, input) {
+    var shown = shownCalls.get(doc);
+    var key = callKey(toolName, input);
 
     if (!shown || !shown.has(key)) {
       return;
@@ -1318,8 +1347,8 @@
 
     shown.delete(key);
 
-    if (state !== submissionState(doc, button)) {
-      throw new Error('The form changed after the user was asked, so nothing was submitted. Call page_submit_form again, alone, so the user sees what it would save now.');
+    if (state !== planState(doc, planChanges(doc, loc, toolName, input))) {
+      throw new Error('The page changed after the user was asked, so nothing was ' + (toolName === 'page_submit_form' ? 'submitted' : 'set') + '. Call ' + toolName + ' again, alone, so the user sees what it would save now.');
     }
   }
 
@@ -1604,7 +1633,11 @@
         execute: function (input) {
           requireCurrentPage(loc, input && input.page);
 
-          return setField(requireField(doc, input && input.field), input.value, true);
+          var field = requireField(doc, input.field);
+
+          requireAsShown(doc, loc, 'page_set_live_field', input);
+
+          return setField(field, input.value, true);
         },
       },
       {
@@ -1631,7 +1664,7 @@
             throw new Error('The form was not submitted, because the page refuses: ' + refused);
           }
 
-          requireAsShown(doc, input, button);
+          requireAsShown(doc, loc, 'page_submit_form', input);
 
           // Answer first, as page_navigate does: submitting usually loads a page, and this one goes away.
           leave(function () {

@@ -408,13 +408,13 @@ test('saving a form asks the user first, with the button it presses', () => {
 test('the card of a form to save shows what changed, read from the page, until the user answers', () => {
     const { app, page, html } = startChat();
     const asked = [];
-    let changes = [{ label: 'Max output tokens', before: '60', after: '800' }, { label: 'Enabled', before: false, after: true }, { label: '<img src=x>', before: '', after: '<b>x</b>' }];
+    let card = { problem: null, changes: [{ label: 'Max output tokens', before: '60', after: '800' }, { label: 'Enabled', before: false, after: true }, { label: '<img src=x>', before: '', after: '<b>x</b>' }], inForm: true, submitsTo: 'POST /Edit/1?x=<img>' };
 
-    page.window.CrestAppsWebMcpPageTools = { describeChanges: (doc, loc, tool, input) => { asked.push([doc === page.document, loc.href, tool, input.button, input.page]); return changes; } };
+    page.window.CrestAppsWebMcpPageTools = { describeChanges: (doc, loc, tool, input) => { asked.push([doc === page.document, loc.href, tool, input.button, input.page]); return card; } };
 
-    const show = status => {
+    const show = (status, name = 'page_submit_form') => {
         app.messages = [];
-        app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status, interruptId: 'i', arguments: '{"button":"Save","page":"/Edit/1"}' }] });
+        app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name, status, interruptId: 'i', arguments: '{"button":"Save","page":"/Edit/1"}' }] });
 
         const element = page.document.createElement('div');
 
@@ -426,15 +426,25 @@ test('the card of a form to save shows what changed, read from the page, until t
 
     assert.deepEqual(rows, ['Max output tokens60 → 800', 'EnabledOff → On', '<img src=x>empty → <b>x</b>']);
     assert.equal(element.querySelector('img'), null);
+    assert.ok(element.textContent.includes('The form goes to POST /Edit/1?x=<img>') && !element.textContent.includes('may submit the whole form'));
     assert.deepEqual(asked, [[true, PAGE, 'page_submit_form', 'Save', '/Edit/1']]);
 
-    changes = [];
-    assert.ok(show('awaitingApproval').element.textContent.includes('No field of this form was changed.'));
+    card = { problem: null, changes: [], inForm: true, submitsTo: 'POST /Delete/1' };
+    assert.match(show('awaitingApproval').element.textContent, /No field of this form was changed\.The form goes to POST \/Delete\/1/);
 
-    changes = null;
+    card = { problem: null, changes: [{ label: 'Active', before: false, after: true }], inForm: true, submitsTo: '' };
+    assert.match(show('awaitingApproval', 'page_set_live_field').element.textContent, /ActiveOff → OnThe page may submit the whole form as soon as this field changes/);
+
+    card.inForm = false;
+    assert.ok(!show('awaitingApproval', 'page_set_live_field').element.textContent.includes('may submit'));
+
+    card = { problem: 'otherPage', changes: [], inForm: false, submitsTo: '' };
     assert.ok(show('awaitingApproval').element.textContent.includes('not on the page you have open, so nothing would change'));
 
-    changes = [{ label: 'Title', before: 'a', after: 'b' }];
+    card.problem = 'notFound';
+    assert.ok(show('awaitingApproval').element.textContent.includes('no field or button that clearly fits this, so nothing would change'));
+
+    card = { problem: null, changes: [{ label: 'Title', before: 'a', after: 'b' }], inForm: true, submitsTo: '' };
     assert.deepEqual(show('approved').rows, []);
 });
 
@@ -443,7 +453,7 @@ test('a click on Allow after the page changed shows the changes again instead of
     const resumed = [];
     let price = '5';
 
-    page.window.CrestAppsWebMcpPageTools = { describeChanges: () => [{ label: 'Price', before: '10', after: price }] };
+    page.window.CrestAppsWebMcpPageTools = { describeChanges: () => ({ problem: null, changes: [{ label: 'Price', before: '10', after: price }], inForm: true, submitsTo: '' }) };
     app.streamAGUIRun = (profileId, prompt, sessionProfileId, resume) => resumed.push(resume[0].payload.approved);
     app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'awaitingApproval', interruptId: 'i', arguments: '{"button":"Save","page":"/Edit/1"}' }] });
 
@@ -463,7 +473,7 @@ test('Deny answers whatever the page shows now', () => {
     const resumed = [];
     let price = '5';
 
-    page.window.CrestAppsWebMcpPageTools = { describeChanges: () => [{ label: 'Price', before: '10', after: price }] };
+    page.window.CrestAppsWebMcpPageTools = { describeChanges: () => ({ problem: null, changes: [{ label: 'Price', before: '10', after: price }], inForm: true, submitsTo: '' }) };
     app.streamAGUIRun = (profileId, prompt, sessionProfileId, resume) => resumed.push(resume[0].payload.approved);
     app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'save', name: 'page_submit_form', status: 'awaitingApproval', interruptId: 'i', arguments: '{"button":"Save"}' }] });
 

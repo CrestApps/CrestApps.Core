@@ -38,6 +38,9 @@
 			aguiChangesLabel: "What changes",
 			aguiNoChangesLabel: "No field of this form was changed.",
 			aguiNotOnPageLabel: "This is not on the page you have open, so nothing would change.",
+			aguiNoMatchLabel: "The page has no field or button that clearly fits this, so nothing would change.",
+			aguiMaySubmitLabel: "The page may submit the whole form as soon as this field changes, with everything listed here.",
+			aguiSubmitsToLabel: "The form goes to {0}",
 			aguiChangedAgainLabel: "The page changed after this was shown. Please check it again.",
 			aguiOnLabel: "On",
 			aguiOffLabel: "Off",
@@ -409,9 +412,12 @@
 		function formatChanges(call) {
 			const pageTools = window.CrestAppsWebMcpPageTools;
 			if (!aguiChangingTools.includes(call.name) || !pageTools || !pageTools.describeChanges) return "";
-			const changes = pageTools.describeChanges(document, window.location, call.name, parseToolArguments(call.arguments) || {});
+			const { problem, changes, inForm, submitsTo } = pageTools.describeChanges(document, window.location, call.name, parseToolArguments(call.arguments) || {});
+			const line = (text) => "<div>" + escapeHtmlText(text) + "</div>";
 			const show = (value) => typeof value === "boolean" ? escapeHtmlText(value ? defaultConfig.aguiOnLabel : defaultConfig.aguiOffLabel) : value ? escapeHtmlText(value) : "<em>" + escapeHtmlText(defaultConfig.aguiEmptyLabel) + "</em>";
-			const content = !changes ? "<div>" + escapeHtmlText(defaultConfig.aguiNotOnPageLabel) + "</div>" : !changes.length ? "<div>" + escapeHtmlText(defaultConfig.aguiNoChangesLabel) + "</div>" : "<table class=\"ai-chat-agui-tool-fields ai-chat-agui-tool-changes\"><tbody>" + changes.map((change) => "<tr><th scope=\"row\">" + escapeHtmlText(change.label) + "</th><td><div class=\"ai-chat-agui-tool-value\">" + show(change.before) + " → <strong>" + show(change.after) + "</strong></div></td></tr>").join("") + "</tbody></table>";
+			let content = problem ? line(problem === "otherPage" ? defaultConfig.aguiNotOnPageLabel : defaultConfig.aguiNoMatchLabel) : !changes.length ? line(defaultConfig.aguiNoChangesLabel) : "<table class=\"ai-chat-agui-tool-fields ai-chat-agui-tool-changes\"><tbody>" + changes.map((change) => "<tr><th scope=\"row\">" + escapeHtmlText(change.label) + "</th><td><div class=\"ai-chat-agui-tool-value\">" + show(change.before) + " → <strong>" + show(change.after) + "</strong></div></td></tr>").join("") + "</tbody></table>";
+			if (inForm && call.name === "page_set_live_field") content += line(defaultConfig.aguiMaySubmitLabel);
+			if (submitsTo) content += line(String(defaultConfig.aguiSubmitsToLabel).replace("{0}", () => submitsTo));
 			return "<div class=\"ai-chat-agui-tool-section\"><div class=\"ai-chat-agui-tool-section-label\">" + escapeHtmlText(defaultConfig.aguiChangesLabel) + "</div>" + content + "</div>";
 		}
 		function parseToolArguments(text) {

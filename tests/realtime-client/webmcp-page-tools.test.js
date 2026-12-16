@@ -1461,13 +1461,17 @@ describe('describeChanges: what a card shows before the user allows it', () => {
     const save = { button: 'Save', page };
 
     // The page as it is when the agent first uses a tool on it, then changed.
-    async function changesOf(body, change, input = save, tool = 'page_submit_form') {
+    async function cardOf(body, change, input = save, tool = 'page_submit_form') {
         const doc = formDocument(`<main>${body}</main>`);
 
         await run(tools(doc).page_get_info);
         change(doc);
 
         return pageTools.describeChanges(doc, location, tool, input);
+    }
+
+    async function changesOf(...args) {
+        return (await cardOf(...args)).changes;
     }
 
     it('lists each field of the form that changed, with what it held and holds', async () => {
@@ -1510,7 +1514,7 @@ describe('describeChanges: what a card shows before the user allows it', () => {
         doc.querySelector('[name="Synced"]').value = '0';
         doc.querySelector('[name="Synced"]').setAttribute('value', '0');
 
-        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_submit_form', save), [{ label: 'Synced', before: '10', after: '0' }]);
+        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_submit_form', save).changes, [{ label: 'Synced', before: '10', after: '0' }]);
     });
 
     it('says that a password or a field kept from the tools changed, but not its value', async () => {
@@ -1532,13 +1536,21 @@ describe('describeChanges: what a card shows before the user allows it', () => {
         assert.deepStrictEqual(changes.map((change) => change.label), ['Delete data: Yes', 'Beta: Select']);
     });
 
-    it('answers nothing for a form that did not change, and null for one that is not here', async () => {
+    it('says when nothing changed, when the call is for another page, and when no single button or field fits it', async () => {
         const form = '<form><input name="Title" value="Docs"><button>Save</button></form>';
 
         assert.deepStrictEqual(await changesOf(form, () => { }), []);
 
-        for (const input of [{ button: 'Publish', page }, { button: 'Save', page: '/Admin/Users' }, {}]) {
-            assert.strictEqual(await changesOf(form, () => { }, input), null);
+        for (const [body, input, problem] of [
+            [form, save, null],
+            [form, { button: 'Publish', page }, 'notFound'],
+            [form + form, save, 'notFound'],
+            [form, { button: 'Save', page: '/Admin/Users' }, 'otherPage'],
+            [form, {}, 'otherPage'],
+        ]) {
+            const card = await cardOf(body, () => { }, input);
+
+            assert.deepStrictEqual([card.problem, card.changes], [problem, []]);
         }
     });
 
@@ -1550,10 +1562,88 @@ describe('describeChanges: what a card shows before the user allows it', () => {
             [{ field: 'b', value: 'false' }, { label: 'On', before: true, after: false }],
             [{ field: 'c', value: '2' }, { label: 'Model', before: 'Small', after: 'Large' }],
         ]) {
-            assert.deepStrictEqual(await changesOf(body, () => { }, { ...input, page }, 'page_set_live_field'), [expected]);
+            assert.deepStrictEqual(await cardOf(body, () => { }, { ...input, page }, 'page_set_live_field'), { problem: null, changes: [expected], inForm: false, submitsTo: '' });
         }
 
-        assert.strictEqual(await changesOf(body, () => { }, { field: 'Nope', value: 1, page }, 'page_set_live_field'), null);
+        assert.strictEqual((await cardOf(body, () => { }, { field: 'Nope', value: 1, page }, 'page_set_live_field')).problem, 'notFound');
+    });
+
+    it('shows with a field in a form everything else the form would save, as the page may submit it', async () => {
+        const form = `<form method="post" action="/Admin/Bots/Edit/1">
+            <input name="Title" aria-label="Title" value="Docs"><input name="Days" aria-label="Retention days" value="30"><input type="checkbox" name="Active" aria-label="Active"></form>
+            <form><input name="Other" aria-label="Other" value="a"></form>`;
+        const fill = (doc) => {
+            doc.querySelector('[name="Title"]').value = 'Renamed by agent';
+            doc.querySelector('[name="Days"]').value = '0';
+            doc.querySelector('[name="Other"]').value = 'b';
+        };
+
+        assert.deepStrictEqual(await cardOf(form, fill, { field: 'Active', value: true, page }, 'page_set_live_field'), {
+            problem: null,
+            changes: [
+                { label: 'Active', before: false, after: true },
+                { label: 'Title', before: 'Docs', after: 'Renamed by agent' },
+                { label: 'Retention days', before: '30', after: '0' },
+            ],
+            inForm: true,
+            submitsTo: 'POST /Admin/Bots/Edit/1',
+        });
+
+        // A field that was already changed is listed once, with what it would get.
+        assert.deepStrictEqual((await changesOf(form, fill, { field: 'Days', value: 7, page }, 'page_set_live_field')), [
+            { label: 'Retention days', before: '0', after: '7' },
+            { label: 'Title', before: 'Docs', after: 'Renamed by agent' },
+        ]);
+    });
+
+    it('says where the button sends the form, so a Delete in a form to edit is told from its Save', async () => {
+        const form = (attributes, button) => `<form ${attributes}><input name="action" value="x">${button}</form>`;
+
+        for (const [body, submitsTo] of [
+            [form('method="post" action="/Bots/Edit/1?tab=2"', '<button>Save</button>'), 'POST /Bots/Edit/1?tab=2'],
+            [form('method="post" action="/Bots/Edit/1"', '<button formaction="/Bots/Delete/1">Save</button>'), 'POST /Bots/Delete/1'],
+            [form('action="Search"', '<button>Save</button>'), 'GET /Admin/Search'],
+            [form('action="/Bots"', '<button formmethod="post">Save</button>'), 'POST /Bots'],
+            [form('method="post" action="https://other.example/take"', '<button>Save</button>'), 'POST https://other.example/take'],
+            [form('method="post"', '<button>Save</button>'), ''],
+        ]) {
+            assert.strictEqual((await cardOf(body, () => { })).submitsTo, submitsTo, body);
+        }
+    });
+});
+
+describe('page_set_live_field: the user allows what they were shown', () => {
+    const set = { field: 'Active', value: true, page: location.href };
+
+    // A form the page submits as soon as its check box changes.
+    function selfSubmittingPage() {
+        const doc = formDocument('<main><form><input name="Title" value="Docs"><input type="checkbox" name="Active"></form></main>');
+        const submitted = [];
+
+        globalThis.Event = doc.defaultView.Event;
+        doc.querySelector('[name="Active"]').addEventListener('change', () => submitted.push(doc.querySelector('[name="Title"]').value));
+
+        return { doc, list: tools(doc), submitted, show: () => pageTools.describeChanges(doc, location, 'page_set_live_field', set) };
+    }
+
+    it('sets nothing when another field of the form changed after the card, and does once that is shown', async () => {
+        const { doc, list, submitted, show } = selfSubmittingPage();
+
+        show();
+        await run(list.page_set_form_field, { field: 'Title', value: 'Planted' });
+        await assert.rejects(async () => list.page_set_live_field.execute(set), /changed after the user was asked, so nothing was set\. Call page_set_live_field again/);
+        assert.deepStrictEqual([submitted, doc.querySelector('[name="Active"]').checked], [[], false]);
+
+        assert.deepStrictEqual(show().changes.map((change) => change.after), [true, 'Planted']);
+        await run(list.page_set_live_field, set);
+        assert.deepStrictEqual(submitted, ['Planted']);
+    });
+
+    it('sets the field at once for an agent that shows no card', async () => {
+        const { list, submitted } = selfSubmittingPage();
+
+        await run(list.page_set_live_field, set);
+        assert.deepStrictEqual(submitted, ['Docs']);
     });
 });
 
@@ -1573,13 +1663,13 @@ describe('page_submit_form: the user allows what they were shown', () => {
     it('submits nothing when a field was set after the card, as in one round of calls, and again once it is shown', async () => {
         const { list, submitted, show, settled } = shownPage();
 
-        assert.deepStrictEqual(show(), []);
+        assert.deepStrictEqual(show().changes, []);
         await run(list.page_set_form_field, { field: 'Price', value: '0' });
         await assert.rejects(async () => list.page_submit_form.execute(save), /changed after the user was asked, so nothing was submitted/);
         await settled();
         assert.deepStrictEqual(submitted, []);
 
-        assert.deepStrictEqual(show().map((change) => [change.before, change.after]), [['10', '0']]);
+        assert.deepStrictEqual(show().changes.map((change) => [change.before, change.after]), [['10', '0']]);
         await run(list.page_submit_form, save);
         await settled();
         assert.deepStrictEqual(submitted, ['f']);
@@ -1589,7 +1679,7 @@ describe('page_submit_form: the user allows what they were shown', () => {
         const { doc, list, submitted, show, settled } = shownPage();
 
         doc.querySelector('button').disabled = true;
-        assert.strictEqual(show(), null);
+        assert.strictEqual(show().problem, 'notFound');
         doc.querySelector('button').disabled = false;
 
         await assert.rejects(async () => list.page_submit_form.execute(save), /changed after the user was asked/);
