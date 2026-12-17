@@ -43,6 +43,7 @@ internal static class PdfToolRegistrations
             .WithTitle(title)
             .WithDescription(description)
             .WithCategory(Category)
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
     }
 }

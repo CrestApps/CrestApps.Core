@@ -271,12 +271,13 @@ public static class AITelemetry
         "The duration of one tool invocation.");
 
     /// <summary>
-    /// The number of tools left out of a request because the caller may not use them, tagged with <see cref="ReasonTag"/>.
+    /// The number of tools left out of a request, and of tool calls that were not run, because the caller may not use
+    /// the tool. Tagged with <see cref="ReasonTag"/>.
     /// </summary>
     public static readonly Counter<long> ToolDenials = CrestAppsTelemetry.Meter.CreateCounter<long>(
         "crestapps.core.ai.tool.denied",
         "{tool}",
-        "The number of tools left out of a request because the caller may not use them.");
+        "The number of tools left out of a request, and of tool calls that were not run, because the caller may not use the tool.");
 
     /// <summary>
     /// The number of tool calls that required an approval and ran without asking, because the request's approval

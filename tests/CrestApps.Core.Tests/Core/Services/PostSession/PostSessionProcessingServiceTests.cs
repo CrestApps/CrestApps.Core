@@ -6,7 +6,10 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Templates.Parsing;
 using CrestApps.Core.Templates.Services;
+using CrestApps.Core.Tests.Tooling;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -305,6 +308,69 @@ public sealed class PostSessionProcessingServiceTests
 
         Assert.Equal("sendEmail", tool.Name);
         Assert.Equal(ApprovalUnavailableAIFunction.GetMessage("sendEmail"), result?.ToString());
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task ProcessAsync_RunsOnlyAnonymousSafeTools_BecauseNobodyMakesTheCall(bool anonymousSafe, int runs)
+    {
+        // The session ended, so there is no caller to check a permission for.
+        var profile = CreateProfile();
+        profile.AlterSettings<AIProfilePostSessionSettings>(s =>
+        {
+            s.EnablePostSessionProcessing = true;
+            s.PostSessionTasks =
+            [
+                new PostSessionTask
+                {
+                    Name = "summary",
+                    Type = PostSessionTaskType.Semantic,
+                    Instructions = "Summarize the conversation.",
+                    ToolNames = [AccessRuleTestTool.TheName],
+                },
+            ];
+        });
+
+        var services = new ServiceCollection();
+
+        services.AddTestCaller(signedIn: null);
+
+        var tool = services.AddCoreAITool<AccessRuleTestTool>(AccessRuleTestTool.TheName);
+
+        if (anonymousSafe)
+        {
+            tool.AnonymousSafe();
+        }
+        else
+        {
+            tool.RequirePermission(new DenyAnonymousAuthorizationRequirement());
+        }
+
+        using var provider = services.BuildServiceProvider();
+
+        var entry = CreateToolEntry(AccessRuleTestTool.TheName, provider.GetRequiredKeyedService<AITool>(AccessRuleTestTool.TheName));
+        var toolRegistry = new Mock<IToolRegistry>();
+        toolRegistry
+            .Setup(registry => registry.GetAllAsync(It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([entry]);
+
+        var chatClient = new Mock<IChatClient>();
+        chatClient
+            .SetupSequence(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("call-1", AccessRuleTestTool.TheName)])))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant, "{\"tasks\":[{\"name\":\"summary\",\"value\":\"Done.\"}]}")));
+
+        var templateService = new Mock<ITemplateService>();
+        templateService
+            .Setup(service => service.RenderAsync(It.IsAny<string>(), It.IsAny<IDictionary<string, object>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("Rendered prompt");
+
+        var postSession = CreateService(chatClient.Object, toolRegistry.Object, templateService.Object, provider);
+
+        await postSession.ProcessAsync(profile, CreateSession(), CreatePrompts(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(runs, provider.GetRequiredService<AccessRuleTestTool>().CallCount);
     }
 
     [Fact]
@@ -784,7 +850,11 @@ public sealed class PostSessionProcessingServiceTests
         ];
     }
 
-    private static PostSessionProcessingService CreateService(IChatClient chatClient = null, IToolRegistry toolRegistry = null, ITemplateService templateService = null)
+    private static PostSessionProcessingService CreateService(
+        IChatClient chatClient = null,
+        IToolRegistry toolRegistry = null,
+        ITemplateService templateService = null,
+        IServiceProvider serviceProvider = null)
     {
         var mockClientFactory = new Mock<IAIClientFactory>();
         if (chatClient is not null)
@@ -838,7 +908,7 @@ public sealed class PostSessionProcessingServiceTests
             templateService ?? mockTemplateService.Object,
             [new DefaultMarkdownTemplateParser()],
             defaultOptions,
-            new Mock<IServiceProvider>().Object,
+            serviceProvider ?? new Mock<IServiceProvider>().Object,
             TimeProvider.System,
             NullLoggerFactory.Instance,
             mockDeploymentManager.Object);

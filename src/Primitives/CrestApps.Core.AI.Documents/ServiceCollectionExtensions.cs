@@ -114,80 +114,94 @@ public static class ServiceCollectionExtensions
         services.AddCoreAITool<SearchDocumentsTool>(SearchDocumentsTool.TheName)
             .WithTitle("Search Documents")
             .WithDescription("Searches uploaded or attached documents using semantic vector search.")
-            .WithPurpose(AIToolPurposes.DocumentProcessing);
+            .WithPurpose(AIToolPurposes.DocumentProcessing)
+            .AnonymousSafe();
 
         services.AddCoreAITool<ReadDocumentTool>(ReadDocumentTool.TheName)
             .WithTitle("Read Document")
             .WithDescription("Reads the full text content of a specific document.")
-            .WithPurpose(AIToolPurposes.DocumentProcessing);
+            .WithPurpose(AIToolPurposes.DocumentProcessing)
+            .AnonymousSafe();
 
         services.AddCoreAITool<GetDocumentMetadataTool>(GetDocumentMetadataTool.TheName)
             .WithTitle("Get Document Metadata")
             .WithDescription("Returns metadata for an attached document, including tabular headers, row counts, and normalized column names when applicable.")
-            .WithPurpose(AIToolPurposes.DocumentProcessing);
+            .WithPurpose(AIToolPurposes.DocumentProcessing)
+            .AnonymousSafe();
 
         services.AddCoreAITool<ListTabularDataTool>(ListTabularDataTool.TheName)
             .WithTitle("List Tabular Data")
             .WithDescription("Lists the tabular tables available in the conversation with their columns and row counts.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<QueryTabularDataTool>(QueryTabularDataTool.TheName)
             .WithTitle("Query Tabular Data")
             .WithDescription("Runs a read-only SQL query against uploaded tabular data and returns a compact result.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<PreviewTabularDataTool>(PreviewTabularDataTool.TheName)
             .WithTitle("Preview Tabular Data")
             .WithDescription("Shows the uploaded tabular data as a picture of a spreadsheet, truncated to the first rows and columns.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<ExecuteTabularCommandTool>(ExecuteTabularCommandTool.TheName)
             .WithTitle("Execute Tabular Command")
             .WithDescription("Applies a SQL manipulation (INSERT, UPDATE, DELETE, ALTER) to the in-memory copy of uploaded tabular data, preserving the original file.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<FillEmptyTabularCellsTool>(FillEmptyTabularCellsTool.TheName)
             .WithTitle("Fill Empty Tabular Cells")
             .WithDescription("Replaces every empty cell in a loaded tabular table with a supplied value using one set-based update.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<FormatTabularDataTool>(FormatTabularDataTool.TheName)
             .WithTitle("Format Tabular Data")
             .WithDescription("Records the number formats, colors, conditional formatting, formulas, totals, and charts applied to an exported spreadsheet.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<ExportTabularDataTool>(ExportTabularDataTool.TheName)
             .WithTitle("Export Tabular Data")
             .WithDescription("Creates a downloadable file from a read-only SQL query over the active in-memory tabular workspace, preserving the original file format by default.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<CompareTabularDataTool>(CompareTabularDataTool.TheName)
             .WithTitle("Compare Tabular Data")
             .WithDescription("Compares a numeric measure between two tabular queries, matching rows on a shared key and reporting the difference.")
             .WithCategory("Tabular Data")
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
 
         services.AddCoreAITool<GenerateFileTool>(GenerateFileTool.TheName)
             .WithTitle("Generate File")
             .WithDescription("Creates a downloadable file (PDF, Word, Markdown, HTML, text, CSV, or spreadsheet) from generated content and attaches it to the conversation for download.")
-            .WithPurpose(AIToolPurposes.ContentGeneration);
+            .WithPurpose(AIToolPurposes.ContentGeneration)
+            .AnonymousSafe();
 
         services.AddCoreAITool<InspectImageTool>(InspectImageTool.TheName)
             .WithTitle("Inspect Image")
             .WithDescription("Performs detailed visual inspection of an uploaded image when text summaries are insufficient.")
-            .WithPurpose(AIToolPurposes.DocumentProcessing);
+            .WithPurpose(AIToolPurposes.DocumentProcessing)
+            .AnonymousSafe();
 
         services.AddCoreAITool<ViewDocumentFigureTool>(ViewDocumentFigureTool.TheName)
             .WithTitle("View Document Figure")
             .WithDescription("Returns a figure from an attached document with a link that shows the picture in the answer, and can answer a question about the picture with a vision model.")
-            .WithPurpose(AIToolPurposes.DocumentProcessing);
+            .WithPurpose(AIToolPurposes.DocumentProcessing)
+            .AnonymousSafe();
 
         return services;
     }

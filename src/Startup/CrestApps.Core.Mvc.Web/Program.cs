@@ -30,6 +30,7 @@ using CrestApps.Core.AI.OpenAI;
 using CrestApps.Core.AI.OpenAI.Azure;
 using CrestApps.Core.AI.PostgreSQL;
 using CrestApps.Core.AI.Sftp;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tooling.Instances;
 using CrestApps.Core.AI.Tooling.Instances.DataSources;
 using CrestApps.Core.AI.Tooling.Instances.Documentation;
@@ -51,6 +52,7 @@ using CrestApps.Core.Startup.Shared.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Mvc.Authorization;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore;
@@ -277,6 +279,7 @@ builder.Services.AddCoreAITool<CalculatorTool>(CalculatorTool.TheName)
     .WithDescription("Performs basic arithmetic: add, subtract, multiply, or divide two numbers.")
     .WithCategory("Utilities")
     .AsRead()
+    .AnonymousSafe()
     .Selectable();
 
 builder.Services.AddCoreAITool<SendEmailTool>(SendEmailTool.TheName)
@@ -284,7 +287,11 @@ builder.Services.AddCoreAITool<SendEmailTool>(SendEmailTool.TheName)
     .WithDescription("Logs an email request with the supplied recipient, subject, and message.")
     .WithCategory("Communications")
     .AsExternal()
+    .RequirePermission(new DenyAnonymousAuthorizationRequirement())
     .Selectable();
+
+// Every tool of this host says who may call it, so a tool that does not is refused instead of run without a check.
+builder.Services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
 
 builder.Services.AddScoped<IChatInteractionSettingsHandler, AIToolInstanceChatInteractionSettingsHandler>();
 

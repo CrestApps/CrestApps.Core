@@ -69,6 +69,7 @@ internal static class WordToolRegistrations
             .WithTitle(title)
             .WithDescription(description)
             .WithCategory(Category)
-            .Hidden();
+            .Hidden()
+            .AnonymousSafe();
     }
 }

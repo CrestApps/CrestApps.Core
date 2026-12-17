@@ -33,9 +33,14 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IA2AAgentCardCacheService, DefaultA2AAgentCardCacheService>();
         services.TryAddScoped<IA2AConnectionAuthService, DefaultA2AConnectionAuthService>();
 
-        services.AddCoreAITool<ListAvailableAgentsFunction>(ListAvailableAgentsFunction.TheName);
-        services.AddCoreAITool<FindAgentForTaskFunction>(FindAgentForTaskFunction.TheName);
-        services.AddCoreAITool<FindToolsForTaskFunction>(FindToolsForTaskFunction.TheName);
+        services.AddCoreAITool<ListAvailableAgentsFunction>(ListAvailableAgentsFunction.TheName)
+            .AnonymousSafe();
+
+        services.AddCoreAITool<FindAgentForTaskFunction>(FindAgentForTaskFunction.TheName)
+            .AnonymousSafe();
+
+        services.AddCoreAITool<FindToolsForTaskFunction>(FindToolsForTaskFunction.TheName)
+            .AnonymousSafe();
 
         return services;
     }

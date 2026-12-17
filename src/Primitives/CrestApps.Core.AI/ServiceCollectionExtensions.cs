@@ -35,6 +35,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI;
@@ -121,16 +123,62 @@ public static class ServiceCollectionExtensions
     /// without adding it to the tool definition options. Use this for tools that
     /// should only be resolved programmatically (e.g., MCP invoke function).
     /// </summary>
+    /// <remarks>
+    /// The keyed service checks the tool's <see cref="AIToolAccessRule"/> before each call. A tool that is not in the
+    /// tool definition options has no rule, so it does not run once
+    /// <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is turned on. Register it with
+    /// <see cref="AddCoreAITool{TTool}"/> to give it one.
+    /// </remarks>
+    /// <typeparam name="TTool">The tool type.</typeparam>
+    /// <param name="services">The service collection.</param>
+    /// <param name="name">The name of the tool.</param>
     public static IServiceCollection AddCoreAIToolServices<TTool>(this IServiceCollection services, string name)
         where TTool : AITool
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrEmpty(name);
 
+        services.AddOptions();
+        services.TryAddSingleton<IAIToolCallAuthorizer, DefaultAIToolCallAuthorizer>();
         services.AddSingleton<TTool>();
-        services.AddKeyedSingleton<AITool>(name, (sp, key) => sp.GetRequiredService<TTool>());
+        services.AddKeyedSingleton<AITool>(name, (sp, _) => CreateAccessCheckedTool(sp, sp.GetRequiredService<TTool>(), name));
 
         return services;
+    }
+
+    /// <summary>
+    /// Makes a registered tool check its <see cref="AIToolAccessRule"/> before each call.
+    /// </summary>
+    /// <param name="serviceProvider">The service provider.</param>
+    /// <param name="tool">The tool.</param>
+    /// <param name="name">The name of the tool.</param>
+    /// <returns>
+    /// The tool to hand out, or <see langword="null"/> when the tool needs a check and is not a function, because
+    /// nothing can run before such a tool does.
+    /// </returns>
+    private static AITool CreateAccessCheckedTool(IServiceProvider serviceProvider, AITool tool, string name)
+    {
+        var toolDefinitions = serviceProvider.GetRequiredService<IOptions<AIToolDefinitionOptions>>();
+        var logger = serviceProvider.GetService<ILogger<AccessCheckedAIFunction>>() ?? NullLogger<AccessCheckedAIFunction>.Instance;
+
+        if (tool is AIFunction function)
+        {
+            return new AccessCheckedAIFunction(name, function, toolDefinitions, logger);
+        }
+
+        var options = toolDefinitions.Value;
+        var rule = options.TryGetTool(name, out var definition)
+            ? definition.AccessRule
+            : null;
+
+        if (rule?.IsAnonymousSafe == true || (rule is null && !options.RequireAccessRules))
+        {
+            return tool;
+        }
+
+        logger.LogError("The AI tool '{ToolName}' is left out because it is not an AIFunction, so the access of its caller cannot be checked before it runs.", name);
+
+        return null;
     }
 
     /// <summary>
@@ -666,7 +714,8 @@ public static class ServiceCollectionExtensions
             new LocalizedString("Search Index Profile", "Search Index Profile"),
             new LocalizedString("Search Index Profile Description", "Read source documents from a CrestApps search index profile managed by the framework.")));
         services.AddCoreAITool<DataSourceSearchTool>(DataSourceSearchTool.TheName)
-            .WithPurpose(AIToolPurposes.DataSourceSearch);
+            .WithPurpose(AIToolPurposes.DataSourceSearch)
+            .AnonymousSafe();
 
         return services;
     }
@@ -696,37 +745,44 @@ public static class ServiceCollectionExtensions
         services.AddCoreAITool<SearchConversationTool>(SearchConversationTool.TheName)
             .WithTitle("Search Conversation")
             .WithDescription("Search the earlier part of the current conversation that no longer fits the message history.")
-            .WithPurpose(AIToolPurposes.ConversationMemory);
+            .WithPurpose(AIToolPurposes.ConversationMemory)
+            .AnonymousSafe();
 
         services.AddCoreAITool<SearchPastConversationsTool>(SearchPastConversationsTool.TheName)
             .WithTitle("Search Past Conversations")
             .WithDescription("Search the signed-in user's earlier conversations with this assistant.")
-            .WithPurpose(AIToolPurposes.PastConversations);
+            .WithPurpose(AIToolPurposes.PastConversations)
+            .AnonymousSafe();
 
         services.AddCoreAITool<ListRecentConversationsTool>(ListRecentConversationsTool.TheName)
             .WithTitle("List Recent Conversations")
             .WithDescription("List the signed-in user's most recent earlier conversations with this assistant.")
-            .WithPurpose(AIToolPurposes.PastConversations);
+            .WithPurpose(AIToolPurposes.PastConversations)
+            .AnonymousSafe();
 
         services.AddCoreAITool<SearchUserMemoriesTool>(SearchUserMemoriesTool.TheName)
             .WithTitle("Search User Memories")
             .WithDescription("Search the current authenticated user's long-term memory for relevant preferences, active projects, recurring topics, interests, identity details, and other reusable background facts saved from prior conversations.")
-            .WithPurpose(AIToolPurposes.Memory);
+            .WithPurpose(AIToolPurposes.Memory)
+            .AnonymousSafe();
 
         services.AddCoreAITool<ListUserMemoriesTool>(ListUserMemoriesTool.TheName)
             .WithTitle("List User Memories")
             .WithDescription("List the current authenticated user's saved long-term memories when you need to review what durable preferences, projects, topics, interests, and other background facts are already known about them.")
-            .WithPurpose(AIToolPurposes.Memory);
+            .WithPurpose(AIToolPurposes.Memory)
+            .AnonymousSafe();
 
         services.AddCoreAITool<SaveUserMemoryTool>(SaveUserMemoryTool.TheName)
             .WithTitle("Save User Memory")
             .WithDescription("Create or update a long-term memory for the current authenticated user when they reveal durable context such as preferences, active projects, recurring topics, interests, or other facts that should persist across future conversations, even if they did not explicitly ask to save it.")
-            .WithPurpose(AIToolPurposes.Memory);
+            .WithPurpose(AIToolPurposes.Memory)
+            .AnonymousSafe();
 
         services.AddCoreAITool<RemoveUserMemoryTool>(RemoveUserMemoryTool.TheName)
             .WithTitle("Remove User Memory")
             .WithDescription("Remove a previously saved long-term memory for the current authenticated user when the user asks to forget it or when the memory should no longer be retained.")
-            .WithPurpose(AIToolPurposes.Memory);
+            .WithPurpose(AIToolPurposes.Memory)
+            .AnonymousSafe();
 
         return services;
     }
@@ -1113,18 +1169,21 @@ public static class ServiceCollectionExtensions
         services.AddCoreAITool<GenerateImageTool>(GenerateImageTool.TheName)
             .WithTitle("Generate Image")
             .WithDescription("Generates an image from a text description using an AI image generation model.")
-            .WithPurpose(AIToolPurposes.ContentGeneration);
+            .WithPurpose(AIToolPurposes.ContentGeneration)
+            .AnonymousSafe();
 
         services.AddCoreAITool<GenerateChartTool>(GenerateChartTool.TheName)
             .WithTitle("Generate Chart")
             .WithDescription("Generates a Chart.js configuration from a data description.")
-            .WithPurpose(AIToolPurposes.ContentGeneration);
+            .WithPurpose(AIToolPurposes.ContentGeneration)
+            .AnonymousSafe();
 
         services.AddCoreAITool<CurrentDateTimeTool>(CurrentDateTimeTool.TheName)
             .WithTitle("Current Date & Time")
             .WithDescription("Returns the current date and time, optionally in a specific timezone.")
             .WithCategory("Utilities")
-            .Selectable();
+            .Selectable()
+            .AnonymousSafe();
 
         return services;
     }

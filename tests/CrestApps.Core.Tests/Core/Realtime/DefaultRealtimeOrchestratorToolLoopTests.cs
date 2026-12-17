@@ -1,6 +1,7 @@
 #pragma warning disable MEAI001 // The realtime API from Microsoft.Extensions.AI is for evaluation purposes only.
 #nullable enable
 using System.Runtime.CompilerServices;
+using System.Security.Claims;
 using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Capabilities;
@@ -12,6 +13,10 @@ using CrestApps.Core.AI.Realtime;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
+using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -73,6 +78,45 @@ public sealed class DefaultRealtimeOrchestratorToolLoopTests
             .FirstOrDefault(r => r.CallId == "call-1");
         Assert.NotNull(result);
         Assert.Contains("TOOL_RESULT", result!.Result?.ToString());
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task StartAsync_ChecksTheAccessRuleOfTheTool_ForTheCallerOfTheConversation(bool signedIn, int runs)
+    {
+        var services = new ServiceCollection();
+
+        // The real accessor: a hub assigns the caller on the current flow, and the tool loop must still see it.
+        services.AddAccessRuleTestTool(signedIn);
+        services.AddSingleton<IUserAccessor>(new UserAccessor(new HttpContextAccessor()));
+
+        using var requestServices = services.BuildServiceProvider();
+
+        requestServices.GetRequiredService<IUserAccessor>().User = new ClaimsPrincipal(signedIn ? new ClaimsIdentity("test") : new ClaimsIdentity());
+
+        var profile = new AIProfile { Type = AIProfileType.Chat };
+        var tool = Assert.IsAssignableFrom<AIFunction>(requestServices.GetRequiredKeyedService<AITool>(AccessRuleTestTool.TheName));
+        var fakeSession = new FakeRealtimeSession(
+        [
+            new ResponseOutputItemRealtimeServerMessage(RealtimeServerMessageType.ResponseOutputItemDone)
+            {
+                Item = new RealtimeConversationItem([new FunctionCallContent("call-1", tool.Name)], id: "item-1"),
+            },
+        ]);
+        var orchestrator = CreateOrchestrator(profile, tool, new FakeRealtimeClient(fakeSession), requestServices);
+
+        using var scope = AIInvocationScope.Begin();
+
+        await using var conversation = await orchestrator.StartAsync(
+            new RealtimeOrchestrationRequest { Resource = profile },
+            TestContext.Current.CancellationToken);
+
+        await foreach (var _ in conversation.GetEventsAsync(TestContext.Current.CancellationToken))
+        {
+        }
+
+        Assert.Equal(runs, requestServices.GetRequiredService<AccessRuleTestTool>().CallCount);
     }
 
     [Fact]
