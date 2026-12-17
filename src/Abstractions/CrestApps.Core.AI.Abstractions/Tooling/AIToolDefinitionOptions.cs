@@ -21,6 +21,17 @@ public sealed class AIToolDefinitionOptions
     public IReadOnlyDictionary<string, string> Aliases => _aliases;
 
     /// <summary>
+    /// Gets or sets a value indicating whether a registered tool that does not declare who may call it is refused.
+    /// Each refused call logs the name of the tool as an error.
+    /// </summary>
+    /// <remarks>
+    /// The default is <see langword="false"/>, so a host whose tools do not declare a rule yet keeps working: such a
+    /// tool runs without a check. Turn it on once <see cref="GetToolsWithoutAccessRule"/> is empty. A rule that is
+    /// declared is always checked, whatever this is set to.
+    /// </remarks>
+    public bool RequireAccessRules { get; set; }
+
+    /// <summary>
     /// Gets the definition of the tool registered under the given name, or under an alias equal to it.
     /// </summary>
     /// <param name="nameOrAlias">The name of the tool, or one of its aliases.</param>
@@ -131,6 +142,20 @@ public sealed class AIToolDefinitionOptions
         return _tools
             .Where(tool => tool.Value.IsSelectable())
             .ToDictionary(tool => tool.Key, tool => tool.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Gets the names of the registered tools that do not declare who may call them, in alphabetical order. A host
+    /// can fail a test on them.
+    /// </summary>
+    /// <returns>The names of the tools.</returns>
+    public IReadOnlyList<string> GetToolsWithoutAccessRule()
+    {
+        return _tools
+            .Where(tool => tool.Value.AccessRule is null)
+            .Select(tool => tool.Key)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     /// <summary>

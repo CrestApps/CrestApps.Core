@@ -18,7 +18,9 @@ public interface IUserAccessor
     /// Gets or sets the principal that owns the current operation, or <see langword="null"/> when the operation did
     /// not originate from a caller. A <see langword="null"/> principal indicates a trusted server-side invocation,
     /// such as a background task, rather than an unauthenticated caller. An unauthenticated caller is represented
-    /// by a <see cref="ClaimsPrincipal"/> whose identity is not authenticated.
+    /// by a <see cref="ClaimsPrincipal"/> whose identity is not authenticated. An AI tool that declares the permission
+    /// or the policy its caller needs does not run for a <see langword="null"/> principal. For an unauthenticated
+    /// caller, the application's authorization service decides about a permission, and a policy refuses.
     /// </summary>
     ClaimsPrincipal User { get; set; }
 }

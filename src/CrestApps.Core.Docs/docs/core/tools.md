@@ -60,6 +60,7 @@ Returns an `AIToolBuilder<TTool>` for fluent configuration:
 | `.RequireApproval()` | Asks the user to approve each call before it runs, in chat runs that can ask (AG-UI runs). Where nobody can be asked (other chats, realtime, workflows, background work), the tool does not run, and the model is told why. `.RequireApproval(false)` lets a tool run without asking. See [AG-UI tool approvals](./ag-ui.md#tool-approvals) |
 | `.AsRead()` / `.AsWrite()` / `.AsDestructive()` / `.AsExternal()` / `.AsSecurity()` | Says what the tool does (its kind). See [Tool Kinds](#tool-kinds) |
 | `.WithKind(AIToolKind)` | Sets the kind from a value |
+| `.AnonymousSafe()` / `.RequirePermission(IAuthorizationRequirement)` / `.RequirePolicy<TPolicy>()` | Says who may call the tool. Declare exactly one. See [Access rules](#access-rules-who-may-call-a-tool) |
 | `.WithAlias(string, bool grantsAccess = false)` / `.WithAliases(params string[])` | Adds an earlier name of the tool, so stored references keep working; `grantsAccess: true` also carries the earlier name's access (for a rename). See [Renaming a Tool](#renaming-a-tool) |
 
 ### Tool Kinds
@@ -243,20 +244,115 @@ builder.Services
 
 ## Tool Access Control
 
-Tool access is governed differently for the two ways the AI is invoked.
+Two things decide whether a tool runs:
 
-### AI Sessions — the profile is the authorization boundary
+- **The tool's access rule** says who may call it. The framework checks it right before every call, whichever way the call came in.
+- **The profile or the interaction** decides which tools the model is offered, described further down.
 
-For an **AI Session**, the **AI Profile is the authorization boundary**. A profile only exposes the
+### Access rules: who may call a tool
+
+A tool runs in many places: a signed-in person's chat, a public chat, a phone call, an MCP client with an API key, an agent, or background work. So a tool does not check permissions in its own code. It declares one rule when it is registered:
+
+| Method | Who may call the tool |
+|--------|-----------------------|
+| `.AnonymousSafe()` | Anyone, signed in or not. For a tool that only reads public data or acts on the caller's own session |
+| `.RequirePermission(requirement)` | A caller who meets an ASP.NET Core `IAuthorizationRequirement`, checked with the application's `IAuthorizationService`. A visitor can meet it too, where the application grants the permission to visitors |
+| `.RequirePolicy<TPolicy>()` | A signed-in caller your `IAIToolAccessPolicy` allows. For an answer that depends on the record or the arguments |
+
+```csharp
+builder.Services
+    .AddCoreAITool<SearchHelpTool>("searchHelp")
+        .AnonymousSafe();
+
+builder.Services
+    .AddCoreAITool<ListOrdersTool>("listOrders")
+        .RequirePermission(new ManageOrdersRequirement());
+
+builder.Services
+    .AddCoreAITool<GetInvoiceTool>("getInvoice")
+        .RequirePolicy<OwnInvoicePolicy>();
+```
+
+A policy gets the caller, the arguments the model chose and the services of the call. Pass the record it loaded to `Allow`, and the tool reads it with `GetAuthorizedRecord<T>()` instead of loading it again:
+
+```csharp
+public sealed class OwnInvoicePolicy : IAIToolAccessPolicy
+{
+    private readonly IInvoiceStore _store;
+
+    public OwnInvoicePolicy(IInvoiceStore store)
+    {
+        _store = store;
+    }
+
+    public async ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+    {
+        context.Arguments.TryGetFirstString("number", out var number);
+
+        var invoice = await _store.FindAsync(number, cancellationToken);
+
+        // The same answer for an invoice that does not exist and one that belongs to someone else.
+        return invoice is not null && invoice.Owner == context.User.Identity.Name
+            ? AIToolAccessDecision.Allow(invoice)
+            : AIToolAccessDecision.Refuse("The user has no invoice with that number.");
+    }
+}
+
+// In GetInvoiceTool:
+var invoice = arguments.GetAuthorizedRecord<Invoice>();
+```
+
+`GetAuthorizedRecord<T>()` returns `null` when the policy passed no record of that type on. A tool that works on the caller's own data, such as the user memory tools, still reads who the caller is to find that data; what it no longer does is decide whether they may call it.
+
+How the check behaves:
+
+- A call nobody makes, such as post-session work, a workflow or a background task, runs only the `AnonymousSafe` tools, because there is nobody to check. A host that trusts such work registers an [`IAIToolCallAuthorizer`](#changing-a-rule-or-the-decision).
+- A visitor who is not signed in is checked against a permission like anyone else. To keep visitors out of a tool whatever they are granted, use a requirement that needs a signed-in user, such as `DenyAnonymousAuthorizationRequirement`. A policy never runs for a visitor: the call is refused, so a policy that forgets to look at the caller does not open its tool.
+- A refused call does not run the tool. The model gets a short text that says so, and the call is counted in `crestapps.core.ai.tool.denied`.
+- A check that cannot run refuses the call: the policy throws, or `AIFunctionArguments.Services` is not set.
+- `.RequirePolicy<TPolicy>()` creates the policy from the services of the call. Register it yourself only to choose its lifetime.
+- A second rule on the same tool throws, and so does `.AnonymousSafe()` on a `Destructive` or `Security` tool.
+- An approval is asked before the rule is checked, so a person can be asked to approve a call that is then refused.
+
+#### Tools that declare no rule
+
+There is no default rule. A tool that declares nothing runs without a check until the host asks for rules:
+
+```csharp
+builder.Services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
+```
+
+Every such tool is then refused, and each refused call logs an error with the name of the tool. The setting is off by default, so upgrading does not stop the tools of a host that has not declared rules yet. `AIToolDefinitionOptions.GetToolsWithoutAccessRule()` names the tools that still need one; assert in a test that it is empty. Every tool the framework ships declares a rule, and a rule that is declared is always checked.
+
+#### Changing a rule or the decision
+
+A host can replace the rule of a tool that a library registered:
+
+```csharp
+builder.Services.PostConfigure<AIToolDefinitionOptions>(options =>
+    options.Tools["generate_image"].AccessRule = AIToolAccessRule.ForPermission(new StaffRequirement()));
+```
+
+To decide the calls differently, for example to trust background work or to accept a caller the application identifies in another way, register an `IAIToolCallAuthorizer`. It is asked about every call of a tool that needs a permission or a policy.
+
+#### What the rules do not cover
+
+Access rules belong to tools registered with `AddCoreAITool`. Tools that are created in another way have none: [tool instances](./tool-instances.md), tools of a remote MCP server, agents, page tools of the browser and the shared state tool. The tools an agent uses are checked as usual, for the caller of the agent.
+
+A tool you resolve yourself (`GetKeyedService<AITool>(name)`) comes with its check, so it is not an instance of the tool's class. Use `tool.GetService<MyTool>()` to reach the class.
+
+### AI Sessions — the profile decides which tools are offered
+
+For an **AI Session**, the **AI Profile decides which tools the model is offered**. A profile only exposes the
 tools its author selected — the profile-selected functions, the MCP connections attached to the
 profile, and the context-driven system tools. Every one of those is curated by an operator when the
-profile is configured. If a caller is allowed to run a session against a profile, they are allowed
-to use the tools that profile exposes; the runtime does **not** apply a per-user gate. This matters
-because a session may be **anonymous** — it runs the profile exactly as configured.
+profile is configured. The runtime does **not** hide a tool from a caller who may not use it: the tool's
+[access rule](#access-rules-who-may-call-a-tool) refuses the call instead, and a tool without a rule runs for
+everyone who can use the profile. This matters because a session may be **anonymous** — it runs the profile
+exactly as configured.
 
-Access is therefore decided where the profile (and which tools it may contain) is configured — for
-example, the profile's Capabilities tab in the consuming application — rather than at completion
-time. Profile editors already list only selectable (non-system, non-hidden) tools; consuming
+Which tools are offered is therefore decided where the profile is configured — for example, the
+profile's Capabilities tab in the consuming application — rather than at completion time. Profile editors already list only selectable (non-system, non-hidden) tools; consuming
 applications own that selection UI and any permission checks around it.
 
 ### Chat Interactions — `IAIToolAccessEvaluator` re-verifies listable tools
@@ -314,6 +410,8 @@ The principal is tracked with an `AsyncLocal<T>`, exactly as `HttpContextAccesso
 
 :::info Null means "no caller"
 `User` returns `null` only when there is no caller at all, such as a background task, a workflow, or a recipe running server-side. An unauthenticated caller is different: hubs and HTTP requests always provide a non-`null` `ClaimsPrincipal` with an unauthenticated identity.
+
+The Chat Interaction check above skips a call that has no caller. A tool's [access rule](#access-rules-who-may-call-a-tool) does not: without a caller, only `AnonymousSafe` tools run.
 :::
 
 Custom hosts that invoke completions outside of an HTTP request or a hub should assign the caller themselves so host-side policy sees the right principal.

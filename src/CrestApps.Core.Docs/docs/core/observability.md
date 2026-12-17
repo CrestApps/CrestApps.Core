@@ -149,7 +149,7 @@ fall back to millisecond buckets. Every `outcome` tag is one of `ok`, `error`, `
 | Instrument | Type | Tags | What it measures |
 | --- | --- | --- | --- |
 | `crestapps.core.ai.tool.duration` | Histogram (s) | `tool.source`, `outcome` | One tool invocation. `tool.source` is `local`, `system`, `mcp`, `a2a`, `agent`, `mcp_server`, `webmcp` or `unknown`. A tool that hands its failure back to the model as a result, such as an MCP or A2A proxy, still counts as `error`. |
-| `crestapps.core.ai.tool.denied` | Counter | `reason` | Tools left out because the user may not use them. |
+| `crestapps.core.ai.tool.denied` | Counter | `reason` | Tools left out, and tool calls not run, because the user may not use the tool. `reason` is `access` or `approval` for a tool left out, and `call_access`, `no_rule` (the tool declares no access rule and the host requires one) or `access_error` (the check failed) for a call that was not run. |
 
 ### Resilience, rate limits and caches
 

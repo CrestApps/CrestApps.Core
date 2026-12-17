@@ -39,6 +39,7 @@ These contracts define the provider-agnostic AI surface:
 | `IAICompletionService`, `IAICompletionContextBuilder` | Direct completion flow and prompt/context assembly |
 | `IOrchestrator`, `IOrchestratorResolver`, `IOrchestrationContextBuilder` | Agentic orchestration and execution loops |
 | `IToolRegistry`, `IToolRegistryProvider`, `IAIToolAccessEvaluator` | Tool discovery, registration, and (for Chat Interactions) per-user access checks on listable tools |
+| `IAIToolAccessPolicy`, `IAIToolCallAuthorizer` | Who may make a call of a tool: the rule of one tool, and the decision for every tool that needs a permission or a policy. See [Access rules](./tools.md#access-rules-who-may-call-a-tool) |
 | `IAIProfileManager`, `IAIProfileStore`, `IAIDeploymentManager` | Profiles, deployments, and runtime configuration |
 
 ## Chat and response contracts

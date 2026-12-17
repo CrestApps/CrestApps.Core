@@ -8,6 +8,7 @@ using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -360,6 +361,25 @@ public sealed class McpServerBuilderExtensionsTests
 
         Assert.Equal(["listUsers"], result.Tools.Select(tool => tool.Name));
         Assert.NotNull(await InvokeCallToolHandlerAsync(serviceProvider, "listUsers", cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// Verifies that a tool an MCP client calls checks who may call it, as it does for a chat.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task CallToolHandler_ChecksTheAccessRuleOfTheTool(bool signedIn, int runs)
+    {
+        var services = CreateServices(configureOptions: options => options.Tools = [AccessRuleTestTool.TheName]);
+
+        services.AddAccessRuleTestTool(signedIn).Selectable();
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(runs, serviceProvider.GetRequiredService<AccessRuleTestTool>().CallCount);
     }
 
     /// <summary>

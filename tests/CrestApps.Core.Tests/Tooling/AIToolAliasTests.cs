@@ -246,8 +246,10 @@ public sealed class AIToolAliasTests
         await using var serviceProvider = services.BuildServiceProvider();
         var toolsService = new DefaultAIToolsService(serviceProvider, serviceProvider.GetRequiredService<IOptions<AIToolDefinitionOptions>>());
 
-        Assert.Same(serviceProvider.GetRequiredService<TestFunction>(), await toolsService.GetByNameAsync("searchForUsers"));
-        Assert.Same(serviceProvider.GetRequiredService<TestFunction>(), await toolsService.GetByNameAsync("listUsers"));
+        var tool = await toolsService.GetByNameAsync("listUsers");
+
+        Assert.Same(serviceProvider.GetRequiredService<TestFunction>(), tool.GetService<TestFunction>());
+        Assert.Same(tool, await toolsService.GetByNameAsync("searchForUsers"));
         Assert.Null(await toolsService.GetByNameAsync("unknownTool"));
     }
 

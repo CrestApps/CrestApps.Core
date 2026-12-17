@@ -90,8 +90,8 @@ public sealed class ToolApprovalWithoutAskingTests
         var tools = await host.ConfigureAsync(supportsApproval: false, isChatInteraction: false, OptedOutDeleteTool.TheName, ListTool.TheName);
 
         Assert.Equal(2, tools.Count);
-        Assert.Same(host.Get<OptedOutDeleteTool>(), tools[0]);
-        Assert.Same(host.Get<ListTool>(), tools[1]);
+        Assert.Same(host.Get<OptedOutDeleteTool>(), tools[0].GetService<OptedOutDeleteTool>());
+        Assert.Same(host.Get<ListTool>(), tools[1].GetService<ListTool>());
 
         await ((AIFunction)tools[0]).InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
         await ((AIFunction)tools[1]).InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);

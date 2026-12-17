@@ -5,6 +5,7 @@ using CrestApps.Core.AI.WebMcp;
 using CrestApps.Core.AI.WebMcp.Models;
 using CrestApps.Core.AI.WebMcp.Services;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -157,6 +158,28 @@ public sealed class DefaultWebMcpToolServiceTests
         var result = await service.InvokeAsync(_user, ServicesProbeTestTool.TheName, null, TestContext.Current.CancellationToken);
 
         Assert.Equal("services", result.Text);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task InvokeAsync_ChecksTheAccessRuleOfTheTool(bool signedIn, int runs)
+    {
+        var tool = new AccessRuleTestTool();
+        var service = CreateService(
+            new WebMcpOptions
+            {
+                Tools = [AccessRuleTestTool.TheName],
+            },
+            services =>
+            {
+                services.AddAccessRuleTestTool(signedIn).Selectable();
+                services.AddSingleton(tool);
+            });
+
+        await service.InvokeAsync(_user, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(runs, tool.CallCount);
     }
 
     [Theory]

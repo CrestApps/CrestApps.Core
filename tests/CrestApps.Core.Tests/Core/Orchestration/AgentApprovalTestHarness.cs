@@ -44,7 +44,10 @@ internal sealed class AgentApprovalTestHarness : IDisposable
     /// Initializes a new instance of the <see cref="AgentApprovalTestHarness"/> class.
     /// </summary>
     /// <param name="listRequiresApproval">Whether <c>list_items</c> requires an approval of its own, whatever the approval policy says.</param>
-    public AgentApprovalTestHarness(bool listRequiresApproval = false)
+    /// <param name="configure">An optional delegate that registers more services, or changes the tools, before the pipeline is built.</param>
+    public AgentApprovalTestHarness(
+        bool listRequiresApproval = false,
+        Action<IServiceCollection> configure = null)
     {
         var services = new ServiceCollection();
 
@@ -135,6 +138,8 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             NullLogger<DefaultOrchestrator>.Instance));
         services.AddSingleton<IOrchestratorResolver>(provider => new OrchestratorResolver(provider.GetRequiredService<DefaultOrchestrator>()));
         services.AddSingleton<IOrchestrationContextBuilder>(AgentContexts);
+
+        configure?.Invoke(services);
 
         _services = services.BuildServiceProvider();
     }

@@ -119,7 +119,8 @@ public static class ServiceCollectionExtensions
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAICompletionContextBuilderHandler, McpAICompletionContextBuilderHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IToolRegistryProvider, McpToolRegistryProvider>());
-        services.AddCoreAITool<McpInvokeFunction>(McpInvokeFunction.FunctionName);
+        services.AddCoreAITool<McpInvokeFunction>(McpInvokeFunction.FunctionName)
+            .AnonymousSafe();
 
         return services;
     }

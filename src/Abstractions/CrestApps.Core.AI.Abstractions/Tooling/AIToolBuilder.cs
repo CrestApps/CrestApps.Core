@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.AI;
 
 namespace CrestApps.Core.AI.Tooling;
@@ -216,6 +217,42 @@ public sealed class AIToolBuilder<TTool>
     }
 
     /// <summary>
+    /// Declares that anyone may call this tool, signed in or not. Use it for a tool that only reads public data or
+    /// acts on the caller's own session. A tool of kind <see cref="AIToolKind.Destructive"/> or
+    /// <see cref="AIToolKind.Security"/> cannot be anonymous-safe.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The tool already declares who may call it.</exception>
+    public AIToolBuilder<TTool> AnonymousSafe()
+    {
+        return DeclareAccess(AIToolAccessRule.AnonymousSafe);
+    }
+
+    /// <summary>
+    /// Declares the permission a caller needs to call this tool. The application's authorization service checks it
+    /// before each call, also for a visitor who is not signed in, so a visitor may call the tool only where the
+    /// application grants the permission to visitors. A call nobody makes, such as background work, is refused.
+    /// </summary>
+    /// <param name="requirement">The requirement the caller must meet.</param>
+    /// <exception cref="InvalidOperationException">The tool already declares who may call it.</exception>
+    public AIToolBuilder<TTool> RequirePermission(IAuthorizationRequirement requirement)
+    {
+        return DeclareAccess(AIToolAccessRule.ForPermission(requirement));
+    }
+
+    /// <summary>
+    /// Declares the policy that decides each call of this tool. Use it when the answer depends on the record or the
+    /// arguments, such as "only the caller's own invoice". A caller who is not signed in is refused before the policy
+    /// runs.
+    /// </summary>
+    /// <typeparam name="TPolicy">The policy.</typeparam>
+    /// <exception cref="InvalidOperationException">The tool already declares who may call it.</exception>
+    public AIToolBuilder<TTool> RequirePolicy<TPolicy>()
+        where TPolicy : class, IAIToolAccessPolicy
+    {
+        return DeclareAccess(AIToolAccessRule.ForPolicy<TPolicy>());
+    }
+
+    /// <summary>
     /// Adds a name this tool was registered under before. A name stored on a profile, a template or a setting that
     /// matches the alias keeps resolving to this tool, and listings show the tool once, under its current name.
     /// Call it once for each earlier name.
@@ -250,6 +287,19 @@ public sealed class AIToolBuilder<TTool>
         {
             _entry.AddAlias(alias);
         }
+
+        return this;
+    }
+
+    private AIToolBuilder<TTool> DeclareAccess(AIToolAccessRule rule)
+    {
+        if (_entry.AccessRule is not null)
+        {
+            throw new InvalidOperationException(
+                $"The AI tool '{_entry.Name}' already declares who may call it. Declare only one of {nameof(AnonymousSafe)}, {nameof(RequirePermission)} and {nameof(RequirePolicy)}.");
+        }
+
+        _entry.AccessRule = rule;
 
         return this;
     }

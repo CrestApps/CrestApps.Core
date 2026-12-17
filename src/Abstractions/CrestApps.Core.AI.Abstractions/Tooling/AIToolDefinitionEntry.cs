@@ -9,6 +9,8 @@ public sealed class AIToolDefinitionEntry
     private readonly HashSet<string> _aliases = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _accessAliases = new(StringComparer.OrdinalIgnoreCase);
     private bool? _requiresApproval;
+    private AIToolKind _kind;
+    private AIToolAccessRule _accessRule;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AIToolDefinitionEntry"/> class.
@@ -73,7 +75,37 @@ public sealed class AIToolDefinitionEntry
     /// Gets or sets what the tool does to the application's data and to the outside world. The default,
     /// <see cref="AIToolKind.Unspecified"/>, keeps the behavior of a tool registered without a kind.
     /// </summary>
-    public AIToolKind Kind { get; set; }
+    public AIToolKind Kind
+    {
+        get => _kind;
+        set
+        {
+            EnsureAnonymousSafeFitsKind(value, _accessRule);
+            _kind = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets who may call this tool, or <see langword="null"/> when the registration does not say. The
+    /// framework checks the rule each time the tool is called.
+    /// </summary>
+    /// <remarks>
+    /// A library declares the rule while it registers the tool. A host sets this property to replace the rule of a
+    /// tool that another library registered, with <c>services.PostConfigure&lt;AIToolDefinitionOptions&gt;(...)</c>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// The rule is <see cref="AIToolAccessRule.AnonymousSafe"/> and the tool is of kind
+    /// <see cref="AIToolKind.Destructive"/> or <see cref="AIToolKind.Security"/>.
+    /// </exception>
+    public AIToolAccessRule AccessRule
+    {
+        get => _accessRule;
+        set
+        {
+            EnsureAnonymousSafeFitsKind(_kind, value);
+            _accessRule = value;
+        }
+    }
 
     /// <summary>
     /// Gets or sets a value indicating whether a person must approve each call of this tool before it runs,
@@ -240,5 +272,16 @@ public sealed class AIToolDefinitionEntry
     public bool IsSelectable()
     {
         return !IsSystemTool && !Hidden;
+    }
+
+    private void EnsureAnonymousSafeFitsKind(AIToolKind kind, AIToolAccessRule rule)
+    {
+        if (kind is not (AIToolKind.Destructive or AIToolKind.Security) || rule?.IsAnonymousSafe != true)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"The AI tool '{Name ?? ToolType.Name}' is of kind '{kind}', so it cannot be safe for anyone to call. Declare the permission or the policy it needs instead.");
     }
 }
