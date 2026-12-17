@@ -7,9 +7,10 @@
       $(CrestAppsDescription)
 
       Reusable document readers for Microsoft.Extensions.DataIngestion, starting with an HTML reader that
-      cleans markup into plain text for chunking and embedding.
+      cleans markup into plain text for chunking and embedding, and an HTML-to-Markdown converter for
+      untrusted pages.
     </Description>
-    <PackageTags>$(PackageTags) data-ingestion html reader rag</PackageTags>
+    <PackageTags>$(PackageTags) data-ingestion html reader rag markdown</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
