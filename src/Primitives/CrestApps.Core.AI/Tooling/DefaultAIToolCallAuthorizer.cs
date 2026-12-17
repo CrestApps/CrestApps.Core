@@ -4,8 +4,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
-/// The default <see cref="IAIToolCallAuthorizer"/>: the caller must be signed in, and must meet the tool's
-/// requirement or pass its policy.
+/// The default <see cref="IAIToolCallAuthorizer"/>. The application's authorization service decides about a
+/// permission, also for a visitor who is not signed in. Only a signed-in caller gets to a policy. A call nobody makes
+/// is refused.
 /// </summary>
 internal sealed class DefaultAIToolCallAuthorizer : IAIToolCallAuthorizer
 {
@@ -31,18 +32,26 @@ internal sealed class DefaultAIToolCallAuthorizer : IAIToolCallAuthorizer
             return AIToolAccessDecision.Allow();
         }
 
-        if (!context.IsAuthenticated)
+        // Nobody makes the call, as in background work, so there is nobody to check.
+        if (context.User is null)
         {
             return AIToolAccessDecision.Refuse();
         }
 
         if (rule.PolicyType is not null)
         {
+            // A policy that forgets to look at the caller must not open its tool to visitors.
+            if (!context.IsAuthenticated)
+            {
+                return AIToolAccessDecision.Refuse();
+            }
+
             var policy = (IAIToolAccessPolicy)ActivatorUtilities.GetServiceOrCreateInstance(context.Services, rule.PolicyType);
 
             return await policy.AuthorizeAsync(context, cancellationToken);
         }
 
+        // A visitor is checked too: an application can grant a permission to callers who are not signed in.
         var authorizationService = context.Services.GetRequiredService<IAuthorizationService>();
         var result = await authorizationService.AuthorizeAsync(context.User, resource: null, rule.Requirement);
 

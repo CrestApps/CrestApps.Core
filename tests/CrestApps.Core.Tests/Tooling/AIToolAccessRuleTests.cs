@@ -4,10 +4,12 @@ using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Moq;
 
 namespace CrestApps.Core.Tests.Tooling;
 
@@ -127,6 +129,32 @@ public sealed class AIToolAccessRuleTests
     }
 
     [Theory]
+    [InlineData(Caller.Nobody, false)]
+    [InlineData(Caller.Visitor, true)]
+    [InlineData(Caller.SignedIn, true)]
+    public async Task APermissionTheApplicationGrantsToVisitors_LetsAVisitorCallTheTool_ButNotACallNobodyMakes(Caller caller, bool runs)
+    {
+        // The authorization service decides, as when a permission is granted to a role every visitor has.
+        var call = await InvokeAsync(
+            services => services.AddCoreAITool<RecordingTool>(ToolName).RequirePermission(new AssertionRequirement(_ => true)),
+            caller);
+
+        Assert.Equal(runs, call.ToolRan);
+    }
+
+    [Theory]
+    [InlineData(Caller.Nobody)]
+    [InlineData(Caller.Visitor)]
+    public async Task APolicyThatAllowsEveryCall_StillDoesNotOpenItsToolToACallerWhoIsNotSignedIn(Caller caller)
+    {
+        var call = await InvokeAsync(
+            services => services.AddCoreAITool<RecordingTool>(ToolName).RequirePolicy<AllowingPolicy>(),
+            caller);
+
+        Assert.False(call.ToolRan);
+    }
+
+    [Theory]
     [InlineData(Caller.Nobody, "mine", false, false)]
     [InlineData(Caller.Visitor, "mine", false, false)]
     [InlineData(Caller.SignedIn, "theirs", true, false)]
@@ -188,9 +216,50 @@ public sealed class AIToolAccessRuleTests
     }
 
     [Fact]
-    public void GetAuthorizedRecord_WithoutARecord_Throws()
+    public void GetAuthorizedRecord_WithoutARecordOfThatType_IsNull()
     {
-        Assert.Throws<InvalidOperationException>(() => new AIFunctionArguments().GetAuthorizedRecord<Invoice>());
+        var arguments = new AIFunctionArguments();
+
+        Assert.Null(arguments.GetAuthorizedRecord<Invoice>());
+
+        arguments.SetAuthorizedRecord("not an invoice");
+
+        Assert.Null(arguments.GetAuthorizedRecord<Invoice>());
+    }
+
+    [Fact]
+    public async Task CallsThatRunAtTheSameTime_EachGetTheirOwnRecord()
+    {
+        using var provider = CreateProvider(services => services.AddCoreAITool<WaitingTool>(WaitingTool.TheName).RequirePolicy<NamedInvoicePolicy>());
+        using var scope = provider.CreateScope();
+
+        provider.GetRequiredService<IUserAccessor>().User = CreateUser(Caller.SignedIn);
+
+        var model = new Mock<IChatClient>();
+
+        model
+            .SetupSequence(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant,
+            [
+                new FunctionCallContent("call-1", WaitingTool.TheName, new Dictionary<string, object> { ["invoice"] = "first" }),
+                new FunctionCallContent("call-2", WaitingTool.TheName, new Dictionary<string, object> { ["invoice"] = "second" }),
+            ])))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant, "Done.")));
+
+        using var client = new ChatClientBuilder(model.Object)
+            .UseFunctionInvocation(configure: invocation => invocation.AllowConcurrentInvocation = true)
+            .Build(scope.ServiceProvider);
+
+        var response = await client.GetResponseAsync(
+            "Read both invoices.",
+            new ChatOptions { Tools = [provider.GetRequiredKeyedService<AITool>(WaitingTool.TheName)] },
+            TestContext.Current.CancellationToken);
+
+        var results = response.Messages.SelectMany(message => message.Contents).OfType<FunctionResultContent>().ToList();
+
+        // The tool answers only once both calls are inside it, so the two checks have both stored their record by then.
+        Assert.Equal("first", results.Single(result => result.CallId == "call-1").Result?.ToString());
+        Assert.Equal("second", results.Single(result => result.CallId == "call-2").Result?.ToString());
     }
 
     [Theory]
@@ -482,6 +551,22 @@ public sealed class AIToolAccessRuleTests
         }
     }
 
+    private sealed class NamedInvoicePolicy : IAIToolAccessPolicy
+    {
+        public ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(AIToolAccessDecision.Allow(new Invoice(context.Arguments["invoice"]?.ToString())));
+        }
+    }
+
+    private sealed class AllowingPolicy : IAIToolAccessPolicy
+    {
+        public ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(AIToolAccessDecision.Allow());
+        }
+    }
+
     private sealed class FailingPolicy : IAIToolAccessPolicy
     {
         public const string Secret = "Secret connection string.";
@@ -512,6 +597,31 @@ public sealed class AIToolAccessRuleTests
 
     private sealed class HostedTool : AITool;
 
+    /// <summary>
+    /// Answers the name of the record it was authorized for, once two calls of it are running.
+    /// </summary>
+    private sealed class WaitingTool : AIFunction
+    {
+        public const string TheName = "waiting_tool";
+
+        private readonly TaskCompletionSource _bothRunning = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _running;
+
+        public override string Name => TheName;
+
+        protected override async ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _running) == 2)
+            {
+                _bothRunning.SetResult();
+            }
+
+            await _bothRunning.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+
+            return arguments.GetAuthorizedRecord<Invoice>()?.Name;
+        }
+    }
+
     private sealed class RecordingTool : AIFunction
     {
         public bool Ran { get; private set; }
@@ -527,9 +637,7 @@ public sealed class AIToolAccessRuleTests
         protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
         {
             Ran = true;
-            Record = arguments.TryGetAuthorizedRecord<Invoice>(out var record)
-                ? record
-                : null;
+            Record = arguments.GetAuthorizedRecord<Invoice>();
             CallId = AIToolInvocation.GetCallId(arguments);
 
             return ValueTask.FromResult<object>("ran");

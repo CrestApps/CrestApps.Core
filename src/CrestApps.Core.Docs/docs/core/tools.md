@@ -251,28 +251,25 @@ Two things decide whether a tool runs:
 
 ### Access rules: who may call a tool
 
-A tool runs in many places: a signed-in person's chat, a public chat, a phone call, an MCP client with an API key, an agent, or background work. So a tool does not check the caller in its own code. It declares one rule when it is registered:
+A tool runs in many places: a signed-in person's chat, a public chat, a phone call, an MCP client with an API key, an agent, or background work. So a tool does not check permissions in its own code. It declares one rule when it is registered:
 
 | Method | Who may call the tool |
 |--------|-----------------------|
 | `.AnonymousSafe()` | Anyone, signed in or not. For a tool that only reads public data or acts on the caller's own session |
-| `.RequirePermission(requirement)` | A signed-in caller who meets an ASP.NET Core `IAuthorizationRequirement`, checked with the application's `IAuthorizationService` |
+| `.RequirePermission(requirement)` | A caller who meets an ASP.NET Core `IAuthorizationRequirement`, checked with the application's `IAuthorizationService`. A visitor can meet it too, where the application grants the permission to visitors |
 | `.RequirePolicy<TPolicy>()` | A signed-in caller your `IAIToolAccessPolicy` allows. For an answer that depends on the record or the arguments |
 
 ```csharp
 builder.Services
     .AddCoreAITool<SearchHelpTool>("searchHelp")
-        .AsRead()
         .AnonymousSafe();
 
 builder.Services
     .AddCoreAITool<ListOrdersTool>("listOrders")
-        .AsRead()
         .RequirePermission(new ManageOrdersRequirement());
 
 builder.Services
     .AddCoreAITool<GetInvoiceTool>("getInvoice")
-        .AsRead()
         .RequirePolicy<OwnInvoicePolicy>();
 ```
 
@@ -305,9 +302,12 @@ public sealed class OwnInvoicePolicy : IAIToolAccessPolicy
 var invoice = arguments.GetAuthorizedRecord<Invoice>();
 ```
 
+`GetAuthorizedRecord<T>()` returns `null` when the policy passed no record of that type on. A tool that works on the caller's own data, such as the user memory tools, still reads who the caller is to find that data; what it no longer does is decide whether they may call it.
+
 How the check behaves:
 
-- A caller who is not signed in gets only the `AnonymousSafe` tools. So does a call nobody makes, such as post-session work, a workflow or a background task: a tool that needs a permission or a policy does not run there, because there is nobody to check. A host that trusts such work registers an [`IAIToolCallAuthorizer`](#changing-a-rule-or-the-decision).
+- A call nobody makes, such as post-session work, a workflow or a background task, runs only the `AnonymousSafe` tools, because there is nobody to check. A host that trusts such work registers an [`IAIToolCallAuthorizer`](#changing-a-rule-or-the-decision).
+- A visitor who is not signed in is checked against a permission like anyone else. To keep visitors out of a tool whatever they are granted, use a requirement that needs a signed-in user, such as `DenyAnonymousAuthorizationRequirement`. A policy never runs for a visitor: the call is refused, so a policy that forgets to look at the caller does not open its tool.
 - A refused call does not run the tool. The model gets a short text that says so, and the call is counted in `crestapps.core.ai.tool.denied`.
 - A check that cannot run refuses the call: the policy throws, or `AIFunctionArguments.Services` is not set.
 - `.RequirePolicy<TPolicy>()` creates the policy from the services of the call. Register it yourself only to choose its lifetime.
@@ -330,7 +330,7 @@ A host can replace the rule of a tool that a library registered:
 
 ```csharp
 builder.Services.PostConfigure<AIToolDefinitionOptions>(options =>
-    options.Tools["generateImage"].AccessRule = AIToolAccessRule.ForPermission(new StaffRequirement()));
+    options.Tools["generate_image"].AccessRule = AIToolAccessRule.ForPermission(new StaffRequirement()));
 ```
 
 To decide the calls differently, for example to trust background work or to accept a caller the application identifies in another way, register an `IAIToolCallAuthorizer`. It is asked about every call of a tool that needs a permission or a policy.

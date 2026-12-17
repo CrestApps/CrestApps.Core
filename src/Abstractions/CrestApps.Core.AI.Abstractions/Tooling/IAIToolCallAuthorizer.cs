@@ -2,8 +2,8 @@ namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
 /// Decides whether a call of a tool that declares a permission or a policy may run. The default implementation
-/// refuses a call nobody signed in for, checks the permission with the application's authorization service, and runs
-/// the policy. A host registers its own implementation to decide differently.
+/// refuses a call nobody makes, checks a permission with the application's authorization service, and runs a policy for
+/// a signed-in caller. A host registers its own implementation to decide differently.
 /// </summary>
 /// <remarks>
 /// It is not asked about a tool that is <see cref="AIToolAccessRule.AnonymousSafe"/>, which anyone may call, or about

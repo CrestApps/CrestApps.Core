@@ -15,39 +15,18 @@ public static class AIToolAuthorizedRecordExtensions
     /// </summary>
     /// <typeparam name="TRecord">The type of the record.</typeparam>
     /// <param name="arguments">The arguments the tool was invoked with.</param>
-    /// <returns>The record.</returns>
-    /// <exception cref="InvalidOperationException">
-    /// The call carries no such record: the policy did not pass one on, or the tool was called without its check.
-    /// </exception>
+    /// <returns>
+    /// The record, or <see langword="null"/> when the policy passed none of that type on. The caller was then not
+    /// authorized for a record, so do not load one from the arguments of the call instead.
+    /// </returns>
     public static TRecord GetAuthorizedRecord<TRecord>(this AIFunctionArguments arguments)
-        where TRecord : class
-    {
-        if (arguments.TryGetAuthorizedRecord<TRecord>(out var record))
-        {
-            return record;
-        }
-
-        throw new InvalidOperationException(
-            $"The tool call carries no authorized record of type '{typeof(TRecord).Name}'. The tool's access policy must pass the record to '{nameof(AIToolAccessDecision)}.{nameof(AIToolAccessDecision.Allow)}', and the tool must be resolved from its registration.");
-    }
-
-    /// <summary>
-    /// Gets the record the caller was authorized for, when the policy passed one on.
-    /// </summary>
-    /// <typeparam name="TRecord">The type of the record.</typeparam>
-    /// <param name="arguments">The arguments the tool was invoked with.</param>
-    /// <param name="record">The record, or <see langword="null"/> when there is none of that type.</param>
-    /// <returns><see langword="true"/> when there is a record of that type.</returns>
-    public static bool TryGetAuthorizedRecord<TRecord>(this AIFunctionArguments arguments, out TRecord record)
         where TRecord : class
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        record = arguments.Context is { } context && context.TryGetValue(_recordKey, out var value)
-            ? value as TRecord
+        return arguments.Context is { } context && context.TryGetValue(_recordKey, out var record)
+            ? record as TRecord
             : null;
-
-        return record is not null;
     }
 
     /// <summary>

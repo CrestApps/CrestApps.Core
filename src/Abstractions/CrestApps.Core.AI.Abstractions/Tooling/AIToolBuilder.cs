@@ -229,7 +229,8 @@ public sealed class AIToolBuilder<TTool>
 
     /// <summary>
     /// Declares the permission a caller needs to call this tool. The application's authorization service checks it
-    /// before each call, and a caller who is not signed in is refused.
+    /// before each call, also for a visitor who is not signed in, so a visitor may call the tool only where the
+    /// application grants the permission to visitors. A call nobody makes, such as background work, is refused.
     /// </summary>
     /// <param name="requirement">The requirement the caller must meet.</param>
     /// <exception cref="InvalidOperationException">The tool already declares who may call it.</exception>
