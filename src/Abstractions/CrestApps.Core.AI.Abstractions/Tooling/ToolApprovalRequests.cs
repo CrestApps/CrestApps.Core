@@ -37,6 +37,14 @@ public static class ToolApprovalRequests
     public const string NowRequiresApprovalReason = "This tool now requires a person's approval, so the call was not run.";
 
     /// <summary>
+    /// The reason given to the model for a call a person did not allow, and all that later turns tell it about the call.
+    /// What Microsoft.Extensions.AI says alone depends on its version: that the call was rejected, which a model takes for
+    /// an error and makes the call again at once, or that it must never be retried, so the model refuses a person who
+    /// asks for it later.
+    /// </summary>
+    public const string NotAllowedReason = "The user was asked and chose not to allow this call, so it was not run. That is their decision, not an error. Do not make this call again in this reply, and do not try the same in another way: tell the user that it was not done. If the user asks for it in a later message, make the call again: they are then asked to allow it.";
+
+    /// <summary>
     /// Marks each tool approval request among the contents whose call is to a function of <paramref name="tools"/>
     /// that does not require an approval. When several tools share the call's name, the request is marked only when
     /// each of them is such a function, so a call never skips the approval of the tool that would answer it.

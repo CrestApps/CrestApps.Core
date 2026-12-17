@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
 
 namespace CrestApps.Core.AI.Chat.Hubs;
@@ -277,8 +278,23 @@ internal static partial class ChatConversationHistoryBuilder
             .Select(call => (AIContent)new FunctionCallContent(call.CallId, call.Name, AgentRunHistory.ParseArguments(call.Arguments)))
             .ToList()));
         history.Add(new ChatMessage(ChatRole.Tool, completed
-            .Select(call => (AIContent)new FunctionResultContent(call.CallId, call.Result ?? string.Empty))
+            .Select(call => (AIContent)new FunctionResultContent(call.CallId, GetResult(call)))
             .ToList()));
+    }
+
+    /// <summary>
+    /// Gets the result of a tool call as a later turn tells it to the model. A call the user denied gets the same text
+    /// whatever Microsoft.Extensions.AI answered for it, which in some versions forbids the model to ever retry the call:
+    /// the model would then refuse a user who changed their mind and asks for it again.
+    /// </summary>
+    /// <param name="call">The tool call, which has a result.</param>
+    /// <returns>The result.</returns>
+    private static string GetResult(ChatTurnToolCall call)
+    {
+        return call.Status == ChatTurnToolCallStatus.Rejected &&
+            !call.Result.Contains(ToolApprovalRequests.NowRequiresApprovalReason, StringComparison.Ordinal)
+                ? ToolApprovalRequests.NotAllowedReason
+                : call.Result ?? string.Empty;
     }
 
     /// <summary>
