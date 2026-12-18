@@ -100,6 +100,50 @@ builder.Services.AddCoreWebCrawlerStoresYesSql();      // YesSql
 `AddCoreWebCrawlers()` registers the `Web` data source source handler and citation link resolver, the crawl
 strategies, the re-index planner and its background service, and the crawler catalog handler.
 
+## Converting pages to Markdown
+
+The same package, `CrestApps.Core.DataIngestion`, has an HTML-to-Markdown converter for when a page should keep
+its structure: to serve a Markdown copy of a page (for `llms.txt`, a `page.md` address or an
+`Accept: text/markdown` request), to audit a page's content, or to give an AI model the text of a page.
+
+```csharp
+using CrestApps.Core.DataIngestion;
+
+var markdown = HtmlToMarkdownConverter.Default.Convert(html, new HtmlToMarkdownOptions
+{
+    BaseUri = new Uri("https://www.example.com/blog/hello"),
+    RemoveSelectors = ["nav", "footer", "form"],
+});
+```
+
+Register it with `services.AddCoreHtmlToMarkdownConverter()` to inject `IHtmlToMarkdownConverter` instead. The
+converter keeps no state between calls, so one instance can be shared.
+
+The output is CommonMark with the GitHub Flavored Markdown table and strikethrough extensions: headings,
+paragraphs, bold and italic text, inline code, fenced code blocks (with the language from a `language-` or
+`lang-` class), nested ordered and unordered lists, quotes, links, images, line breaks, thematic breaks, pipe
+tables, definition lists, and figures with their captions. Whitespace collapses as it does in a browser, and the
+result ends with a single newline.
+
+| Option | Purpose |
+| --- | --- |
+| `BaseUri` | Resolves relative link and image addresses to absolute ones. |
+| `ContentSelector` | A CSS selector that picks the main content. When it is not set, or matches nothing, the first `main` or `[role=main]` element is used, then the top-level `article` elements, then the body. |
+| `IncludeImages` | Writes images (the default). When off, an image is dropped, except inside a link, where its alternative text stays as the link text. |
+| `IncludeTables` | Writes simple tables as pipe tables (the default). When off, tables are written as text, one paragraph per row. Tables that merge cells or nest other tables are always written as text. |
+| `RemoveSelectors` | Extra CSS selectors of elements to drop, such as `nav`, `footer` or `.cookie-banner`. |
+
+An invalid selector in `ContentSelector` or `RemoveSelectors` throws an `ArgumentException`.
+
+The HTML is treated as untrusted, like a crawled page:
+
+- it is parsed with AngleSharp and never executed
+- scripts, styles, embedded objects, frames, form controls, media players and hidden elements (`hidden`,
+  `aria-hidden="true"`, an inline `display: none`) are dropped with their content
+- links keep only the `http`, `https`, `mailto` and `tel` schemes, and images only `http` and `https`; a
+  `javascript:` link keeps its text and loses its address
+- text is escaped wherever it would turn into Markdown or HTML, so `&lt;script&gt;` in a page stays text
+
 ## Extending with a new strategy
 
 Implement `IWebCrawlerStrategy` (discover page references, fetch and clean a page, validate the crawler's
