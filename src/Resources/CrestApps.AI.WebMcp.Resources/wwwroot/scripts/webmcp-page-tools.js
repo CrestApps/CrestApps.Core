@@ -3,7 +3,7 @@
 ** Edit its sources under Assets/ and rebuild; see Assets.json for the files it is built from.
 */
 (function() {
-	//#region src/Resources/CrestApps.AI.WebMcp.Resources/Assets/js/webmcp-page-tools.js
+	// src/Resources/CrestApps.AI.WebMcp.Resources/Assets/js/webmcp-page-tools.js
 	(function() {
 		"use strict";
 		var MAX_HEADINGS = 20;
@@ -687,7 +687,7 @@
 				if (cleanText(node.textContent).toLowerCase().indexOf(text) >= 0) return distance;
 				distance++;
 			}
-			return Infinity;
+			return 1e400;
 		}
 		function lowest(elements, score) {
 			var scores = elements.map(score);
@@ -732,7 +732,7 @@
 				});
 			});
 			if (nearText) found = lowest(found.filter(function(element) {
-				return distanceTo(element, nearText) < Infinity;
+				return distanceTo(element, nearText) < 1e400;
 			}), function(element) {
 				return distanceTo(element, nearText);
 			});
@@ -907,7 +907,7 @@
 				found = lowest(found, function(button) {
 					return distanceTo(button, nearText);
 				});
-				if (distanceTo(found[0], nearText) === Infinity) throw new Error("The page does not show \"" + cleanText(near) + "\", so it is not clear which \"" + cleanText(text) + "\" is meant.");
+				if (distanceTo(found[0], nearText) === 1e400) throw new Error("The page does not show \"" + cleanText(near) + "\", so it is not clear which \"" + cleanText(text) + "\" is meant.");
 			}
 			if (found.some(function(button) {
 				return submission(button) !== submission(found[0]) || button.form !== found[0].form;
@@ -1554,6 +1554,5 @@
 			});
 		}
 	})();
-	//#endregion
 })();
 //# sourceMappingURL=webmcp-page-tools.js.map
