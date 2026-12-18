@@ -387,6 +387,13 @@
                     </div>
 
                     <div class="mb-3" data-admin-widget-options="true">
+                        <label asp-for="AdminWidgetEarlierMessageCount" class="form-label">Messages loaded while scrolling up</label>
+                        <input asp-for="AdminWidgetEarlierMessageCount" class="form-control" type="number" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" />
+                        <span asp-validation-for="AdminWidgetEarlierMessageCount" class="text-danger"></span>
+                        <div class="form-text">How many older messages load each time you scroll up. A lower number loads less at a time; a higher number means fewer waits.</div>
+                    </div>
+
+                    <div class="mb-3" data-admin-widget-options="true">
                         <label asp-for="AdminWidgetPrimaryColor" class="form-label">Widget accent color override</label>
                         <div class="input-group">
                             <input type="color"

@@ -1081,11 +1081,11 @@ A widget starts again on every page. By default it loads the whole session each 
 With a number from 1 to 100:
 
 - The chat loads about that many messages. It can load up to twice as many, to start at a message of the user.
-- Older messages load as the user scrolls up, or with **Load earlier messages** at the top.
+- Older messages load as the user scrolls up, or with **Load earlier messages** at the top: 20 at a time, or as many as `data-coreai-chat-earlier-message-count` (`earlierMessageCount`) says, from 1 to 100. A badge at the top of the chat says so while they load. It has the color of the widget's header (`--ai-widget-primary`).
 - A widget that is closed joins its session but loads no message until the user opens it. A run that goes on from the page before is the exception: it loads them right away.
 - A finished tool call comes with its name, title and state. Its input and result are loaded when the user opens its card, and stay in the browser until the page goes away. The newest turn comes with its details, up to 32,768 characters, and so do calls that wait for an approval.
 
-The setting works for a chat on its own page as well. The MVC and Blazor sample hosts expose it as **Settings > Admin widget > Messages loaded at first**.
+The setting works for a chat on its own page as well. The MVC and Blazor sample hosts expose both numbers under **Settings > Admin widget**, as **Messages loaded at first** and **Messages loaded while scrolling up**.
 
 A host with its own message template must key the messages with `messageKey(message)`, so that what is drawn in a message, such as a chart, stays when older messages are added above it:
 
@@ -1093,7 +1093,7 @@ A host with its own message template must key the messages with `messageKey(mess
 <div v-for="(message, index) in messages" :key="messageKey(message)" class="ai-chat-message-item">
 ```
 
-The labels are `earlierMessagesLabel`, `loadingMessagesLabel`, `messagesFailedLabel`, `aguiLoadingDetailsLabel` and `aguiDetailsFailedLabel` in the chat's config.
+The labels are `earlierMessagesLabel`, `loadingMessagesLabel`, `loadingEarlierMessagesLabel`, `messagesFailedLabel`, `aguiLoadingDetailsLabel` and `aguiDetailsFailedLabel` in the chat's config.
 
 A client of your own can call the same methods of `AIChatHubCore`:
 

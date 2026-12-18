@@ -20,7 +20,7 @@ function readAsset(name) {
 
 // Loads the chat and the widget script into a page, with a Vue that only records the app it is given, so the app's
 // methods can be called against the page's markup. The hub answers from `hub`, and every call is recorded.
-async function startChat({ hub = {}, messageCount = 4, widget = null, sessionId = SESSION, initialPrompt = null } = {}) {
+async function startChat({ hub = {}, messageCount = 4, earlierMessageCount = undefined, widget = null, sessionId = SESSION, initialPrompt = null } = {}) {
     const dom = new JSDOM(`<!doctype html><html><body>
         <div id="panel" class="${widget?.open ? 'open' : ''}">
             <div id="chat-container"><div id="placeholder"></div><div id="chat-app"></div></div>
@@ -84,6 +84,7 @@ async function startChat({ hub = {}, messageCount = 4, widget = null, sessionId 
         placeholderElementSelector: '#placeholder',
         messageTemplate: '<div></div>',
         initialMessageCount: messageCount,
+        earlierMessageCount,
         initialPrompt,
         widget: widget ? { chatWidgetContainer: '#panel', chatWidgetStateName: 'widget', enableResizing: false } : undefined,
     });
@@ -203,6 +204,48 @@ test('the chat loads the newest messages, and older ones each time the user reac
     chat.scrollToTop();
     await settle();
     assert.strictEqual(chat.calls.length, callCount);
+});
+
+test('each scroll to the top loads as many older messages as the setting says', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(30)), earlierMessageCount: 10 });
+
+    for (const loaded of [14, 24, 34]) {
+        chat.scrollToTop();
+        await settle();
+
+        assert.strictEqual(chat.calls.at(-1)[3], 10);
+        assert.strictEqual(chat.app.messages.length, loaded);
+    }
+});
+
+test('a badge says what is loading, and goes away when the messages are there', async () => {
+    let answer = null;
+    const hub = sessionHub(turns(30));
+    const wait = method => async (...parameters) => {
+        await new Promise(resolve => { answer = resolve; });
+
+        return method(...parameters);
+    };
+    hub.LoadRecentMessages = wait(hub.LoadRecentMessages);
+    hub.LoadEarlierMessages = wait(hub.LoadEarlierMessages);
+    const chat = await startChat({ hub });
+    const badge = () => chat.history.querySelector('.ai-chat-history-badge');
+
+    assert.strictEqual(badge().textContent, 'Loading messages…');
+    assert.ok(chat.history.classList.contains('ai-chat-history-loading'));
+
+    answer();
+    await settle();
+    assert.strictEqual(badge(), null);
+    assert.ok(!chat.history.classList.contains('ai-chat-history-loading'));
+
+    chat.scrollToTop();
+    assert.strictEqual(badge().textContent, 'Loading earlier messages…');
+
+    answer();
+    await settle();
+    assert.strictEqual(badge(), null);
+    assert.match(chat.history.textContent, /Load earlier messages/);
 });
 
 test('short messages that leave the top close by do not load older ones until the user scrolls up', async () => {

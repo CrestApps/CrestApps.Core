@@ -20,6 +20,11 @@ public sealed class AIChatAdminWidgetSettings
     /// </summary>
     public int InitialMessageCount { get; set; } = AIChatSessionMessagePage.DefaultMessageCount;
 
+    /// <summary>
+    /// Gets or sets how many older messages the widget loads each time the user scrolls up.
+    /// </summary>
+    public int EarlierMessageCount { get; set; } = AIChatSessionMessagePage.DefaultEarlierMessageCount;
+
     public bool IsEnabled => !string.IsNullOrWhiteSpace(ProfileId);
 
     /// <summary>
@@ -36,7 +41,14 @@ public sealed class AIChatAdminWidgetSettings
         => IsValidMessageCount(InitialMessageCount) ? InitialMessageCount : AIChatSessionMessagePage.DefaultMessageCount;
 
     /// <summary>
-    /// Checks a number of messages to load at first.
+    /// The value the chat script reads from <c>data-coreai-chat-earlier-message-count</c>. A number that was written to
+    /// the settings file by hand and is out of range gives the default.
+    /// </summary>
+    public int GetEarlierMessageCountAttributeValue()
+        => IsValidMessageCount(EarlierMessageCount) ? EarlierMessageCount : AIChatSessionMessagePage.DefaultEarlierMessageCount;
+
+    /// <summary>
+    /// Checks a number of messages to load, at first or as the user scrolls up.
     /// </summary>
     /// <param name="messageCount">The number of messages.</param>
     /// <returns><see langword="true"/> when the chat can load that many; otherwise, <see langword="false"/>.</returns>

@@ -161,6 +161,7 @@ public sealed class SettingsController : Controller
                 : adminWidgetSettings.PrimaryColor,
             AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
             AdminWidgetInitialMessageCount = adminWidgetSettings.GetInitialMessageCountAttributeValue(),
+            AdminWidgetEarlierMessageCount = adminWidgetSettings.GetEarlierMessageCountAttributeValue(),
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -295,6 +296,11 @@ public sealed class SettingsController : Controller
         if (!AIChatAdminWidgetSettings.IsValidMessageCount(model.AdminWidgetInitialMessageCount))
         {
             ModelState.AddModelError(nameof(model.AdminWidgetInitialMessageCount), $"Enter a number from 1 to {AIChatSessionMessagePage.MaxMessageCount}.");
+        }
+
+        if (!AIChatAdminWidgetSettings.IsValidMessageCount(model.AdminWidgetEarlierMessageCount))
+        {
+            ModelState.AddModelError(nameof(model.AdminWidgetEarlierMessageCount), $"Enter a number from 1 to {AIChatSessionMessagePage.MaxMessageCount}.");
         }
 
         if (!string.IsNullOrWhiteSpace(model.AdminWidgetProfileId))
@@ -501,6 +507,7 @@ public sealed class SettingsController : Controller
                 ? model.AdminWidgetDisplayMode
                 : AIChatAdminWidgetDisplayMode.Floating,
             InitialMessageCount = model.AdminWidgetInitialMessageCount,
+            EarlierMessageCount = model.AdminWidgetEarlierMessageCount,
         });
 
         _siteSettings.Set(new PromptSecurityOptions

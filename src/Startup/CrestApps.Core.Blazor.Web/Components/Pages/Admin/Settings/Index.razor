@@ -494,6 +494,16 @@ else
                         </div>
 
                         <div class="mb-3">
+                            <label for="widgetEarlierMessageCount" class="form-label">Messages loaded while scrolling up</label>
+                            <InputNumber id="widgetEarlierMessageCount" class="form-control" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" @bind-Value="_model.AdminWidgetEarlierMessageCount" />
+                            @if (_errors.TryGetValue(nameof(_model.AdminWidgetEarlierMessageCount), out var earlierMessageCountErr))
+                            {
+                                <span class="text-danger">@earlierMessageCountErr</span>
+                            }
+                            <div class="form-text">How many older messages load each time you scroll up. A lower number loads less at a time; a higher number means fewer waits.</div>
+                        </div>
+
+                        <div class="mb-3">
                             <label for="widgetColor" class="form-label">Widget accent color override</label>
                             <div class="input-group">
                                 <input type="color" class="form-control form-control-color"
@@ -1161,6 +1171,7 @@ else
                 : adminWidgetSettings.PrimaryColor,
             AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
             AdminWidgetInitialMessageCount = adminWidgetSettings.GetInitialMessageCountAttributeValue(),
+            AdminWidgetEarlierMessageCount = adminWidgetSettings.GetEarlierMessageCountAttributeValue(),
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -1580,6 +1591,11 @@ else
             _errors[nameof(_model.AdminWidgetInitialMessageCount)] = $"Enter a number from 1 to {CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount}.";
         }
 
+        if (!AIChatAdminWidgetSettings.IsValidMessageCount(_model.AdminWidgetEarlierMessageCount))
+        {
+            _errors[nameof(_model.AdminWidgetEarlierMessageCount)] = $"Enter a number from 1 to {CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount}.";
+        }
+
         if (!string.IsNullOrWhiteSpace(_model.AdminWidgetProfileId))
         {
             var profile = await ProfileManager.FindByIdAsync(_model.AdminWidgetProfileId);
@@ -1760,6 +1776,7 @@ else
                 ? _model.AdminWidgetDisplayMode
                 : AIChatAdminWidgetDisplayMode.Floating,
             InitialMessageCount = _model.AdminWidgetInitialMessageCount,
+            EarlierMessageCount = _model.AdminWidgetEarlierMessageCount,
         });
 
         ChatRateLimitTierTextFormatter.TryParse(_model.SecurityAnonymousMessageRateLimitTiers, out var anonymousMessageTiers, out _);

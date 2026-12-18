@@ -63,8 +63,11 @@ window.coreAIChatManager = function () {
         // How many of a session's newest messages the chat loads at first. The older ones load as the user scrolls up, and
         // the input and the result of a tool call when its card is opened. Without a number the whole session is loaded.
         initialMessageCount: null,
+        // How many older messages are loaded each time the user scrolls up.
+        earlierMessageCount: 20,
         earlierMessagesLabel: 'Load earlier messages',
         loadingMessagesLabel: 'Loading messages…',
+        loadingEarlierMessagesLabel: 'Loading earlier messages…',
         messagesFailedLabel: 'The messages could not be loaded. Try again',
         aguiThinkingLabel: 'Thinking',
         aguiInputLabel: 'Input',
@@ -927,8 +930,7 @@ window.coreAIChatManager = function () {
     const PAGE_LOADS_WITHIN_MS = 30000;
     const CONTINUE_RUN_STORAGE_KEY = 'crestapps-agui-continue-run';
     const CONTINUE_RUN_MAX_WAIT_MS = 120000;
-    // How many messages are loaded at a time as the user scrolls up, and how far from the top that starts.
-    const EARLIER_MESSAGE_COUNT = 20;
+    // How far from the top the older messages are loaded.
     const EARLIER_MESSAGES_MARGIN = '300px 0px 0px 0px';
     const MAX_CONTINUE_RUN_DEPTH = 5;
 
@@ -2382,7 +2384,7 @@ window.coreAIChatManager = function () {
                 // Adds the line above the messages that says that older ones are loading, or offers to load them.
                 addHistoryElement() {
                     this.historyElement = document.createElement('div');
-                    this.historyElement.className = 'ai-chat-history text-center small text-secondary py-1 d-none';
+                    this.historyElement.className = 'ai-chat-history d-none';
                     this.historyElement.setAttribute('role', 'status');
                     this.historyElement.addEventListener('click', event => {
                         if (!event.target.closest('button')) {
@@ -2408,10 +2410,14 @@ window.coreAIChatManager = function () {
                     const isShown = !!status || this.hasEarlierMessages;
 
                     this.historyElement.classList.toggle('d-none', !isShown);
+                    this.historyElement.classList.toggle('ai-chat-history-loading', status === 'loading');
                     this.historyElement.replaceChildren();
 
                     if (status === 'loading') {
-                        this.historyElement.textContent = config.loadingMessagesLabel;
+                        const badge = document.createElement('span');
+                        badge.className = 'ai-chat-history-badge';
+                        badge.textContent = this.isHistoryLoaded ? config.loadingEarlierMessagesLabel : config.loadingMessagesLabel;
+                        this.historyElement.appendChild(badge);
                     } else if (isShown) {
                         const button = document.createElement('button');
                         button.type = 'button';
@@ -2627,7 +2633,7 @@ window.coreAIChatManager = function () {
                     this.setHistoryStatus('loading');
 
                     try {
-                        page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, EARLIER_MESSAGE_COUNT);
+                        page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, config.earlierMessageCount);
                     } catch (err) {
                         console.error(err);
                     }
@@ -5275,10 +5281,12 @@ window.coreAIChatManager = function () {
         }
 
         const initialMessageCount = Number.parseInt(getAttributeValue(element, 'data-coreai-chat-initial-message-count'), 10);
+        const earlierMessageCount = Number.parseInt(getAttributeValue(element, 'data-coreai-chat-earlier-message-count'), 10);
 
         const config = {
             signalRHubUrl: getAttributeValue(element, 'data-coreai-chat-signalr-hub-url'),
             initialMessageCount: initialMessageCount > 0 ? initialMessageCount : undefined,
+            earlierMessageCount: earlierMessageCount > 0 ? earlierMessageCount : undefined,
             appElementSelector: appElementSelector,
             chatContainerElementSelector: getAttributeValue(element, 'data-coreai-chat-container-element-selector'),
             inputElementSelector: getAttributeValue(element, 'data-coreai-chat-input-element-selector'),

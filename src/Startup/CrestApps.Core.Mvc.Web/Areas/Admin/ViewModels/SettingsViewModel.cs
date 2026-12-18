@@ -181,6 +181,8 @@ public sealed class SettingsViewModel
 
     public int AdminWidgetInitialMessageCount { get; set; } = AIChatSessionMessagePage.DefaultMessageCount;
 
+    public int AdminWidgetEarlierMessageCount { get; set; } = AIChatSessionMessagePage.DefaultEarlierMessageCount;
+
     // Prompt security settings.
     public bool SecurityEnabled { get; set; } = true;
 

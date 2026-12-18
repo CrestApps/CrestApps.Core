@@ -28,8 +28,10 @@
 			protocol: "agui",
 			sendPageContext: true,
 			initialMessageCount: null,
+			earlierMessageCount: 20,
 			earlierMessagesLabel: "Load earlier messages",
 			loadingMessagesLabel: "Loading messages…",
+			loadingEarlierMessagesLabel: "Loading earlier messages…",
 			messagesFailedLabel: "The messages could not be loaded. Try again",
 			aguiThinkingLabel: "Thinking",
 			aguiInputLabel: "Input",
@@ -556,7 +558,6 @@
 		const PAGE_LOADS_WITHIN_MS = 3e4;
 		const CONTINUE_RUN_STORAGE_KEY = "crestapps-agui-continue-run";
 		const CONTINUE_RUN_MAX_WAIT_MS = 12e4;
-		const EARLIER_MESSAGE_COUNT = 20;
 		const EARLIER_MESSAGES_MARGIN = "300px 0px 0px 0px";
 		const MAX_CONTINUE_RUN_DEPTH = 5;
 		function readContinueRunMarker() {
@@ -1506,7 +1507,7 @@
 					},
 					addHistoryElement() {
 						this.historyElement = document.createElement("div");
-						this.historyElement.className = "ai-chat-history text-center small text-secondary py-1 d-none";
+						this.historyElement.className = "ai-chat-history d-none";
 						this.historyElement.setAttribute("role", "status");
 						this.historyElement.addEventListener("click", (event) => {
 							if (!event.target.closest("button")) return;
@@ -1520,9 +1521,14 @@
 						if (!this.historyElement) return;
 						const isShown = !!status || this.hasEarlierMessages;
 						this.historyElement.classList.toggle("d-none", !isShown);
+						this.historyElement.classList.toggle("ai-chat-history-loading", status === "loading");
 						this.historyElement.replaceChildren();
-						if (status === "loading") this.historyElement.textContent = config.loadingMessagesLabel;
-						else if (isShown) {
+						if (status === "loading") {
+							const badge = document.createElement("span");
+							badge.className = "ai-chat-history-badge";
+							badge.textContent = this.isHistoryLoaded ? config.loadingEarlierMessagesLabel : config.loadingMessagesLabel;
+							this.historyElement.appendChild(badge);
+						} else if (isShown) {
 							const button = document.createElement("button");
 							button.type = "button";
 							button.className = "btn btn-sm btn-link";
@@ -1658,7 +1664,7 @@
 						let page = null;
 						this.setHistoryStatus("loading");
 						try {
-							page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, EARLIER_MESSAGE_COUNT);
+							page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, config.earlierMessageCount);
 						} catch (err) {
 							console.error(err);
 						}
@@ -3399,9 +3405,11 @@
 			const appElementSelector = getAttributeValue(element, "data-coreai-chat-app-element-selector");
 			if (!appElementSelector) return null;
 			const initialMessageCount = Number.parseInt(getAttributeValue(element, "data-coreai-chat-initial-message-count"), 10);
+			const earlierMessageCount = Number.parseInt(getAttributeValue(element, "data-coreai-chat-earlier-message-count"), 10);
 			const config = {
 				signalRHubUrl: getAttributeValue(element, "data-coreai-chat-signalr-hub-url"),
 				initialMessageCount: initialMessageCount > 0 ? initialMessageCount : void 0,
+				earlierMessageCount: earlierMessageCount > 0 ? earlierMessageCount : void 0,
 				appElementSelector,
 				chatContainerElementSelector: getAttributeValue(element, "data-coreai-chat-container-element-selector"),
 				inputElementSelector: getAttributeValue(element, "data-coreai-chat-input-element-selector"),

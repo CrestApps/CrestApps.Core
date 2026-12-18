@@ -59,6 +59,7 @@
          data-coreai-chat-placeholder-element-selector="#widget-placeholder"
          data-coreai-chat-initial-prompt="@_initialPrompt"
          data-coreai-chat-initial-message-count="@_initialMessageCount"
+         data-coreai-chat-earlier-message-count="@_earlierMessageCount"
          data-coreai-chat-metrics-enabled="@_metricsEnabled.ToString().ToLowerInvariant()"
          data-coreai-chat-mode="@_chatMode"
          data-coreai-chat-realtime-enabled="@_isRealtime.ToString().ToLowerInvariant()"
@@ -246,6 +247,7 @@
     private string _widgetStateName;
     private string _displayMode = "floating";
     private int _initialMessageCount;
+    private int _earlierMessageCount;
 
     // The widget script binds to a shell once, so a change of these settings must replace the shell (like a change of
     // profile does) for them to take effect without a page reload.
@@ -352,7 +354,8 @@
         _widgetStateName = "blazor-admin-chat-widget-" + _profile.ItemId;
         _displayMode = adminWidgetSettings.GetDisplayModeAttributeValue();
         _initialMessageCount = adminWidgetSettings.GetInitialMessageCountAttributeValue();
-        _widgetKey = _profile.ItemId + ":" + _displayMode + ":" + _initialMessageCount;
+        _earlierMessageCount = adminWidgetSettings.GetEarlierMessageCountAttributeValue();
+        _widgetKey = _profile.ItemId + ":" + _displayMode + ":" + _initialMessageCount + ":" + _earlierMessageCount;
     }
 
     public void Dispose()
