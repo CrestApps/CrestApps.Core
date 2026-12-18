@@ -74,7 +74,6 @@ However, some scenarios require a different execution model:
 
 - **GitHub Copilot subscribers** want to use their existing Copilot subscription without managing API keys.
 - **GitHub OAuth flows** delegate authentication and model access to GitHub, requiring a dedicated SDK integration.
-- **The Copilot SDK** handles MCP tool invocation natively, eliminating duplication with the framework's own MCP pipeline.
 - **BYOK (Bring Your Own Key)** mode lets tenant admins configure any OpenAI-compatible provider while still using the Copilot SDK's session management and streaming.
 
 The Copilot orchestrator addresses all of these by wrapping the GitHub Copilot Extensions SDK behind the same `IOrchestrator` interface.
@@ -368,7 +367,7 @@ BYOK mode does **not** require an `ICopilotCredentialStore` implementation. The 
 public sealed class CopilotSessionMetadata
 {
     public string CopilotModel { get; set; }
-    public bool IsAllowAll { get; set; } = true;
+    public bool IsAllowAll { get; set; }
     public string GitHubUsername { get; set; }
     public string ProtectedAccessToken { get; set; }
     public string ProtectedRefreshToken { get; set; }
@@ -379,7 +378,7 @@ public sealed class CopilotSessionMetadata
 | Property | Description |
 |----------|-------------|
 | `CopilotModel` | The model identifier to use for this session (e.g., `"gpt-4o"`, `"claude-sonnet-4"`) |
-| `IsAllowAll` | When `true`, all available tools are included in the session |
+| `IsAllowAll` | When `true`, the session approves every permission request it makes (the CLI's `--allow-all`). Defaults to `false`: every request is denied, because no person is there to answer it. Honored only on an `AIProfile`, which an administrator configures; ignored on a `ChatInteraction`, whose user cannot turn it on |
 | `GitHubUsername` | The GitHub username of the authenticated user (OAuth mode only) |
 | `ProtectedAccessToken` | Encrypted access token for the session (OAuth mode only) |
 | `ProtectedRefreshToken` | Encrypted refresh token for the session (OAuth mode only) |
@@ -404,16 +403,22 @@ A `SessionConfig` is assembled with:
 - **Streaming** enabled
 - **Model** from `CopilotSessionMetadata.CopilotModel` or `CopilotOptions.DefaultModel`
 - **Tools** from the wrapped tool list
+- **Tool filters** that keep the session to those tools: `AvailableTools` allows only the tools the orchestrator hands over (`custom:*`), and `ExcludedTools` excludes every built-in tool of the Copilot runtime (`builtin:*`) and every MCP tool the runtime would discover on its own (`mcp:*`)
+- **Permission handler** that denies every request unless the profile sets `IsAllowAll`
 - **System message** from the orchestration context
+
+:::warning
+The Copilot runtime comes with built-in tools that act on the machine it runs on: a shell, file reads and writes, web fetch and more. Run in a web application, they would run in the site's process for any chat user. The orchestrator therefore never makes them available, whatever `IsAllowAll` says.
+:::
 
 ### 4. Configure Provider
 
 - **BYOK mode**: The provider type, base URL, and API key are set on the session config from `CopilotOptions`.
 - **OAuth mode**: A valid GitHub access token is resolved via `GitHubOAuthService.GetValidAccessTokenAsync()`.
 
-### 5. Configure MCP Servers
+### 5. Describe MCP Servers
 
-If MCP server connections are present in the orchestration context, they are passed to the Copilot SDK's session configuration. The SDK manages MCP tool discovery and invocation directly.
+If MCP server connections are present in the orchestration context, their names are added to the system message. Their endpoints, commands and arguments are never written there. The connections are not yet configured on the Copilot session, so their tools are not available to it.
 
 ### 6. Create Client and Session
 
@@ -434,7 +439,7 @@ The session is executed and streaming updates are yielded back through the `IAsy
 │  2. Wrap in ServiceInjectedAIFunction            │
 │  3. Build SessionConfig (model, tools, system)   │
 │  4. Configure provider (BYOK) or OAuth token     │
-│  5. Attach MCP servers (SDK-managed)             │
+│  5. Name MCP servers in the system message       │
 │  6. Create CopilotClient + Session               │
 │  7. Execute streaming → yield updates            │
 └──────────────────────────────────────────────────┘
@@ -446,13 +451,12 @@ The Copilot orchestrator handles MCP differently from the [default orchestrator]
 
 | Aspect | Default Orchestrator | Copilot Orchestrator |
 |--------|---------------------|---------------------|
-| **MCP tool discovery** | Framework resolves MCP tools via `IMcpClientManager` | Copilot SDK discovers MCP tools natively |
-| **MCP tool invocation** | Framework invokes MCP tools through the tool registry | Copilot SDK invokes MCP tools directly |
-| **Tool registry** | MCP tools appear in `IToolRegistry` | MCP tools are **excluded** from `IToolRegistry` |
-| **MCP server config** | Managed by framework | Passed to Copilot SDK session config |
+| **MCP tool discovery** | Framework resolves MCP tools through `McpToolRegistryProvider` | Not configured on the Copilot session yet |
+| **MCP tool invocation** | Framework invokes MCP tools through the tool registry | Not available; MCP tools the runtime discovers itself are excluded |
+| **Tool registry** | MCP tools appear in `IToolRegistry` | MCP tools are **excluded** from the tools handed to the session |
+| **MCP server config** | Managed by framework | Only the connection names are written in the system message |
 
 This means:
 
-- MCP tools registered through the framework still work — they are passed to the SDK as server configurations.
-- You do **not** need to change MCP server registrations. The orchestrator translates them automatically.
+- The Copilot orchestrator does not run MCP tools yet. A profile that needs them uses the default orchestrator.
 - Tool access is governed by the AI Profile configuration (the tools and MCP connections its author selected), not by a per-user check at completion time.

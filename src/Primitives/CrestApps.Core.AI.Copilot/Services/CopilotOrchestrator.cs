@@ -6,7 +6,6 @@ using System.Text.Json;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Copilot.Models;
 using CrestApps.Core.AI.Handlers;
-using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
@@ -149,6 +148,11 @@ public sealed class CopilotOrchestrator : IOrchestrator
             Streaming = true,
             OnPermissionRequest = CreatePermissionRequestHandler(),
         };
+
+        // The Copilot runtime has built-in tools (a shell, file reads and writes, web fetch and more) that act on the
+        // host. Only the tools this orchestrator hands over may run in the site's process.
+        RestrictToProvidedTools(sessionConfig);
+
         // Read Copilot-specific metadata from the orchestration context.
         CopilotSessionMetadata metadata = null;
         if (context.Properties.TryGetValue(nameof(CopilotSessionMetadata), out var metadataObj) && metadataObj is CopilotSessionMetadata md)
@@ -319,8 +323,30 @@ public sealed class CopilotOrchestrator : IOrchestrator
         };
     }
 
+    /// <summary>
+    /// Limits a Copilot session to the tools given in <see cref="SessionConfigBase.Tools"/>: the runtime's built-in
+    /// tools, such as its shell, file and fetch tools, are neither available nor allowed to run, and neither are tools
+    /// of MCP servers the runtime discovers on its own.
+    /// </summary>
+    /// <param name="sessionConfig">The Copilot session configuration.</param>
+    internal static void RestrictToProvidedTools(SessionConfig sessionConfig)
+    {
+        ArgumentNullException.ThrowIfNull(sessionConfig);
+
+        sessionConfig.AvailableTools = new ToolSet().AddCustom("*");
+        sessionConfig.ExcludedTools = new ToolSet().AddBuiltIn("*").AddMcp("*");
+    }
+
+    /// <summary>
+    /// Creates the handler that answers the permission requests of a Copilot session.
+    /// </summary>
+    /// <param name="allowAll">
+    /// Whether every request is approved. Only an AI profile, which an administrator configures, can ask for it.
+    /// Otherwise every request is denied, because no person is there to answer it.
+    /// </param>
+    /// <returns>The handler.</returns>
 #pragma warning disable GHCP001
-    private static Func<PermissionRequest, PermissionInvocation, Task<GitHub.Copilot.Rpc.PermissionDecision>> CreatePermissionRequestHandler(bool allowAll = true)
+    internal static Func<PermissionRequest, PermissionInvocation, Task<GitHub.Copilot.Rpc.PermissionDecision>> CreatePermissionRequestHandler(bool allowAll = false)
     {
         if (allowAll)
         {
@@ -595,7 +621,8 @@ public sealed class CopilotOrchestrator : IOrchestrator
     }
 
     /// <summary>
-    /// Appends the available MCP server descriptions to the Copilot system message.
+    /// Appends the names of the available MCP servers to the Copilot system message. Their endpoints, commands and
+    /// arguments are left out: the model does not need them, and the system message must not reveal them.
     /// </summary>
     /// <param name="sessionConfig">The Copilot session configuration.</param>
     /// <param name="connections">The MCP connections to describe.</param>
@@ -614,28 +641,6 @@ public sealed class CopilotOrchestrator : IOrchestrator
         {
             mcpDescription.Append("- ");
             mcpDescription.Append(connection.DisplayText ?? connection.ItemId);
-
-            if (connection.Source == McpConstants.TransportTypes.Sse)
-            {
-                if (connection.TryGet<SseMcpConnectionMetadata>(out var sseMetadata) &&
-                    sseMetadata.Endpoint is not null)
-                {
-                    mcpDescription.Append(" (SSE: ");
-                    mcpDescription.Append(sseMetadata.Endpoint);
-                    mcpDescription.Append(')');
-                }
-            }
-            else if (connection.Source == McpConstants.TransportTypes.StdIo)
-            {
-                if (connection.TryGet<StdioMcpConnectionMetadata>(out var stdioMetadata) &&
-                    !string.IsNullOrEmpty(stdioMetadata.Command))
-                {
-                    mcpDescription.Append(" (StdIO: ");
-                    mcpDescription.Append(stdioMetadata.Command);
-                    mcpDescription.Append(')');
-                }
-            }
-
             mcpDescription.AppendLine();
         }
 

@@ -749,7 +749,9 @@ public sealed class ChatInteractionController : Controller
             {
                 metadata.CopilotModel = model.CopilotModel;
                 metadata.ReasoningEffort = model.CopilotReasoningEffort;
-                metadata.IsAllowAll = model.CopilotIsAllowAll;
+
+                // Only an AI profile may approve every permission request of a Copilot session; an interaction never does.
+                metadata.IsAllowAll = false;
             });
         }
         else

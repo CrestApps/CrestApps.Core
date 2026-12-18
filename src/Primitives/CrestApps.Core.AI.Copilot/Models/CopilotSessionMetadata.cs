@@ -13,10 +13,14 @@ public sealed class CopilotSessionMetadata
     public string CopilotModel { get; set; }
 
     /// <summary>
-    /// Whether the Copilot session should run with --allow-all flag.
-    /// When true, the Copilot CLI is launched with --allow-all.
+    /// Whether the Copilot session approves every permission request it makes (the CLI's <c>--allow-all</c>). The
+    /// default is <see langword="false"/>: every request is denied, because no person is there to answer it.
     /// </summary>
-    public bool IsAllowAll { get; set; } = true;
+    /// <remarks>
+    /// Only an <see cref="AI.Models.AIProfile"/>, which an administrator configures, can turn it on. It is ignored on a
+    /// <see cref="AI.Models.ChatInteraction"/>, whose user must not be able to widen what the session may do.
+    /// </remarks>
+    public bool IsAllowAll { get; set; }
 
     /// <summary>
     /// The GitHub username associated with the stored credential.
