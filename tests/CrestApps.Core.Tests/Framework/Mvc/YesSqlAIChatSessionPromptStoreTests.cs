@@ -1,3 +1,4 @@
+using CrestApps.Core.AI;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Data.YesSql;
 using CrestApps.Core.Data.YesSql.Services;
@@ -48,6 +49,51 @@ public sealed class YesSqlAIChatSessionPromptStoreTests
         Assert.Equal(
             ["older", "tie-first", "tie-second", "newest"],
             prompts.Select(prompt => prompt.ItemId));
+    }
+
+    /// <summary>
+    /// Verifies a page holds the prompts right before another one, in the order of the whole session.
+    /// </summary>
+    /// <param name="beforePromptId">The prompt the page ends before.</param>
+    /// <param name="count">The most prompts of the page.</param>
+    /// <param name="expected">The expected prompts.</param>
+    [Theory]
+    [InlineData(null, 2, "tie-second,newest")]
+    [InlineData("tie-second", 1, "tie-first")]
+    [InlineData("tie-second", 10, "older,tie-first")]
+    [InlineData("older", 10, "")]
+    [InlineData("missing", 10, "")]
+    public async Task GetPromptsBeforeAsync_ReturnsThePromptsRightBefore(string beforePromptId, int count, string expected)
+    {
+        const string collectionName = "TenantOneAI";
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var database = await YesSqlAIStoreTestDatabase.CreateAsync(
+            [collectionName],
+            cancellationToken);
+        var tie = new DateTime(2026, 5, 2, 12, 0, 0, DateTimeKind.Utc);
+
+        await database.SaveAsync(
+            collectionName,
+            [
+                CreatePrompt("newest", "session-1", tie.AddHours(1)),
+                CreatePrompt("tie-first", "session-1", tie),
+                CreatePrompt("other-session", "session-2", tie),
+                CreatePrompt("tie-second", "session-1", tie),
+                CreatePrompt("older", "session-1", tie.AddHours(-1)),
+            ],
+            cancellationToken);
+
+        await using var session = database.Store.CreateSession();
+        IAIChatSessionPromptStore store = new YesSqlAIChatSessionPromptStore(
+            session,
+            Options.Create(new YesSqlStoreOptions
+            {
+                AICollectionName = collectionName,
+            }));
+
+        var prompts = await store.GetPromptsBeforeAsync("session-1", beforePromptId, count, cancellationToken);
+
+        Assert.Equal(expected, string.Join(',', prompts.Select(prompt => prompt.ItemId)));
     }
 
     /// <summary>

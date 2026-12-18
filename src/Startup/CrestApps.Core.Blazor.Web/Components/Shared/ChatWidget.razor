@@ -58,6 +58,7 @@
          data-coreai-chat-send-button-element-selector="#widget-send-btn"
          data-coreai-chat-placeholder-element-selector="#widget-placeholder"
          data-coreai-chat-initial-prompt="@_initialPrompt"
+         data-coreai-chat-message-count="@_messageCount"
          data-coreai-chat-metrics-enabled="@_metricsEnabled.ToString().ToLowerInvariant()"
          data-coreai-chat-mode="@_chatMode"
          data-coreai-chat-realtime-enabled="@_isRealtime.ToString().ToLowerInvariant()"
@@ -80,7 +81,7 @@
 
         <template id="widget-chat-message-template">
             <div class="ai-chat-messages">
-                <div v-for="(message, index) in messages" :key="'msg-' + index" class="ai-chat-message-item">
+                <div v-for="(message, index) in messages" :key="messageKey(message)" class="ai-chat-message-item">
                     <div>
                         <div v-if="message.role === 'user'" class="ai-chat-message-heading ai-chat-message-heading-user">
                             <span class="ai-chat-msg-role ai-chat-msg-role-user">{{ userLabel }}</span>
@@ -244,9 +245,10 @@
     private string _lastProfileId;
     private string _widgetStateName;
     private string _displayMode = "floating";
+    private int _messageCount;
 
-    // The widget script binds to a shell once, so a change of display mode must replace the shell (like a change of
-    // profile does) for the new mode to take effect without a page reload.
+    // The widget script binds to a shell once, so a change of these settings must replace the shell (like a change of
+    // profile does) for them to take effect without a page reload.
     private string _widgetKey;
 
     protected override async Task OnInitializedAsync()
@@ -349,7 +351,8 @@
 
         _widgetStateName = "blazor-admin-chat-widget-" + _profile.ItemId;
         _displayMode = adminWidgetSettings.GetDisplayModeAttributeValue();
-        _widgetKey = _profile.ItemId + ":" + _displayMode;
+        _messageCount = adminWidgetSettings.GetMessageCountAttributeValue();
+        _widgetKey = _profile.ItemId + ":" + _displayMode + ":" + _messageCount;
     }
 
     public void Dispose()

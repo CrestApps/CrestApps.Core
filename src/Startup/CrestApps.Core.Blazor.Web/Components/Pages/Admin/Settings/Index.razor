@@ -484,6 +484,16 @@ else
                         </div>
 
                         <div class="mb-3">
+                            <label for="widgetMessageCount" class="form-label">Messages loaded at a time</label>
+                            <InputNumber id="widgetMessageCount" class="form-control" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" @bind-Value="_model.AdminWidgetMessageCount" />
+                            @if (_errors.TryGetValue(nameof(_model.AdminWidgetMessageCount), out var messageCountErr))
+                            {
+                                <span class="text-danger">@messageCountErr</span>
+                            }
+                            <div class="form-text">How many messages the widget loads when it opens, and how many older ones each time you scroll up. A lower number opens faster on a slow connection.</div>
+                        </div>
+
+                        <div class="mb-3">
                             <label for="widgetColor" class="form-label">Widget accent color override</label>
                             <div class="input-group">
                                 <input type="color" class="form-control form-control-color"
@@ -1150,6 +1160,7 @@ else
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : adminWidgetSettings.PrimaryColor,
             AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
+            AdminWidgetMessageCount = adminWidgetSettings.GetMessageCountAttributeValue(),
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -1564,6 +1575,11 @@ else
             _errors[nameof(_model.AdminWidgetPrimaryColor)] = "Color must be a valid hex value such as #6c757d.";
         }
 
+        if (!AIChatAdminWidgetSettings.IsValidMessageCount(_model.AdminWidgetMessageCount))
+        {
+            _errors[nameof(_model.AdminWidgetMessageCount)] = $"Enter a number from 1 to {CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount}.";
+        }
+
         if (!string.IsNullOrWhiteSpace(_model.AdminWidgetProfileId))
         {
             var profile = await ProfileManager.FindByIdAsync(_model.AdminWidgetProfileId);
@@ -1743,6 +1759,7 @@ else
             DisplayMode = Enum.IsDefined(_model.AdminWidgetDisplayMode)
                 ? _model.AdminWidgetDisplayMode
                 : AIChatAdminWidgetDisplayMode.Floating,
+            MessageCount = _model.AdminWidgetMessageCount,
         });
 
         ChatRateLimitTierTextFormatter.TryParse(_model.SecurityAnonymousMessageRateLimitTiers, out var anonymousMessageTiers, out _);

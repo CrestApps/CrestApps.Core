@@ -145,6 +145,7 @@
      data-coreai-chat-send-button-element-selector="#widget-send-btn"
      data-coreai-chat-placeholder-element-selector="#widget-placeholder"
      data-coreai-chat-initial-prompt="@profile.initialPrompt"
+     data-coreai-chat-message-count="@adminWidgetSettings.GetMessageCountAttributeValue()"
      data-coreai-chat-metrics-enabled="@profile.enableSessionMetrics.ToString().ToLowerInvariant()"
      data-coreai-chat-mode="@profile.chatMode"
      data-coreai-chat-realtime-enabled="@realtimeEnabled.ToString().ToLowerInvariant()"
@@ -168,7 +169,7 @@
 
     <template id="widget-chat-message-template">
         <div class="ai-chat-messages">
-            <div v-for="(message, index) in messages" :key="'msg-' + index" class="ai-chat-message-item">
+            <div v-for="(message, index) in messages" :key="messageKey(message)" class="ai-chat-message-item">
                 <div>
                     <div v-if="message.role === 'user'" class="ai-chat-message-heading ai-chat-message-heading-user">
                         <span class="ai-chat-msg-role ai-chat-msg-role-user">{{ userLabel }}</span>

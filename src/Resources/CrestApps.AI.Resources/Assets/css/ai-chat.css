@@ -1,4 +1,5 @@
 ﻿@import "./agui-activity.css";
+@import "./chat-history.css";
 @import "./code-block.css";
 
 .ai-chat-message-heading {
