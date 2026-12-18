@@ -60,9 +60,19 @@ window.coreAIChatManager = function () {
         // Sends the page the user is on (title, address, selected text) with each message, plus what the scripts
         // registered with window.crestAppsAGUI.registerContextProvider add.
         sendPageContext: true,
+        // How many messages the chat loads at a time: the newest ones at first, and as many older ones each time the user
+        // scrolls up. The input and the result of a tool call load when its card is opened. Without a number the whole
+        // session is loaded at once.
+        messageCount: null,
+        earlierMessagesLabel: 'Load earlier messages',
+        loadingMessagesLabel: 'Loading messages…',
+        loadingEarlierMessagesLabel: 'Loading earlier messages…',
+        messagesFailedLabel: 'The messages could not be loaded. Try again',
         aguiThinkingLabel: 'Thinking',
         aguiInputLabel: 'Input',
         aguiResultLabel: 'Result',
+        aguiLoadingDetailsLabel: 'Loading details…',
+        aguiDetailsFailedLabel: 'The details could not be loaded. Close and open this to try again.',
         aguiApprovalPrompt: 'Allow this action?',
         // Asked when an agent the assistant delegated to made the call; {0} is the agent's name.
         aguiAgentApprovalPrompt: 'Allow {0} to do this?',
@@ -132,7 +142,7 @@ window.coreAIChatManager = function () {
         },
         messageTemplate: `
         <div class="ai-chat-messages">
-            <div v-for="(message, index) in messages" :key="'msg-' + index" class="ai-chat-message-item">
+            <div v-for="(message, index) in messages" :key="messageKey(message)" class="ai-chat-message-item">
                 <div>
                     <div v-if="message.role === 'user'" class="ai-chat-message-heading ai-chat-message-heading-user">
                         <span class="ai-chat-msg-role ai-chat-msg-role-user">{{ userLabel }}</span>
@@ -553,7 +563,9 @@ window.coreAIChatManager = function () {
         return 'requested';
     }
 
-    function normalizeToolCalls(toolCalls) {
+    // withoutDetails: the ids of the calls that came without their result and long arguments, which are loaded when the user
+    // opens the card.
+    function normalizeToolCalls(toolCalls, withoutDetails) {
         if (!Array.isArray(toolCalls)) {
             return [];
         }
@@ -578,6 +590,8 @@ window.coreAIChatManager = function () {
                 agentDisplayText: call.agentDisplayText || '',
                 // The assistant's call to that agent, which the call's card stands for.
                 agentCallId: call.agentCallId || '',
+                detailsOmitted: !!withoutDetails && withoutDetails.includes(call.callId || call.id),
+                isOpen: false,
             }));
     }
 
@@ -766,7 +780,10 @@ window.coreAIChatManager = function () {
 
             let details = '';
 
-            if (call.arguments && call.arguments !== '{}') {
+            if (call.detailsOmitted) {
+                details = '<div class="ai-chat-agui-tool-section" role="status">' +
+                    escapeHtmlText(call.detailsFailed ? defaultConfig.aguiDetailsFailedLabel : defaultConfig.aguiLoadingDetailsLabel) + '</div>';
+            } else if (call.arguments && call.arguments !== '{}') {
                 // A call that waits for an approval shows its whole input: the person must not approve text they
                 // could not read. Long values scroll inside the card instead.
                 const inputLimit = status === 'awaitingApproval' ? Infinity : 2000;
@@ -785,7 +802,7 @@ window.coreAIChatManager = function () {
                     : '');
             }
 
-            if (call.result) {
+            if (call.result && !call.detailsOmitted) {
                 details += '<div class="ai-chat-agui-tool-section"><div class="ai-chat-agui-tool-section-label">' + escapeHtmlText(defaultConfig.aguiResultLabel) +
                     '</div><pre>' + escapeHtmlText(formatToolText(call.result, 2000)) + '</pre></div>';
             }
@@ -799,7 +816,7 @@ window.coreAIChatManager = function () {
 
             // A call that waits for an approval shows what would run, so the person reads it before answering.
             html += details
-                ? '<details' + (status === 'awaitingApproval' ? ' open' : '') + '><summary>' + summary + '</summary>' + details + '</details>'
+                ? '<details' + (status === 'awaitingApproval' || call.isOpen ? ' open' : '') + '><summary>' + summary + '</summary>' + details + '</details>'
                 : '<div class="ai-chat-agui-tool-summary">' + summary + '</div>';
 
             if (status === 'awaitingApproval' && call.interruptId) {
@@ -912,6 +929,11 @@ window.coreAIChatManager = function () {
     const PAGE_LOADS_WITHIN_MS = 30000;
     const CONTINUE_RUN_STORAGE_KEY = 'crestapps-agui-continue-run';
     const CONTINUE_RUN_MAX_WAIT_MS = 120000;
+    // How many older messages are loaded when the page has no number of its own: a late answer can leave such a chat with
+    // only the newest ones.
+    const DEFAULT_MESSAGE_COUNT = 10;
+    // How far from the top the older messages are loaded.
+    const EARLIER_MESSAGES_MARGIN = '300px 0px 0px 0px';
     const MAX_CONTINUE_RUN_DEPTH = 5;
 
     function readContinueRunMarker() {
@@ -1316,6 +1338,10 @@ window.coreAIChatManager = function () {
             return;
         }
 
+        // Not part of the app's state: the template asks for a key while it is drawn.
+        const messageKeys = new WeakMap();
+        let lastMessageKey = 0;
+
         const appDefinition = {
             data() {
                 return {
@@ -1335,6 +1361,14 @@ window.coreAIChatManager = function () {
                     sharedStateCache: null,
                     lastPageSelection: null,
                     messages: [],
+                    // The part of the session that is loaded: whether its newest messages are, and whether it has more.
+                    isHistoryLoaded: false,
+                    hasEarlierMessages: false,
+                    oldestMessageId: null,
+                    historyStatus: '',
+                    historyRequest: 0,
+                    hasScrolledUp: false,
+                    lastScrollTop: 0,
                     notifications: [],
                     prompt: '',
                     documents: config.existingDocuments || [],
@@ -1841,13 +1875,21 @@ window.coreAIChatManager = function () {
                     this.connection.on("LoadSession", (data) => {
                         // The hub also sends the session when a run that outlived its page ends. A message the user
                         // sent since then is streaming, and its answer must not be wiped by the older session.
-                        if (this.stream && data && data.sessionId === this.getSessionId()) {
+                        if (this.isAnswering() && data && data.sessionId === this.getSessionId()) {
+                            return;
+                        }
+
+                        // Only the newest messages: a run that outlived its page has ended.
+                        if (data && 'hasEarlierMessages' in data) {
+                            this.showRecentMessages(data);
+
                             return;
                         }
 
                         // Switching to another session must not leave a prior realtime/voice session running.
                         this.forceStopActiveVoice();
                         this.initializeSession(data.sessionId, true);
+                        this.resetHistory(true);
                         this.messages = [];
                         this.documents = data.documents || [];
                         this.uploadErrors = [];
@@ -2213,9 +2255,9 @@ window.coreAIChatManager = function () {
                  * goes on in the next message, which makes the call again: the card stays where the user answered, shows
                  * the call running and then its result, and the next message does not repeat it.
                  */
-                joinAnsweredCalls(message) {
+                joinAnsweredCalls(message, messages = this.messages) {
                     for (const call of message.toolCalls || []) {
-                        const asking = this.messages.find(other => other.id !== message.id && (other.toolCalls || []).some(c => c.id === call.id && !c.answeredEarlier));
+                        const asking = messages.find(other => other.id !== message.id && (other.toolCalls || []).some(c => c.id === call.id && !c.answeredEarlier));
                         const asked = asking ? asking.toolCalls.find(c => c.id === call.id) : null;
 
                         // The card of a call to an agent is the one of the agent's own call that asked, so it is not shown.
@@ -2227,10 +2269,19 @@ window.coreAIChatManager = function () {
 
                         const isRunning = asked.status === 'approved' && call.status === 'requested' && message.isStreaming === true;
                         const result = asked.status === 'rejected' ? asked.result : call.result;
+                        // The result is in the message that made the call again, so its details are loaded from there.
+                        const detailsOmitted = asked.status === 'rejected' ? asked.detailsOmitted : call.detailsOmitted;
 
-                        if (asked.isRunning !== isRunning || asked.result !== result) {
+                        if (asked.isRunning !== isRunning || asked.result !== result || asked.detailsOmitted !== detailsOmitted) {
+                            // The card's own input can have been left out while the call that was made again has it.
+                            if (asked.detailsOmitted && !detailsOmitted) {
+                                asked.arguments = call.arguments || asked.arguments;
+                            }
+
                             asked.isRunning = isRunning;
                             asked.result = result;
+                            asked.detailsOmitted = detailsOmitted;
+                            asked.detailsMessageId = detailsOmitted && asked.status !== 'rejected' ? message.id : null;
                             updateMessagePresentation(asking, asking.references);
                         }
                     }
@@ -2241,7 +2292,8 @@ window.coreAIChatManager = function () {
                     return message.role === 'assistant' && !message.content && !message.reasoning &&
                         !!message.toolCalls && message.toolCalls.length > 0 && message.toolCalls.every(call => call.answeredEarlier);
                 },
-                addMessageInternal(message) {
+                // Gets a message ready to be shown, except for what only a message on the page has.
+                presentMessage(message) {
                     if (message.role === 'assistant') {
                         message.appearance = this.normalizeAssistantAppearance(message.appearance);
                     }
@@ -2250,13 +2302,17 @@ window.coreAIChatManager = function () {
                         message.htmlContent = parseMarkdownContent(message.content, message);
                     }
                     this.fireEvent(new CustomEvent("addingCoreAIPromotMessage", { detail: { message: message } }));
+                },
+                addMessageInternal(message) {
+                    this.presentMessage(message);
                     this.messages.push(message);
 
                     this.$nextTick(() => {
                         this.fireEvent(new CustomEvent("addedCoreAIPromotMessage", { detail: { message: message } }));
                     });
                 },
-                addMessage(message) {
+                // Prepares a message that comes after the given ones. Returns false for one that has nothing to show.
+                prepareMessage(message, messages) {
 
                     // Ensure userRating is always defined for Vue reactivity.
                     if (message.userRating === undefined) {
@@ -2264,17 +2320,24 @@ window.coreAIChatManager = function () {
                     }
 
                     if (message.role === 'assistant' && message.toolCalls) {
-                        message.toolCalls = normalizeToolCalls(message.toolCalls);
-                        this.joinAnsweredCalls(message);
+                        message.toolCalls = normalizeToolCalls(message.toolCalls, message.toolCallsWithoutDetails);
+                        this.joinAnsweredCalls(message, messages);
                     }
 
                     if (this.hasNothingToShow(message)) {
-                        return;
+                        return false;
                     }
 
                     if (message.content || (message.toolCalls && message.toolCalls.length)) {
                         message.rawContent = message.rawContent ?? message.content ?? '';
                         updateMessagePresentation(message, message.references);
+                    }
+
+                    return true;
+                },
+                addMessage(message) {
+                    if (!this.prepareMessage(message, this.messages)) {
+                        return;
                     }
 
                     this.addMessageInternal(message);
@@ -2285,6 +2348,470 @@ window.coreAIChatManager = function () {
                         renderMessageMedia(message);
                         this.scrollToBottom();
                     });
+                },
+                // The key a message keeps for as long as it is shown. Messages added above it do not change it, so what is
+                // drawn in it, such as a chart, stays.
+                messageKey(message) {
+                    let key = messageKeys.get(message);
+
+                    if (!key) {
+                        key = 'msg-' + (++lastMessageKey);
+                        messageKeys.set(message, key);
+                    }
+
+                    return key;
+                },
+                // Prepares messages that come after the given ones, in order.
+                prepareMessages(messages, precedingMessages) {
+                    const prepared = [];
+
+                    for (const message of messages) {
+                        if (this.prepareMessage(message, precedingMessages.concat(prepared))) {
+                            this.presentMessage(message);
+                            prepared.push(message);
+                        }
+                    }
+
+                    return prepared;
+                },
+                // Finishes the messages that were put on the page together.
+                finishMessages(messages) {
+                    for (const message of messages) {
+                        this.fireEvent(new CustomEvent("addedCoreAIPromotMessage", { detail: { message: message } }));
+                        renderMessageMedia(message);
+                    }
+
+                    this.refreshAllFeedbackIcons();
+                },
+                // Adds the line above the messages that says that older ones are loading, or offers to load them.
+                addHistoryElement() {
+                    this.historyElement = document.createElement('div');
+                    this.historyElement.className = 'ai-chat-history d-none';
+                    this.historyElement.setAttribute('role', 'status');
+                    this.historyElement.addEventListener('click', event => {
+                        if (!event.target.closest('button')) {
+                            return;
+                        }
+
+                        if (this.isHistoryLoaded) {
+                            this.loadEarlierMessages();
+                        } else {
+                            this.reloadCurrentSession();
+                        }
+                    });
+                    this.chatContainer.insertBefore(this.historyElement, this.chatContainer.firstChild);
+                },
+                // status: 'loading', 'failed', or empty when nothing is being loaded.
+                setHistoryStatus(status) {
+                    this.historyStatus = status;
+
+                    if (!this.historyElement) {
+                        return;
+                    }
+
+                    const isShown = !!status || this.hasEarlierMessages;
+
+                    this.historyElement.classList.toggle('d-none', !isShown);
+                    this.historyElement.classList.toggle('ai-chat-history-loading', status === 'loading');
+                    this.historyElement.replaceChildren();
+
+                    if (status === 'loading') {
+                        const badge = document.createElement('span');
+                        badge.className = 'ai-chat-history-badge';
+                        badge.textContent = this.isHistoryLoaded ? config.loadingEarlierMessagesLabel : config.loadingMessagesLabel;
+                        this.historyElement.appendChild(badge);
+                    } else if (isShown) {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'btn btn-sm btn-link';
+                        button.textContent = status === 'failed' ? config.messagesFailedLabel : config.earlierMessagesLabel;
+                        this.historyElement.appendChild(button);
+                    }
+                },
+                // Loads the older messages once the user scrolls near the top. Watching starts over after each page, because
+                // a short one can leave the top in view.
+                watchForEarlierMessages() {
+                    if (this.historyObserver) {
+                        this.historyObserver.disconnect();
+                        this.historyObserver = null;
+                    }
+
+                    if (!this.hasEarlierMessages || !this.historyElement || typeof IntersectionObserver === 'undefined') {
+                        return;
+                    }
+
+                    this.historyObserver = new IntersectionObserver(entries => {
+                        // Short messages leave the top close by before the user scrolled at all. They are loaded then only
+                        // when the messages do not fill the chat, so there is nothing to scroll.
+                        const canScroll = this.chatContainer.scrollHeight > this.chatContainer.clientHeight;
+
+                        if (entries.some(entry => entry.isIntersecting) && (this.hasScrolledUp || !canScroll)) {
+                            this.loadEarlierMessages();
+                        }
+                    }, { root: this.chatContainer, rootMargin: EARLIER_MESSAGES_MARGIN });
+                    this.historyObserver.observe(this.historyElement);
+                },
+                onHistoryScrolled() {
+                    const scrollTop = this.chatContainer.scrollTop;
+
+                    if (scrollTop < this.lastScrollTop && !this.hasScrolledUp) {
+                        this.hasScrolledUp = true;
+                        // The top can have been close all along, which is not reported again.
+                        this.watchForEarlierMessages();
+                    }
+
+                    this.lastScrollTop = scrollTop;
+                },
+                // Forgets which part of a session is loaded. What is still being loaded is no longer wanted.
+                resetHistory(isLoaded) {
+                    this.historyRequest++;
+                    this.isHistoryLoaded = isLoaded;
+                    this.hasEarlierMessages = false;
+                    this.oldestMessageId = null;
+                    this.hasScrolledUp = false;
+                    this.setHistoryStatus('');
+                    this.watchForEarlierMessages();
+                },
+                // A closed widget waits with its messages until the user opens it, unless the run that opened this page goes
+                // on here: that needs the last message.
+                canLoadWhenOpened(sessionId) {
+                    if (!(config.messageCount > 0) || this.isHistoryLoaded || !hasWidgetConfig || !widgetBehavior || typeof widgetBehavior.isPanelClosed !== 'function') {
+                        return false;
+                    }
+
+                    const marker = readContinueRunMarker();
+                    const isRunToContinue = !!marker && marker.sessionId === sessionId && Date.now() - marker.at <= CONTINUE_RUN_MAX_WAIT_MS;
+
+                    return !isRunToContinue && widgetBehavior.isPanelClosed(this);
+                },
+                // Joins the session, so late answers and notifications arrive, without loading its messages.
+                async joinSession(sessionId) {
+                    try {
+                        if (await this.connection.invoke("JoinSession", sessionId) && this.getSessionId() === sessionId) {
+                            this.initializeSession(sessionId, true);
+                        }
+                    } catch (err) {
+                        console.error(err);
+                    }
+                },
+                // The user opened the widget.
+                showHistory() {
+                    if (!(config.messageCount > 0) || !this.chatContainer) {
+                        return;
+                    }
+
+                    if (this.isHistoryLoaded) {
+                        // Messages that were added while the widget was closed could not be scrolled to.
+                        if (this.chatContainer.scrollTop === 0) {
+                            this.chatContainer.scrollTop = this.chatContainer.scrollHeight;
+                        }
+
+                        return;
+                    }
+
+                    if (this.connection && this.connection.state === signalR.HubConnectionState.Connected) {
+                        this.reloadCurrentSession();
+                    }
+                },
+                // Whether an answer is being written, or was asked for: its stream opens only after the page tools were sent.
+                isAnswering() {
+                    return !!this.stream || [this.aguiRun, this.streamedAnswer].some(answer => !!answer && answer.isStarting === true);
+                },
+                // Whether the user sent something that is shown, answered or not.
+                hasSentMessages() {
+                    return this.isAnswering() || this.messages.some(message => message.role === 'user');
+                },
+                async loadRecentMessages(sessionId) {
+                    const request = ++this.historyRequest;
+                    const isPlaceholderShown = this.isPlaceholderVisible;
+                    let page = null;
+                    let hasFailed = false;
+
+                    if (!this.isHistoryLoaded) {
+                        // Until the user sends something, all there can be is the initial prompt, which is for a session
+                        // without messages.
+                        if (!this.hasSentMessages()) {
+                            this.messages = [];
+                        }
+
+                        this.hidePlaceholder();
+                        this.setHistoryStatus('loading');
+                    } else {
+                        // Older messages that are on their way are no longer wanted: they are asked for again.
+                        this.setHistoryStatus('');
+                    }
+
+                    try {
+                        page = await this.connection.invoke("LoadRecentMessages", sessionId, config.messageCount);
+                    } catch (err) {
+                        console.error(err);
+                        hasFailed = true;
+                    }
+
+                    if (request !== this.historyRequest) {
+                        return;
+                    }
+
+                    const isShownSession = sessionId === this.getSessionId();
+                    const isAnswering = this.isAnswering() && isShownSession;
+
+                    if (page && !this.isHistoryLoaded && ((this.hasSentMessages() && isShownSession) || this.isConversationMode)) {
+                        // The user sent a message before the older ones arrived, and it can be answered already. They go
+                        // above it.
+                        this.isHistoryLoaded = true;
+                        this.documents = page.documents || [];
+                        this.addEarlierMessages(page, this.withoutShownMessages(page.messages ?? []));
+                    } else if (page && isAnswering) {
+                        // The answer that is being written must not be wiped by the older messages.
+                        this.setHistoryStatus('');
+                        this.watchForEarlierMessages();
+                    } else if (page) {
+                        this.showRecentMessages(page);
+                    } else {
+                        // Without a page the hub has said what is wrong.
+                        this.setHistoryStatus(hasFailed && !this.isHistoryLoaded ? 'failed' : '');
+                    }
+
+                    if (isPlaceholderShown && this.messages.length === 0 && !hasFailed) {
+                        this.showPlaceholder();
+                    }
+                },
+                // Puts the newest messages of a session in place of the ones shown, and keeps the older ones that are loaded.
+                showRecentMessages(page) {
+                    const container = this.chatContainer;
+                    const isSameSession = this.isHistoryLoaded && page.sessionId === this.getSessionId();
+                    const shownMessages = isSameSession ? this.messages : [];
+                    const wasScrolledUp = isSameSession && container.scrollHeight - container.clientHeight - container.scrollTop > 30;
+                    const scrollTop = container.scrollTop;
+                    const pageMessages = page.messages ?? [];
+                    const firstReplaced = pageMessages.length ? shownMessages.findIndex(message => message.id === pageMessages[0].id) : -1;
+                    const keptMessages = firstReplaced > 0 ? shownMessages.slice(0, firstReplaced) : [];
+
+                    this.forceStopActiveVoice();
+                    this.initializeSession(page.sessionId, true);
+
+                    if (!keptMessages.length) {
+                        this.resetHistory(true);
+                        this.hasEarlierMessages = page.hasEarlierMessages;
+                        this.oldestMessageId = pageMessages.length ? pageMessages[0].id : null;
+                    }
+
+                    this.documents = page.documents || [];
+                    this.uploadErrors = [];
+
+                    const messages = this.prepareMessages(pageMessages, keptMessages);
+
+                    this.keepLoadedDetails(messages, shownMessages);
+
+                    this.messages = keptMessages.concat(messages);
+
+                    if (this.messages.length === 0 && config.initialPrompt) {
+                        this.addMessage({
+                            role: 'assistant',
+                            content: config.initialPrompt
+                        });
+                    } else if (this.messages.length > 0) {
+                        this.hidePlaceholder();
+                    }
+
+                    this.$nextTick(() => {
+                        this.setHistoryStatus(this.historyStatus === 'loading' && keptMessages.length ? 'loading' : '');
+                        this.finishMessages(messages);
+
+                        if (wasScrolledUp) {
+                            container.scrollTop = scrollTop;
+                        } else {
+                            container.scrollTop = container.scrollHeight;
+                            this.scrollToBottom();
+                        }
+
+                        // After the scroll, or the top would still be in view.
+                        requestAnimationFrame(() => this.watchForEarlierMessages());
+                    });
+
+                    this.continueRunOnThisPage(page);
+                },
+                async loadEarlierMessages() {
+                    if (this.historyStatus === 'loading' || !this.hasEarlierMessages || !this.oldestMessageId) {
+                        return;
+                    }
+
+                    const request = this.historyRequest;
+                    let page = null;
+
+                    this.setHistoryStatus('loading');
+
+                    try {
+                        page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, config.messageCount || DEFAULT_MESSAGE_COUNT);
+                    } catch (err) {
+                        console.error(err);
+                    }
+
+                    if (request !== this.historyRequest) {
+                        return;
+                    }
+
+                    if (page) {
+                        this.addEarlierMessages(page);
+                    } else {
+                        this.setHistoryStatus('failed');
+                    }
+                },
+                // The messages of the newest page that come before what was sent on this page, which can be saved already. An
+                // answer has its id; the user's message has none here, so it is the same text with nothing after it.
+                withoutShownMessages(pageMessages) {
+                    const shownIds = this.messages.map(message => message.id).filter(Boolean);
+                    const sentTexts = this.messages.filter(message => message.role === 'user').map(message => message.content);
+                    const firstShown = pageMessages.findIndex(message => shownIds.includes(message.id));
+                    let end = firstShown < 0 ? pageMessages.length : firstShown;
+
+                    while (end > 0 && pageMessages[end - 1].role === 'user' && sentTexts.includes(pageMessages[end - 1].content)) {
+                        end--;
+                    }
+
+                    return pageMessages.slice(0, end);
+                },
+                // Puts older messages above the ones shown, which stay where the user sees them.
+                addEarlierMessages(page, pageMessages = page.messages ?? []) {
+                    const container = this.chatContainer;
+                    const scrollHeight = container.scrollHeight;
+                    const scrollTop = container.scrollTop;
+                    const messages = this.prepareMessages(pageMessages, []);
+
+                    this.hasEarlierMessages = page.hasEarlierMessages;
+                    this.oldestMessageId = page.messages?.length ? page.messages[0].id : this.oldestMessageId;
+
+                    this.keepMessageIndexes(() => {
+                        // A call the user answered in one of the older messages keeps its card there.
+                        const shownMessages = this.messages.filter(message => {
+                            const answeredCalls = (message.toolCalls || []).filter(call => call.answeredEarlier).length;
+
+                            this.joinAnsweredCalls(message, messages);
+
+                            if ((message.toolCalls || []).filter(call => call.answeredEarlier).length !== answeredCalls) {
+                                updateMessagePresentation(message, message.references);
+                            }
+
+                            return message.isStreaming || !this.hasNothingToShow(message);
+                        });
+
+                        this.messages = messages.concat(shownMessages);
+                    });
+
+                    this.$nextTick(() => {
+                        this.setHistoryStatus('');
+                        this.finishMessages(messages);
+                        container.scrollTop = scrollTop + container.scrollHeight - scrollHeight;
+                        requestAnimationFrame(() => this.watchForEarlierMessages());
+                    });
+                },
+                // An answer that is being written or read aloud is found by its place in the list. Keeps those places right
+                // while the list changes.
+                keepMessageIndexes(changeMessages) {
+                    const places = [
+                        [this.streamedAnswer, 'index'],
+                        [this.aguiRun, 'messageIndex'],
+                        [this._conversationAssistantMessage, 'index'],
+                        [this, 'ttsPlayingMessageIndex'],
+                        [this, 'copiedMessageIndex'],
+                    ]
+                        .filter(([owner, name]) => owner && owner[name] >= 0)
+                        .map(([owner, name]) => ({ owner, name, message: this.messages[owner[name]] }));
+                    const length = this.messages.length;
+
+                    changeMessages();
+
+                    for (const place of places) {
+                        // A place without a message is the end of the list, where the answer will be.
+                        place.owner[place.name] = place.message
+                            ? this.messages.indexOf(place.message)
+                            : place.owner[place.name] + this.messages.length - length;
+                    }
+                },
+                // The details of a tool call that were loaded, and whether its card is open, outlive a refresh of its message.
+                keepLoadedDetails(messages, shownMessages) {
+                    for (const message of messages) {
+                        const shownMessage = message.toolCalls ? shownMessages.find(other => other.id === message.id) : null;
+
+                        if (!shownMessage) {
+                            continue;
+                        }
+
+                        let hasChanged = false;
+
+                        for (const call of message.toolCalls) {
+                            const shownCall = (shownMessage.toolCalls || []).find(other => other.id === call.id && other.status === call.status);
+
+                            if (!shownCall) {
+                                continue;
+                            }
+
+                            if (call.detailsOmitted && !shownCall.detailsOmitted && !shownCall.isRunning) {
+                                call.arguments = shownCall.arguments;
+                                call.result = shownCall.result;
+                                call.detailsOmitted = false;
+                                hasChanged = true;
+                            }
+
+                            if (shownCall.isOpen) {
+                                call.isOpen = true;
+                                hasChanged = true;
+                            }
+                        }
+
+                        if (hasChanged) {
+                            updateMessagePresentation(message, message.references);
+                        }
+                    }
+                },
+                // The user opened or closed the card of a tool call, or the browser drew one that is open.
+                onToolCardToggled(element) {
+                    const card = element && element.matches && element.matches('.ai-chat-agui-tool > details') ? element.parentElement : null;
+                    const callId = card ? card.getAttribute('data-agui-tool-call') : null;
+
+                    if (!callId) {
+                        return;
+                    }
+
+                    const message = this.messages.find(other => (other.toolCalls || []).some(call => String(call.id) === callId && !call.answeredEarlier));
+                    const call = message ? message.toolCalls.find(other => String(other.id) === callId) : null;
+
+                    // A call that waits for an answer is always open.
+                    if (!call || call.status === 'awaitingApproval') {
+                        return;
+                    }
+
+                    call.isOpen = element.open;
+
+                    if (!element.open) {
+                        call.detailsFailed = false;
+                    } else if (call.detailsOmitted && !call.detailsFailed && !call.isLoadingDetails) {
+                        this.loadToolCallDetails(message, call);
+                    }
+                },
+                async loadToolCallDetails(message, call) {
+                    let details = null;
+
+                    call.isLoadingDetails = true;
+
+                    try {
+                        details = await this.connection.invoke("GetToolCallDetails", this.getSessionId(), call.detailsMessageId || message.id, call.id);
+                    } catch (err) {
+                        console.error(err);
+                    }
+
+                    call.isLoadingDetails = false;
+
+                    if (details) {
+                        call.arguments = details.arguments || '';
+                        call.result = details.result || '';
+                        call.detailsOmitted = false;
+                    } else {
+                        call.detailsFailed = true;
+                    }
+
+                    updateMessagePresentation(message, message.references);
+                    this.$nextTick(() => renderMessageMedia(message));
                 },
                 addMessages(messages) {
 
@@ -2548,14 +3075,15 @@ window.coreAIChatManager = function () {
                     var lastResponseId = null;
 
                     // Get the index after showing typing indicator.
-                    var messageIndex = this.messages.length;
+                    const answer = this.streamedAnswer = { index: this.messages.length, isStarting: true };
                     var currentSessionId = this.getSessionId();
 
                     var openStream = () => {
+                        answer.isStarting = false;
                         this.stream = this.connection.stream("SendMessage", profileId, trimmedPrompt, currentSessionId, sessionProfileId)
                             .subscribe({
                                 next: (chunk) => {
-                                    let message = this.messages[messageIndex];
+                                    let message = this.messages[answer.index];
 
                                     if (!message) {
 
@@ -2565,7 +3093,7 @@ window.coreAIChatManager = function () {
 
                                         this.hideTypingIndicator();
                                         // Re-assign the index after hiding the typing indicator.
-                                        messageIndex = this.messages.length;
+                                        answer.index = this.messages.length;
                                         let newMessage = {
                                             id: chunk.messageId,
                                             role: "assistant",
@@ -2611,7 +3139,7 @@ window.coreAIChatManager = function () {
                                     message.rawContent = content;
                                     updateMessagePresentation(message, references);
 
-                                    this.messages[messageIndex] = message;
+                                    this.messages[answer.index] = message;
 
                                     this.$nextTick(() => {
                                         renderMessageMedia(message);
@@ -2619,10 +3147,10 @@ window.coreAIChatManager = function () {
                                     });
                                 },
                                 complete: () => {
-                                    this.processReferences(references, messageIndex);
+                                    this.processReferences(references, answer.index);
                                     this.streamingFinished();
 
-                                    let msg = this.messages[messageIndex];
+                                    let msg = this.messages[answer.index];
                                     if (msg) {
                                         msg.isStreaming = false;
                                     }
@@ -2641,10 +3169,10 @@ window.coreAIChatManager = function () {
                                     this.stream = null;
                                 },
                                 error: (err) => {
-                                    this.processReferences(references, messageIndex);
+                                    this.processReferences(references, answer.index);
                                     this.streamingFinished();
 
-                                    let msg = this.messages[messageIndex];
+                                    let msg = this.messages[answer.index];
                                     if (msg) {
                                         msg.isStreaming = false;
                                     }
@@ -3115,11 +3643,13 @@ window.coreAIChatManager = function () {
                         pagesInARow: 0,
                         finished: false,
                         error: null,
+                        isStarting: true,
                     };
 
                     this.aguiRun = run;
 
                     const openStream = () => {
+                        run.isStarting = false;
                         run.threadId = this.getSessionId() || '';
 
                         const input = {
@@ -3490,21 +4020,21 @@ window.coreAIChatManager = function () {
                     button.setAttribute('title', isCopied ? this.copiedTitle : this.copyTitle);
                     button.replaceChildren(DOMPurify.sanitize(iconHtml, { RETURN_DOM_FRAGMENT: true }));
                 },
-                synthesizeSpeech(text, cacheIndex) {
+                synthesizeSpeech(text, cacheKey) {
                     if (!this.textToSpeechEnabled || !text || !this.connection) {
                         return;
                     }
 
                     this.audioChunks = [];
                     this.isPlayingAudio = true;
-                    this._ttsCacheIndex = cacheIndex !== undefined ? cacheIndex : -1;
+                    this._ttsCacheKey = cacheKey || null;
 
                     this.connection.invoke("SynthesizeSpeech", this.getProfileId(), this.getSessionId(), text, this.ttsVoiceName)
                         .catch(err => {
                             console.error("TTS synthesis error:", err);
                             this.isPlayingAudio = false;
                             this.ttsPlayingMessageIndex = -1;
-                            this._ttsCacheIndex = -1;
+                            this._ttsCacheKey = null;
                             this.$nextTick(() => this.updateTtsPlaybackButtons());
                         });
                 },
@@ -3521,12 +4051,15 @@ window.coreAIChatManager = function () {
                     this.ttsPlayingMessageIndex = index;
                     this.$nextTick(() => this.updateTtsPlaybackButtons());
 
-                    if (this.ttsAudioCache[index]) {
-                        this.playAudioBlob(this.ttsAudioCache[index]);
+                    // Kept by message: its place in the list changes when older messages are added above it.
+                    const cacheKey = message.id || this.messageKey(message);
+
+                    if (this.ttsAudioCache[cacheKey]) {
+                        this.playAudioBlob(this.ttsAudioCache[cacheKey]);
                         return;
                     }
 
-                    this.synthesizeSpeech(message.content, index);
+                    this.synthesizeSpeech(message.content, cacheKey);
                 },
                 playCollectedAudio() {
                     if (this.audioChunks.length === 0) {
@@ -3549,9 +4082,9 @@ window.coreAIChatManager = function () {
 
                     const blob = new Blob([combined], { type: 'audio/mp3' });
 
-                    if (this._ttsCacheIndex >= 0) {
-                        this.ttsAudioCache[this._ttsCacheIndex] = blob;
-                        this._ttsCacheIndex = -1;
+                    if (this._ttsCacheKey) {
+                        this.ttsAudioCache[this._ttsCacheKey] = blob;
+                        this._ttsCacheKey = null;
                     }
 
                     // If audio is already playing, queue this blob for sequential playback.
@@ -4081,6 +4614,7 @@ window.coreAIChatManager = function () {
                     this.setSessionId('');
                     this.isSessionStarted = false;
                     this.sessionRating = null;
+                    this.resetHistory(true);
                     this.messages = [];
                     this.documents = [];
 
@@ -4231,11 +4765,19 @@ window.coreAIChatManager = function () {
                         this.answerApproval(interruptId, button.getAttribute('data-agui-approved') === 'true');
                     });
 
+                    // A card's toggle event does not bubble, so it is caught on its way down.
+                    this.chatContainer.addEventListener('toggle', event => this.onToolCardToggled(event.target), true);
+                    this.addHistoryElement();
+                    this.chatContainer.addEventListener('scroll', () => this.onHistoryScrolled());
+
                     document.addEventListener('selectionchange', () => this.trackPageSelection());
 
                     const sessionId = this.getSessionId();
                     if (!hasWidgetConfig && sessionId) {
                         this.loadSession(sessionId);
+                    } else if (!hasWidgetConfig) {
+                        // A session that starts on this page has nothing to load.
+                        this.isHistoryLoaded = true;
                     }
 
                     // Initialize document bar if enabled.
@@ -4431,13 +4973,28 @@ window.coreAIChatManager = function () {
                     return true;
                 },
                 loadSession(sessionId) {
+                    if (config.messageCount > 0) {
+                        this.loadRecentMessages(sessionId);
+
+                        return;
+                    }
+
                     this.connection.invoke("LoadSession", sessionId).catch(err => console.error(err));
                 },
                 reloadCurrentSession() {
 
                     var sessionId = this.getSessionId();
                     if (sessionId) {
+                        if (this.canLoadWhenOpened(sessionId)) {
+                            this.joinSession(sessionId);
+
+                            return;
+                        }
+
                         this.loadSession(sessionId);
+                    } else {
+                        // A session that starts on this page has nothing to load.
+                        this.isHistoryLoaded = true;
                     }
                 },
                 initializeSession(sessionId, force) {
@@ -4658,6 +5215,11 @@ window.coreAIChatManager = function () {
                     this.fontAwesomeObserver = null;
                 }
 
+                if (this.historyObserver) {
+                    this.historyObserver.disconnect();
+                    this.historyObserver = null;
+                }
+
                 this.clearCopiedMessageState();
                 this.stopAudio(false);
 
@@ -4743,8 +5305,11 @@ window.coreAIChatManager = function () {
             return null;
         }
 
+        const messageCount = Number.parseInt(getAttributeValue(element, 'data-coreai-chat-message-count'), 10);
+
         const config = {
             signalRHubUrl: getAttributeValue(element, 'data-coreai-chat-signalr-hub-url'),
+            messageCount: messageCount > 0 ? messageCount : undefined,
             appElementSelector: appElementSelector,
             chatContainerElementSelector: getAttributeValue(element, 'data-coreai-chat-container-element-selector'),
             inputElementSelector: getAttributeValue(element, 'data-coreai-chat-input-element-selector'),

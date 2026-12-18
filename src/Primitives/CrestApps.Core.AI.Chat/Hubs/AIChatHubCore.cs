@@ -1175,7 +1175,8 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     }
 
     /// <summary>
-    /// Sends a session, as it is now, to the connections in its group, which loaded it or sent a message to it.
+    /// Sends the newest messages of a session, as it is now, to the connections in its group, which loaded it or sent a
+    /// message to it. They keep the older messages they have.
     /// </summary>
     /// <param name="services">The service provider.</param>
     /// <param name="sessionId">The session id.</param>
@@ -1191,16 +1192,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
                 return;
             }
 
-            var profile = await services.GetRequiredService<IAIProfileManager>().FindByIdAsync(chatSession.ProfileId);
+            var page = await GetRecentMessagesAsync(services, chatSession, AIChatSessionMessagePage.DefaultMessageCount);
 
-            if (profile is null)
-            {
-                return;
-            }
-
-            var prompts = await services.GetRequiredService<IAIChatSessionPromptStore>().GetPromptsAsync(chatSession.SessionId);
-
-            await Clients.Group(GetSessionGroupName(chatSession.SessionId)).LoadSession(CreateSessionPayload(chatSession, profile, prompts));
+            await Clients.Group(GetSessionGroupName(chatSession.SessionId)).LoadSession(page);
         }
         catch (Exception ex)
         {
@@ -1269,59 +1263,264 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     }
 
     /// <summary>
-    /// Loads an existing session and sends its messages to the caller.
+    /// Loads an existing session and sends all of its messages to the caller.
     /// Also joins the caller to the session's SignalR group for deferred responses.
     /// </summary>
     /// <param name="sessionId">The session id.</param>
     public virtual async Task LoadSession(string sessionId)
     {
+        await RunInScopeAsync(async services =>
+        {
+            var accessibleSession = await FindAccessibleSessionAsync(services, sessionId);
+
+            if (accessibleSession is null)
+            {
+                return;
+            }
+
+            var (chatSession, profile) = accessibleSession.Value;
+            var prompts = await services.GetRequiredService<IAIChatSessionPromptStore>().GetPromptsAsync(chatSession.SessionId);
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(chatSession.SessionId));
+            await Clients.Caller.LoadSession(CreateSessionPayload(chatSession, profile, prompts));
+        });
+    }
+
+    /// <summary>
+    /// Joins the caller to an existing session's SignalR group, so it gets deferred responses and notifications, without
+    /// loading any message. A chat that is not open yet calls this, and loads the messages when the person opens it.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    /// <returns><see langword="true"/> when the caller joined the session; otherwise, <see langword="false"/>.</returns>
+    public virtual async Task<bool> JoinSession(string sessionId)
+    {
+        var hasJoined = false;
+
+        await RunInScopeAsync(async services =>
+        {
+            var accessibleSession = await FindAccessibleSessionAsync(services, sessionId);
+
+            if (accessibleSession is null)
+            {
+                return;
+            }
+
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(accessibleSession.Value.ChatSession.SessionId));
+            hasJoined = true;
+        });
+
+        return hasJoined;
+    }
+
+    /// <summary>
+    /// Loads the newest messages of an existing session. Also joins the caller to the session's SignalR group for
+    /// deferred responses. Finished tool calls come without their input and result, except for the newest turn's.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    /// <param name="messageCount">
+    /// About how many messages to load, from 1 to 100. The page can hold up to twice as many, to start at a user message.
+    /// </param>
+    /// <returns>The messages, or <see langword="null"/> when the caller cannot load the session.</returns>
+    public virtual async Task<AIChatSessionMessagePage> LoadRecentMessages(string sessionId, int messageCount)
+    {
+        AIChatSessionMessagePage page = null;
+
+        await RunInScopeAsync(async services =>
+        {
+            var accessibleSession = await FindAccessibleSessionAsync(services, sessionId);
+
+            if (accessibleSession is null)
+            {
+                return;
+            }
+
+            var chatSession = accessibleSession.Value.ChatSession;
+
+            // Joined before the messages are read, so an answer that is saved in between is either read or sent.
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(chatSession.SessionId));
+            page = await GetRecentMessagesAsync(services, chatSession, messageCount);
+        });
+
+        return page;
+    }
+
+    /// <summary>
+    /// Loads the messages of an existing session that come right before one the caller already has.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    /// <param name="beforeMessageId">The id of the oldest message the caller has.</param>
+    /// <param name="messageCount">
+    /// About how many messages to load, from 1 to 100. The page can hold up to twice as many, to start at a user message.
+    /// </param>
+    /// <returns>The messages, or <see langword="null"/> when the caller cannot load the session.</returns>
+    public virtual async Task<AIChatSessionMessagePage> LoadEarlierMessages(string sessionId, string beforeMessageId, int messageCount)
+    {
+        if (string.IsNullOrWhiteSpace(beforeMessageId))
+        {
+            await Clients.Caller.ReceiveError(GetRequiredFieldMessage(nameof(beforeMessageId)));
+
+            return null;
+        }
+
+        AIChatSessionMessagePage page = null;
+
+        await RunInScopeAsync(async services =>
+        {
+            var accessibleSession = await FindAccessibleSessionAsync(services, sessionId);
+
+            if (accessibleSession is null)
+            {
+                return;
+            }
+
+            page = await GetMessagePageAsync(services, accessibleSession.Value.ChatSession, beforeMessageId, messageCount);
+        });
+
+        return page;
+    }
+
+    /// <summary>
+    /// Gets the input and the result of a tool call, which the pages of messages leave out.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    /// <param name="messageId">The id of the message that made the call.</param>
+    /// <param name="callId">The id of the call.</param>
+    /// <returns>The details, or <see langword="null"/> when the caller cannot load the session or it has no such call.</returns>
+    public virtual async Task<AIChatToolCallDetails> GetToolCallDetails(string sessionId, string messageId, string callId)
+    {
+        if (string.IsNullOrWhiteSpace(messageId) || string.IsNullOrWhiteSpace(callId))
+        {
+            return null;
+        }
+
+        AIChatToolCallDetails details = null;
+
+        await RunInScopeAsync(async services =>
+        {
+            var accessibleSession = await FindAccessibleSessionAsync(services, sessionId);
+
+            if (accessibleSession is null)
+            {
+                return;
+            }
+
+            var prompt = await services.GetRequiredService<IAIChatSessionPromptStore>().FindByIdAsync(messageId, Context.ConnectionAborted);
+
+            // Being allowed to read this session says nothing about a message of another one.
+            if (prompt is null || prompt.SessionId != accessibleSession.Value.ChatSession.SessionId)
+            {
+                return;
+            }
+
+            var toolCall = CreateSessionMessage(prompt).ToolCalls?.FirstOrDefault(call => call.CallId == callId);
+
+            if (toolCall is null)
+            {
+                return;
+            }
+
+            details = new AIChatToolCallDetails
+            {
+                Arguments = toolCall.Arguments,
+                Result = toolCall.Result,
+            };
+        });
+
+        return details;
+    }
+
+    /// <summary>
+    /// Finds a session the caller asks for by its id, and its profile, when the caller may read it. Reports the problem
+    /// to the caller when they cannot. Every method that loads a session, or a part of one, goes through here.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="sessionId">The session id.</param>
+    /// <returns>The session and its profile, or <see langword="null"/>.</returns>
+    protected virtual async Task<(AIChatSession ChatSession, AIProfile Profile)?> FindAccessibleSessionAsync(IServiceProvider services, string sessionId)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
         if (string.IsNullOrWhiteSpace(sessionId))
         {
             await Clients.Caller.ReceiveError(GetRequiredFieldMessage(nameof(sessionId)));
 
-            return;
+            return null;
         }
 
-        await RunInScopeAsync(async services =>
+        var chatSession = await services.GetRequiredService<IAIChatSessionManager>().FindAsync(sessionId);
+
+        if (chatSession is null)
         {
-            var sessionManager = services.GetRequiredService<IAIChatSessionManager>();
-            var profileManager = services.GetRequiredService<IAIProfileManager>();
-            var promptStore = services.GetRequiredService<IAIChatSessionPromptStore>();
-            var chatSession = await sessionManager.FindAsync(sessionId);
-            if (chatSession == null)
-            {
-                await Clients.Caller.ReceiveError(GetSessionNotFoundMessage());
+            await Clients.Caller.ReceiveError(GetSessionNotFoundMessage());
 
-                return;
-            }
+            return null;
+        }
 
-            var profile = await profileManager.FindByIdAsync(chatSession.ProfileId);
-            if (profile is null)
-            {
-                await Clients.Caller.ReceiveError(GetProfileNotFoundMessage());
+        var profile = await services.GetRequiredService<IAIProfileManager>().FindByIdAsync(chatSession.ProfileId);
 
-                return;
-            }
+        if (profile is null)
+        {
+            await Clients.Caller.ReceiveError(GetProfileNotFoundMessage());
 
-            if (!await AuthorizeProfileAsync(services, profile))
-            {
-                await Clients.Caller.ReceiveError(GetNotAuthorizedMessage());
+            return null;
+        }
 
-                return;
-            }
+        if (!await AuthorizeProfileAsync(services, profile))
+        {
+            await Clients.Caller.ReceiveError(GetNotAuthorizedMessage());
 
-            // Reported as not found, so a caller probing session ids cannot tell which ones exist.
-            if (!await AuthorizeSessionAsync(services, chatSession))
-            {
-                await Clients.Caller.ReceiveError(GetSessionNotFoundMessage());
+            return null;
+        }
 
-                return;
-            }
+        // Reported as not found, so a caller probing session ids cannot tell which ones exist.
+        if (!await AuthorizeSessionAsync(services, chatSession))
+        {
+            await Clients.Caller.ReceiveError(GetSessionNotFoundMessage());
 
-            var prompts = await promptStore.GetPromptsAsync(chatSession.SessionId);
-            await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(chatSession.SessionId));
-            await Clients.Caller.LoadSession(CreateSessionPayload(chatSession, profile, prompts));
-        });
+            return null;
+        }
+
+        return (chatSession, profile);
+    }
+
+    /// <summary>
+    /// Gets the page with the newest messages of a session, and its documents.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="chatSession">The session.</param>
+    /// <param name="messageCount">The number of messages to load.</param>
+    /// <returns>The page.</returns>
+    private async Task<AIChatSessionMessagePage> GetRecentMessagesAsync(IServiceProvider services, AIChatSession chatSession, int messageCount)
+    {
+        var page = await GetMessagePageAsync(services, chatSession, beforeMessageId: null, messageCount);
+
+        page.Documents = chatSession.Documents;
+
+        return page;
+    }
+
+    /// <summary>
+    /// Gets a page of a session's messages.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="chatSession">The session.</param>
+    /// <param name="beforeMessageId">The id of the message the page ends before, or <see langword="null"/> for the newest messages.</param>
+    /// <param name="messageCount">The number of messages to load. A number out of range is brought into it.</param>
+    /// <returns>The page.</returns>
+    private async Task<AIChatSessionMessagePage> GetMessagePageAsync(
+        IServiceProvider services,
+        AIChatSession chatSession,
+        string beforeMessageId,
+        int messageCount)
+    {
+        messageCount = Math.Clamp(messageCount, 1, AIChatSessionMessagePage.MaxMessageCount);
+
+        var prompts = await services.GetRequiredService<IAIChatSessionPromptStore>()
+            .GetPromptsBeforeAsync(chatSession.SessionId, beforeMessageId, ChatHistoryPageBuilder.GetReadCount(messageCount));
+        var page = ChatHistoryPageBuilder.Build(prompts, messageCount, isNewest: beforeMessageId is null, CreateSessionMessage);
+
+        page.SessionId = chatSession.SessionId;
+
+        return page;
     }
 
     /// <summary>
@@ -3759,7 +3958,8 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     }
 
     /// <summary>
-    /// Creates the payload object sent to clients when a session is loaded.
+    /// Creates the payload object sent to clients when a whole session is loaded. To change what is sent of a message,
+    /// override <see cref="CreateSessionMessage"/>, which the pages of messages use as well.
     /// </summary>
     /// <param name="chatSession">The chat session.</param>
     /// <param name="profile">The profile.</param>
@@ -3775,22 +3975,22 @@ public class AIChatHubCore<TClient> : Hub<TClient>
                 Type = profile.Type.ToString(),
             },
             chatSession.Documents,
-            Messages = prompts.Select(message => new AIChatResponseMessageDetailed
-            {
-                Id = message.ItemId,
-                Role = message.Role.Value,
-                IsGeneratedPrompt = message.IsGeneratedPrompt,
-                Title = message.Title,
-                Content = message.Content,
-                UserRating = message.UserRating,
-                References = message.References,
-                Appearance = message.TryGet<AssistantMessageAppearance>(out var appearance) ? appearance : null,
-                ToolCalls = message.TryGet<ChatTurnToolActivity>(out var toolActivity) && toolActivity.ToolCalls.Count > 0
-                    ? toolActivity.ToolCalls
-                    : null,
-                ContinuesOnNextPage = toolActivity?.ContinuesOnNextPage == true,
-            })
+            Messages = prompts.Select(CreateSessionMessage),
         };
+    }
+
+    /// <summary>
+    /// Creates the message a client is sent for a prompt of a session. A whole session, a page of messages and the details
+    /// of a tool call are all made from it, so an override that leaves something out, such as the tool calls, leaves it
+    /// out of each of them.
+    /// </summary>
+    /// <param name="prompt">The prompt.</param>
+    /// <returns>The message.</returns>
+    protected virtual AIChatResponseMessageDetailed CreateSessionMessage(AIChatSessionPrompt prompt)
+    {
+        ArgumentNullException.ThrowIfNull(prompt);
+
+        return ChatHistoryPageBuilder.CreateMessage(prompt);
     }
 
     /// <summary>
