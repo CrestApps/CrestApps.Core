@@ -209,6 +209,45 @@ public sealed class MyChatInteractionHandler : CatalogEntryHandlerBase<ChatInter
 }
 ```
 
+### `IAIConnectionSelectionFilter`
+
+A chat interaction's user picks the MCP and A2A connections it uses. The ids the client sends are not trusted: they are
+filtered when the settings are saved, and the stored ones are filtered again each time a completion context is built, so
+a made-up id, or one of a connection deleted since, never reaches the tools.
+
+The MCP and A2A client features each register a filter that keeps the connections that exist. When a feature is off, or
+no filter handles a kind of connection, no id of that kind is kept. Register your own filter to restrict the selection
+further, for example by the current user:
+
+```csharp
+public sealed class MyMcpConnectionFilter : IAIConnectionSelectionFilter
+{
+    private readonly IUserAccessor _userAccessor;
+
+    public MyMcpConnectionFilter(IUserAccessor userAccessor)
+    {
+        _userAccessor = userAccessor;
+    }
+
+    public string ConnectionType => AIConnectionSelectionTypes.Mcp;
+
+    public ValueTask<IReadOnlyCollection<string>> FilterAsync(
+        IReadOnlyCollection<string> connectionIds,
+        CancellationToken cancellationToken = default)
+    {
+        var allowed = connectionIds
+            .Where(id => MayUse(_userAccessor.User, id))
+            .ToArray();
+
+        return ValueTask.FromResult<IReadOnlyCollection<string>>(allowed);
+    }
+}
+
+services.TryAddEnumerable(ServiceDescriptor.Scoped<IAIConnectionSelectionFilter, MyMcpConnectionFilter>());
+```
+
+Every filter of a kind runs; an id is kept only when all of them keep it.
+
 ### Chat document authorization
 
 The shared document endpoints use standard ASP.NET Core resource authorization through `IAuthorizationService`.

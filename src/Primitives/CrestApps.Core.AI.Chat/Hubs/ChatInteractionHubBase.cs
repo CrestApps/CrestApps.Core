@@ -11,6 +11,7 @@ using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Chat.Realtime;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
@@ -577,8 +578,14 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        interaction.McpConnectionIds = JsonHelper.GetStringArray(settings, "mcpConnectionIds");
-        interaction.A2AConnectionIds = JsonHelper.GetStringArray(settings, "a2aConnectionIds");
+        // Only connections that exist, and that the host's filters let this user select, are kept.
+        var connectionFilters = services.GetServices<IAIConnectionSelectionFilter>();
+        interaction.McpConnectionIds = await connectionFilters.FilterConnectionIdsAsync(
+            AIConnectionSelectionTypes.Mcp,
+            JsonHelper.GetStringArray(settings, "mcpConnectionIds"));
+        interaction.A2AConnectionIds = await connectionFilters.FilterConnectionIdsAsync(
+            AIConnectionSelectionTypes.A2A,
+            JsonHelper.GetStringArray(settings, "a2aConnectionIds"));
 
         ApplyModelParameters(interaction, settings);
     }

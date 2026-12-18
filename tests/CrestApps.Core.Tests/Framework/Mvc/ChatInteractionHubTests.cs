@@ -8,8 +8,11 @@ using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Chat.Services;
 using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.DataSources;
 using CrestApps.Core.AI.Exceptions;
+using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
@@ -183,6 +186,69 @@ public sealed class ChatInteractionHubTests
 
         Assert.Equal(["selectable-tool"], interaction.ToolNames);
         Assert.Equal(["selectable-agent"], interaction.AgentNames);
+    }
+
+    [Fact]
+    public async Task SaveSettings_KeepsOnlyConnectionsThatExist()
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "chat-connections",
+            Title = "Connections test",
+        };
+
+        var managerMock = new Mock<ICatalogManager<ChatInteraction>>();
+        managerMock.Setup(manager => manager.FindByIdAsync(interaction.ItemId))
+            .Returns(new ValueTask<ChatInteraction>(interaction));
+        managerMock.Setup(manager => manager.UpdateAsync(interaction, null))
+            .Returns(ValueTask.CompletedTask);
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var mcpStore = new Mock<ISourceCatalog<McpConnection>>();
+        mcpStore.Setup(store => store.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new McpConnection { ItemId = "mcp-existing" }]);
+
+        var callerMock = new Mock<IChatInteractionHubClient>();
+        callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, interaction.Title))
+            .Returns(Task.CompletedTask);
+
+        var clientsMock = new Mock<IHubCallerClients<IChatInteractionHubClient>>();
+        clientsMock.SetupGet(clients => clients.Caller).Returns(callerMock.Object);
+
+        // The MCP client feature is on and has a store; the A2A client feature is off.
+        var serviceProvider = new ServiceCollection()
+            .AddSingleton(managerMock.Object)
+            .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(Microsoft.Extensions.Options.Options.Create(new AIToolDefinitionOptions()))
+            .AddSingleton(mcpStore.Object)
+            .AddScoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>()
+            .BuildServiceProvider();
+
+        var hub = new ChatInteractionHub(
+            serviceProvider,
+            TimeProvider.System,
+            CreateCitationCollector(),
+            CreateSiteSettingsStore(),
+            NullLogger<ChatInteractionHub>.Instance)
+        {
+            Clients = clientsMock.Object,
+        };
+
+        using var json = JsonDocument.Parse("""
+            {
+              "mcpConnectionIds":["mcp-existing","mcp-made-up"],
+              "a2aConnectionIds":["a2a-made-up"]
+            }
+            """);
+
+        await hub.SaveSettings(interaction.ItemId, json.RootElement.Clone());
+
+        Assert.Equal(["mcp-existing"], interaction.McpConnectionIds);
+        Assert.Empty(interaction.A2AConnectionIds);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using CrestApps.Core.AI.A2A.Functions;
 using CrestApps.Core.AI.A2A.Handlers;
 using CrestApps.Core.AI.A2A.Services;
 using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Builders;
 using Microsoft.AspNetCore.Http;
@@ -30,6 +31,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IHttpContextAccessor, HttpContextAccessor>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAICompletionContextBuilderHandler, A2AAICompletionContextBuilderHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IToolRegistryProvider, A2AToolRegistryProvider>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IAIConnectionSelectionFilter, A2AConnectionSelectionFilter>());
         services.TryAddSingleton<IA2AAgentCardCacheService, DefaultA2AAgentCardCacheService>();
         services.TryAddScoped<IA2AConnectionAuthService, DefaultA2AConnectionAuthService>();
 

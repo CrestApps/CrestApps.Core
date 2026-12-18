@@ -1,4 +1,5 @@
 using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Templates.Services;
 
@@ -7,14 +8,19 @@ namespace CrestApps.Core.AI.Chat.Handlers;
 internal sealed class ChatInteractionCompletionContextBuilderHandler : IAICompletionContextBuilderHandler
 {
     private readonly ITemplateService _aiTemplateService;
+    private readonly IEnumerable<IAIConnectionSelectionFilter> _connectionFilters;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatInteractionCompletionContextBuilderHandler"/> class.
     /// </summary>
     /// <param name="aiTemplateService">The ai template service.</param>
-    public ChatInteractionCompletionContextBuilderHandler(ITemplateService aiTemplateService)
+    /// <param name="connectionFilters">The filters that narrow the interaction's selected connections.</param>
+    public ChatInteractionCompletionContextBuilderHandler(
+        ITemplateService aiTemplateService,
+        IEnumerable<IAIConnectionSelectionFilter> connectionFilters)
     {
         _aiTemplateService = aiTemplateService;
+        _connectionFilters = connectionFilters;
     }
 
     /// <summary>
@@ -38,8 +44,14 @@ internal sealed class ChatInteractionCompletionContextBuilderHandler : IAIComple
         context.Context.PastMessagesCount = interaction.PastMessagesCount;
         context.Context.ToolNames = interaction.ToolNames?.ToArray();
         context.Context.AgentNames = interaction.AgentNames?.ToArray();
-        context.Context.McpConnectionIds = interaction.McpConnectionIds?.ToArray();
-        context.Context.A2AConnectionIds = interaction.A2AConnectionIds?.ToArray();
+        // The stored ids are checked again: a connection may have been deleted, or the user's access changed, since
+        // the interaction was saved.
+        context.Context.McpConnectionIds = await _connectionFilters.FilterConnectionIdsAsync(
+            AIConnectionSelectionTypes.Mcp,
+            interaction.McpConnectionIds);
+        context.Context.A2AConnectionIds = await _connectionFilters.FilterConnectionIdsAsync(
+            AIConnectionSelectionTypes.A2A,
+            interaction.A2AConnectionIds);
         context.Context.AdditionalProperties[AICompletionContextKeys.Interaction] = interaction;
         context.Context.AdditionalProperties[AICompletionContextKeys.InteractionId] = interaction.ItemId;
 
