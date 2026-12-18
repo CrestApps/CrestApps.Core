@@ -3,7 +3,7 @@
 ** Edit its sources under Assets/ and rebuild; see Assets.json for the files it is built from.
 */
 (function() {
-	//#region src/Resources/CrestApps.AI.Resources/Assets/js/ai-chat.js
+	// src/Resources/CrestApps.AI.Resources/Assets/js/ai-chat.js
 	window.crestAppsAGUI = (function(registry) {
 		registry._contextProviders = Array.isArray(registry._contextProviders) ? registry._contextProviders : [];
 		registry._stateProvider = registry._stateProvider || null;
@@ -484,7 +484,7 @@
 				}
 				let details = "";
 				if (call.arguments && call.arguments !== "{}") {
-					const inputLimit = status === "awaitingApproval" ? Infinity : 2e3;
+					const inputLimit = status === "awaitingApproval" ? 1e400 : 2e3;
 					const fields = formatToolFields(call.arguments, inputLimit);
 					details += fields ? "<div class=\"ai-chat-agui-tool-section\">" + fields + "</div>" : "<div class=\"ai-chat-agui-tool-section\"><div class=\"ai-chat-agui-tool-section-label\">" + escapeHtmlText(defaultConfig.aguiInputLabel) + "</div><pre>" + escapeHtmlText(formatToolText(call.arguments, inputLimit)) + "</pre></div>";
 				}
@@ -3189,6 +3189,5 @@
 			console.error("Failed to download image:", err);
 		});
 	});
-	//#endregion
 })();
 //# sourceMappingURL=ai-chat.js.map

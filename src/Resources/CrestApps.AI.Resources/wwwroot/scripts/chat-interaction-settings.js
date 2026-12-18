@@ -3,7 +3,7 @@
 ** Edit its sources under Assets/ and rebuild; see Assets.json for the files it is built from.
 */
 (function() {
-	//#region src/Resources/CrestApps.AI.Resources/Assets/js/chat-interaction-settings.js
+	// src/Resources/CrestApps.AI.Resources/Assets/js/chat-interaction-settings.js
 	(function() {
 		"use strict";
 		function isPageMarkup(element) {
@@ -228,6 +228,5 @@
 		if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startAutoInitialization, { once: true });
 		else startAutoInitialization();
 	})();
-	//#endregion
 })();
 //# sourceMappingURL=chat-interaction-settings.js.map
