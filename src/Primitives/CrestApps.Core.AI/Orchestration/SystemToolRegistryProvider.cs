@@ -17,6 +17,8 @@ namespace CrestApps.Core.AI.Orchestration;
 /// Tools tagged with <see cref="AIToolPurposes.DocumentProcessing"/> are only included
 /// when the context signals that documents are available via the
 /// <see cref="AICompletionContextKeys.HasDocuments"/> additional property.
+/// Tools tagged with <see cref="AIToolPurposes.McpInvoke"/> are only included when
+/// <see cref="AICompletionContext.McpConnectionIds"/> holds at least one connection.
 /// </remarks>
 internal sealed class SystemToolRegistryProvider : IToolRegistryProvider
 {
@@ -53,6 +55,7 @@ internal sealed class SystemToolRegistryProvider : IToolRegistryProvider
         var hasPastConversations = context?.AdditionalProperties is not null
             && context.AdditionalProperties.TryGetValue(AICompletionContextKeys.HasPastConversations, out var hasPastConversationsValue)
                 && hasPastConversationsValue is true;
+        var hasMcpConnections = context?.McpConnectionIds is { Length: > 0 };
         var entries = new List<ToolRegistryEntry>();
 
         foreach (var (name, entry) in _toolOptions.Tools)
@@ -64,7 +67,8 @@ internal sealed class SystemToolRegistryProvider : IToolRegistryProvider
 
             if (!IsAvailableInContext(entry, hasDataSource, hasDocuments, hasMemory) ||
                 (entry.HasPurpose(AIToolPurposes.ConversationMemory) && !hasConversationMemory) ||
-                (entry.HasPurpose(AIToolPurposes.PastConversations) && !hasPastConversations))
+                (entry.HasPurpose(AIToolPurposes.PastConversations) && !hasPastConversations) ||
+                (entry.HasPurpose(AIToolPurposes.McpInvoke) && !hasMcpConnections))
             {
                 continue;
             }

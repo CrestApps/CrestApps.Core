@@ -120,7 +120,10 @@ public static class ServiceCollectionExtensions
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAICompletionContextBuilderHandler, McpAICompletionContextBuilderHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IToolRegistryProvider, McpToolRegistryProvider>());
+        // The tool reaches only the MCP connections selected for the request it runs in, so it is offered only when
+        // the request has some, and it refuses any other connection when it is called.
         services.AddCoreAITool<McpInvokeFunction>(McpInvokeFunction.FunctionName)
+            .WithPurpose(AIToolPurposes.McpInvoke)
             .AnonymousSafe();
 
         return services;

@@ -36,4 +36,10 @@ public static class AIToolPurposes
     /// Tools that look up the signed-in user's past conversations with the same profile.
     /// </summary>
     public const string PastConversations = "past_conversations";
+
+    /// <summary>
+    /// Tools that call the tools, prompts or resources of the MCP connections selected for the current request. The
+    /// orchestrator offers them only when the request has at least one MCP connection.
+    /// </summary>
+    public const string McpInvoke = "mcp_invoke";
 }

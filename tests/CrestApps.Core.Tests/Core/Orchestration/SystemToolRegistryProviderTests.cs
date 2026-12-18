@@ -306,6 +306,31 @@ public sealed class SystemToolRegistryProviderTests
     }
 
     [Fact]
+    public async Task GetToolsAsync_McpInvokeTool_ExcludedWhenNoMcpConnections()
+    {
+        var provider = CreateProviderWithPurpose(
+        ("mcp_invoke", "MCP invoke", "Invoke an MCP capability", AIToolPurposes.McpInvoke));
+
+        var withoutConnections = await provider.GetToolsAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+        var withEmptyConnections = await provider.GetToolsAsync(new AICompletionContext { McpConnectionIds = [] }, TestContext.Current.CancellationToken);
+
+        Assert.Empty(withoutConnections);
+        Assert.Empty(withEmptyConnections);
+    }
+
+    [Fact]
+    public async Task GetToolsAsync_McpInvokeTool_IncludedWhenMcpConnectionsSet()
+    {
+        var provider = CreateProviderWithPurpose(
+        ("mcp_invoke", "MCP invoke", "Invoke an MCP capability", AIToolPurposes.McpInvoke));
+
+        var result = await provider.GetToolsAsync(new AICompletionContext { McpConnectionIds = ["connection-1"] }, TestContext.Current.CancellationToken);
+
+        var entry = Assert.Single(result);
+        Assert.Equal("mcp_invoke", entry.Name);
+    }
+
+    [Fact]
     public async Task GetToolsAsync_NoPurpose_AlwaysIncluded()
     {
 

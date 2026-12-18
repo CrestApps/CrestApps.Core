@@ -1,5 +1,8 @@
 using System.Text.Json;
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -71,14 +74,27 @@ internal sealed class McpInvokeFunction : AIFunction
         var id = GetRequiredStringArgument(arguments, "id");
         var inputs = GetOptionalObjectArgument(arguments, "inputs");
 
+        // The tool reaches only what the request it runs in selected: one of its MCP connections and, for a tool, one
+        // of the tools the request takes from that connection. Anything else gets the same answer as a connection
+        // that does not exist, so a caller cannot learn which connections the site has.
+        if (!IsSelected(AIInvocationScope.Current?.CompletionContext, clientId, type, id))
+        {
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug("AI tool '{ToolName}' refused a capability that the current request did not select.", Name);
+            }
+
+            return NotAvailable();
+        }
+
         var store = arguments.Services.GetRequiredService<ISourceCatalog<McpConnection>>();
         var connection = await store.FindByIdAsync(clientId, cancellationToken);
 
         if (connection is null)
         {
-            logger.LogWarning("AI tool '{ToolName}' failed: MCP connection '{ClientId}' not found.", Name, clientId);
+            logger.LogWarning("AI tool '{ToolName}' failed: a selected MCP connection was not found.", Name);
 
-            return JsonSerializer.Serialize(new { error = $"MCP connection '{clientId}' not found." });
+            return NotAvailable();
         }
 
         var mcpService = arguments.Services.GetRequiredService<McpService>();
@@ -114,6 +130,48 @@ internal sealed class McpInvokeFunction : AIFunction
 
             return JsonSerializer.Serialize(new { error = "Error invoking MCP capability." });
         }
+    }
+
+    /// <summary>
+    /// Determines whether the request the tool runs in selected the capability: the connection is one of its MCP
+    /// connections and, for a tool, the request takes that tool from the connection. A request that takes some of the
+    /// tools of a connection lists them in <see cref="AICompletionContext.McpToolNames"/>; one that does not list the
+    /// connection there takes all of them, the same way <c>McpToolRegistryProvider</c> offers them.
+    /// </summary>
+    /// <param name="context">The completion context of the request, or <see langword="null"/> when there is none.</param>
+    /// <param name="clientId">The MCP connection identifier the model passed.</param>
+    /// <param name="type">The capability type the model passed.</param>
+    /// <param name="id">The capability identifier the model passed.</param>
+    /// <returns><see langword="true"/> when the capability may be invoked.</returns>
+    internal static bool IsSelected(AICompletionContext context, string clientId, string type, string id)
+    {
+        // With no request around the call, such as an MCP client calling this server, nothing was selected.
+        if (context?.McpConnectionIds is not { Length: > 0 } connectionIds ||
+            !connectionIds.Contains(clientId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        if (!string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (context.McpToolNames is null ||
+            !context.McpToolNames.TryGetValue(clientId, out var toolNames) ||
+            toolNames is null)
+        {
+            return true;
+        }
+
+        return toolNames.Contains(id, StringComparer.Ordinal);
+    }
+
+    private static string NotAvailable()
+    {
+        AIToolInvocation.ReportFailure();
+
+        return JsonSerializer.Serialize(new { error = "The requested MCP capability is not available. Do not call it again." });
     }
 
     private static async Task<object> InvokeToolAsync(

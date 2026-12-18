@@ -180,6 +180,7 @@ Purpose tags allow the orchestrator to include tools automatically based on cont
 | `AIToolPurposes.ContentGeneration` | `"ContentGeneration"` | When the model wants to generate images or charts |
 | `AIToolPurposes.DocumentProcessing` | `"DocumentProcessing"` | When documents are attached to the session |
 | `AIToolPurposes.DataSourceSearch` | `"DataSourceSearch"` | When data sources are configured |
+| `AIToolPurposes.McpInvoke` | `"mcp_invoke"` | When the request has MCP connections (`AICompletionContext.McpConnectionIds`) |
 
 ## Tool Dependencies
 
