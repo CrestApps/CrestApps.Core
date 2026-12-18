@@ -71,21 +71,14 @@ public sealed class FtpResourceTypeHandler : RemoteFileResourceHandlerBase<FtpCo
     /// <inheritdoc />
     protected override async Task DownloadAsync(McpResource resource, FtpConnectionMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken)
     {
-        string password = null;
-
-        if (!string.IsNullOrEmpty(metadata.Username))
-        {
-            try
-            {
-                password = await _credentialReader.ReadAsync(
-                    new CredentialContext(resource, nameof(metadata.Password), metadata.Password, FtpResourceConstants.DataProtectionPurpose),
-                    cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "Failed to unprotect the FTP password for host {Host}", host);
-            }
-        }
+        var password = string.IsNullOrEmpty(metadata.Username)
+            ? null
+            : await _credentialReader.ReadOrNullAsync(
+                new CredentialContext(resource, nameof(metadata.Password), metadata.Password, FtpResourceConstants.DataProtectionPurpose),
+                _logger,
+                "Failed to unprotect the FTP password for host {Host}",
+                [host],
+                cancellationToken);
 
         using var client = await PinnedAddressFtpClient.CreateAsync(host, metadata.Port ?? 21, _egressPolicy, cancellationToken);
 

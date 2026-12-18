@@ -65,8 +65,8 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
             return SftpHostKeys.MissingFingerprintMessage;
         }
 
-        if (!await _credentialReader.HasCredentialAsync(CreateContext(resource, nameof(metadata.Password), metadata.Password), cancellationToken) &&
-            !await _credentialReader.HasCredentialAsync(CreateContext(resource, nameof(metadata.PrivateKey), metadata.PrivateKey), cancellationToken))
+        if (string.IsNullOrEmpty(await ReadCredentialAsync(resource, nameof(metadata.Password), metadata.Password, "password", metadata.Host, cancellationToken)) &&
+            string.IsNullOrEmpty(await ReadCredentialAsync(resource, nameof(metadata.PrivateKey), metadata.PrivateKey, "private key", metadata.Host, cancellationToken)))
         {
             return "No authentication method provided. Please provide a password or private key.";
         }
@@ -146,13 +146,10 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
         CancellationToken cancellationToken)
     {
         return _credentialReader.ReadOrStoredValueAsync(
-            CreateContext(resource, name, storedValue),
+            new CredentialContext(resource, name, storedValue, SftpResourceConstants.DataProtectionPurpose),
             _logger,
             "Failed to unprotect SFTP {FieldName} for host {Host}",
             [fieldName, host],
             cancellationToken);
     }
-
-    private static CredentialContext CreateContext(McpResource resource, string name, string storedValue)
-        => new(resource, name, storedValue, SftpResourceConstants.DataProtectionPurpose);
 }

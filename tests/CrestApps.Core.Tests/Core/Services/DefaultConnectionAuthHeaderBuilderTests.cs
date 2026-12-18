@@ -264,6 +264,23 @@ public sealed class DefaultConnectionAuthHeaderBuilderTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BuildHeadersAsync_NeverSendsTheStoredValueWhenTheHostCannotSupplyTheCredential(bool isTimeout)
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var builder = CreateBuilder(credentialReader: new RecordingCredentialReader(_ => throw (isTimeout
+            ? new TaskCanceledException("The secret store timed out.")
+            : new HttpRequestException("The secret store is down."))));
+        var metadata = CreateMetadata(ClientAuthenticationType.ApiKey);
+        metadata.ApiKey = dataProtectionProvider.CreateProtector(TestPurpose).Protect("old-key");
+
+        var headers = await builder.BuildHeadersAsync(new AIToolInstance(), metadata, TestPurpose, TestContext.Current.CancellationToken);
+
+        Assert.Empty(headers);
+    }
+
     [Fact]
     public async Task BuildHeadersAsync_WithTheConnection_UsesABuilderThatOnlyKnowsTheMetadata()
     {

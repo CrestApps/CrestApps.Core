@@ -13,6 +13,17 @@ public sealed class CredentialReaderTests
 {
     private const string Purpose = "TestPurpose";
 
+    /// <summary>
+    /// Gets what a host's reader can throw. A store that times out throws a <see cref="TaskCanceledException"/> although
+    /// nobody cancelled.
+    /// </summary>
+    public static TheoryData<Exception> HostFailures => new()
+    {
+        new CryptographicException("The secret is missing."),
+        new HttpRequestException("The secret store is down."),
+        new TaskCanceledException("The secret store timed out."),
+    };
+
     [Fact]
     public async Task DefaultReader_ReadsAValueStoredWithTheSamePurpose()
     {
@@ -26,6 +37,7 @@ public sealed class CredentialReaderTests
     [Theory]
     [InlineData(null)]
     [InlineData("")]
+    [InlineData("  ")]
     public async Task DefaultReader_FindsNothingWhenNoValueIsStored(string storedValue)
     {
         var reader = new DataProtectionCredentialReader(new EphemeralDataProtectionProvider());
@@ -46,21 +58,35 @@ public sealed class CredentialReaderTests
         Assert.True(await reader.HasCredentialAsync(context, TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    public async Task HasCredential_CountsOneTheHostKnowsButCannotRead()
+    [Theory]
+    [MemberData(nameof(HostFailures))]
+    public async Task AFailedHostRead_NeverReturnsTheStoredValue(Exception failure)
     {
-        var reader = new RecordingCredentialReader(_ => throw new CryptographicException("The secret is missing."));
+        var reader = new RecordingCredentialReader(_ => throw failure);
+
+        Assert.Null(await reader.ReadOrStoredValueAsync(CreateContext("stored-ciphertext"), NullLogger.Instance, "Failed.", [], TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [MemberData(nameof(HostFailures))]
+    public async Task HasCredential_CountsOneTheHostKnowsButCannotRead(Exception failure)
+    {
+        var reader = new RecordingCredentialReader(_ => throw failure);
 
         Assert.True(await reader.HasCredentialAsync(CreateContext(null), TestContext.Current.CancellationToken));
     }
 
     [Fact]
-    public async Task ReadOrStoredValue_DoesNotHideACancellation()
+    public async Task ACancelledRead_StaysCancelled()
     {
-        var reader = new RecordingCredentialReader(_ => throw new OperationCanceledException());
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        var reader = new RecordingCredentialReader(_ => throw new OperationCanceledException(cancellation.Token));
 
         await Assert.ThrowsAsync<OperationCanceledException>(async () =>
-            await reader.ReadOrStoredValueAsync(CreateContext("stored"), NullLogger.Instance, "Failed.", [], TestContext.Current.CancellationToken));
+            await reader.ReadOrStoredValueAsync(CreateContext("stored"), NullLogger.Instance, "Failed.", [], cancellation.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await reader.HasCredentialAsync(CreateContext(null), cancellation.Token));
     }
 
     [Fact]

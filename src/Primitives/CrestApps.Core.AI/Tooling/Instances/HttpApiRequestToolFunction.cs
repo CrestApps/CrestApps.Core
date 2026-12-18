@@ -297,7 +297,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         switch (_settings.AuthenticationType)
         {
             case HttpApiRequestAuthenticationType.ApiKey:
-                var apiKey = await ReadCredentialAsync(services, _instance, nameof(_settings.ApiKey), _settings.ApiKey, cancellationToken);
+                var apiKey = await ReadCredentialToSendAsync(services, nameof(_settings.ApiKey), _settings.ApiKey, logger, cancellationToken);
 
                 if (!string.IsNullOrWhiteSpace(apiKey))
                 {
@@ -311,7 +311,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
                 break;
 
             case HttpApiRequestAuthenticationType.Bearer:
-                var token = await ReadCredentialAsync(services, _instance, nameof(_settings.BearerToken), _settings.BearerToken, cancellationToken);
+                var token = await ReadCredentialToSendAsync(services, nameof(_settings.BearerToken), _settings.BearerToken, logger, cancellationToken);
 
                 if (!string.IsNullOrWhiteSpace(token))
                 {
@@ -323,7 +323,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             case HttpApiRequestAuthenticationType.Basic:
                 if (!string.IsNullOrWhiteSpace(_settings.Username))
                 {
-                    var password = await ReadCredentialAsync(services, _instance, nameof(_settings.Password), _settings.Password, cancellationToken);
+                    var password = await ReadCredentialToSendAsync(services, nameof(_settings.Password), _settings.Password, logger, cancellationToken);
                     var raw = $"{_settings.Username}:{password}";
                     var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(raw));
 
@@ -453,7 +453,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             {
                 ["grant_type"] = "password",
                 ["username"] = _settings.Username.Trim(),
-                ["password"] = await ReadCredentialAsync(services, _instance, nameof(_settings.Password), _settings.Password, cancellationToken) ?? string.Empty,
+                ["password"] = await ReadCredentialToSendAsync(services, nameof(_settings.Password), _settings.Password, logger, cancellationToken) ?? string.Empty,
             }, logger, cancellationToken);
         }
 
@@ -470,7 +470,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         CancellationToken cancellationToken)
     {
         var clientId = _settings.ClientId;
-        var clientSecret = await ReadCredentialAsync(services, _instance, nameof(_settings.ClientSecret), _settings.ClientSecret, cancellationToken);
+        var clientSecret = await ReadCredentialToSendAsync(services, nameof(_settings.ClientSecret), _settings.ClientSecret, logger, cancellationToken);
 
         if (!string.IsNullOrEmpty(clientId))
         {
@@ -684,7 +684,8 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         CancellationToken cancellationToken)
     {
         // A host that keeps the credentials itself can point the instance at another one without changing the settings,
-        // so what the two instances resolve to is compared as well.
+        // so what the two instances resolve to is compared as well. A failed read is thrown: a token that can't be checked
+        // is not saved.
         return ReferenceEquals(current, _instance) ||
             (string.Equals(
                 await ReadCredentialAsync(services, current, nameof(currentSettings.ClientSecret), currentSettings.ClientSecret, cancellationToken),
@@ -911,6 +912,26 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             .Protect(value);
     }
 
+    private async ValueTask<string> ReadCredentialToSendAsync(
+        IServiceProvider services,
+        string name,
+        string storedValue,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadCredentialAsync(services, _instance, name, storedValue, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The request goes out without the credential and the API answers for itself.
+            logger?.LogWarning(ex, "AI tool '{ToolName}' could not read its credential '{CredentialName}'.", _name, name);
+
+            return null;
+        }
+    }
+
     private static async ValueTask<string> ReadCredentialAsync(
         IServiceProvider services,
         AIToolInstance instance,
@@ -931,7 +952,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
                 new CredentialContext(instance, name, storedValue, HttpApiRequestToolConstants.DataProtectionPurpose),
                 cancellationToken);
         }
-        catch (CryptographicException)
+        catch (CredentialDecryptionException)
         {
             // The value was not protected (for example, seeded from configuration); use it as-is.
             return storedValue;

@@ -577,6 +577,32 @@ public sealed class CatalogEntryHandlerPopulationTests
     }
 
     [Fact]
+    public async Task SseMcpConnectionSettingsHandler_RefusesABlankCredential_ButNotOneTheHostCannotReadNow()
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+
+        Assert.False((await ValidateAsync("  ", new DataProtectionCredentialReader(dataProtectionProvider))).Succeeded);
+        Assert.True((await ValidateAsync(null, new RecordingCredentialReader(_ => throw new HttpRequestException("The secret store is down.")))).Succeeded);
+
+        async Task<ValidationResultDetails> ValidateAsync(string apiKey, ICredentialReader credentialReader)
+        {
+            var connection = new McpConnection { DisplayText = "Server", Source = McpConstants.TransportTypes.Sse };
+            connection.Put(new SseMcpConnectionMetadata
+            {
+                Endpoint = new Uri("https://example.test/sse"),
+                AuthenticationType = ClientAuthenticationType.ApiKey,
+                ApiKey = apiKey,
+            });
+
+            var context = new ValidatingContext<McpConnection>(connection);
+            await new SseMcpConnectionSettingsHandler(CreateHttpContextAccessor(), TimeProvider.System, dataProtectionProvider, credentialReader)
+                .ValidatingAsync(context, CancellationToken);
+
+            return context.Result;
+        }
+    }
+
+    [Fact]
     public async Task SseMcpConnectionSettingsHandler_MapsAndProtectsSensitiveFields()
     {
         var dataProtectionProvider = new EphemeralDataProtectionProvider();

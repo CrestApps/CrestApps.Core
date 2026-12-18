@@ -93,19 +93,13 @@ public sealed class SftpRemoteFileClientFactory : IRemoteFileClientFactory
         return new SftpRemoteFileClient(client, metadata.MaxFileBytes is > 0 ? metadata.MaxFileBytes.Value : RemoteFileLimits.DefaultMaxFileBytes);
     }
 
-    private async ValueTask<string> ReadCredentialAsync(IngestionSource source, string name, string storedValue, CancellationToken cancellationToken)
+    private ValueTask<string> ReadCredentialAsync(IngestionSource source, string name, string storedValue, CancellationToken cancellationToken)
     {
-        try
-        {
-            return await _credentialReader.ReadAsync(
-                new CredentialContext(source, name, storedValue, SftpResourceConstants.DataProtectionPurpose),
-                cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Failed to decrypt an SFTP secret for file source '{FileSourceId}'.", source.ItemId);
-
-            return null;
-        }
+        return _credentialReader.ReadOrNullAsync(
+            new CredentialContext(source, name, storedValue, SftpResourceConstants.DataProtectionPurpose),
+            _logger,
+            "Failed to decrypt an SFTP secret for file source '{FileSourceId}'.",
+            [source.ItemId],
+            cancellationToken);
     }
 }

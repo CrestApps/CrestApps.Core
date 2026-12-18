@@ -314,9 +314,14 @@ builder.Services.AddScoped<ICredentialReader, SecretStoreCredentialReader>();
 
 - **The reader is asked even when no value is stored.** Return `null` when there is no credential. The record is then
   treated as one without a credential, for example when an MCP connection or an SFTP source is validated.
-- **Throw a `CryptographicException` when a credential exists but can't be read.** What happens next is up to the caller,
-  as it is for a stored value that can't be decrypted: connection headers, SFTP resources and the tools go on with the
-  stored value, file sources and FTP resources go on without a password, and an AI deployment fails.
+- **Throw when a credential exists but can't be read**, such as when the secret store is down or the secret was deleted.
+  Any exception will do, so the example lets those of its store through. The framework logs a warning and goes on without
+  the credential, and never sends the stored value in its place. The record can still be saved. An AI deployment fails,
+  unless it has no stored key and its `AuthenticationType` names another way to sign in.
+- **Let `DataProtectionCredentialReader` read the stored values**, as the example does. It throws a
+  `CredentialDecryptionException` for a value it can't decrypt, which may have been stored unprotected. Only then do the
+  connection headers, SFTP resources and tools use the stored value as it is. File sources and FTP resources go on without
+  a password, and an AI deployment fails.
 - **Return `true` from `IsReferenceProperty` for the property you keep references in.** An AI deployment reads every
   property named `ApiKey`, at any depth, and would otherwise try to decrypt the name of a secret.
 

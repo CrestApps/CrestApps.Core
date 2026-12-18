@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.Infrastructure;
 using CrestApps.Core.Security;
 using CrestApps.Core.Support;
 using Microsoft.AspNetCore.DataProtection;
@@ -13,6 +14,8 @@ namespace CrestApps.Core.AI.Services;
 public static class AIDeploymentConnectionEntryFactory
 {
     private const string ApiKeyName = "ApiKey";
+
+    private const string AuthenticationTypeName = "AuthenticationType";
 
     private const string ConnectionProtectorName = "AIProviderConnection";
 
@@ -36,7 +39,8 @@ public static class AIDeploymentConnectionEntryFactory
 
     /// <summary>
     /// Creates the connection entry of a deployment. The credential reader is also asked for the API key of a deployment
-    /// that stores none, and is never asked to read the host's own references as credentials.
+    /// that stores none, and is never asked to read the host's own references as credentials. A failure to read a key
+    /// fails the deployment, unless none is stored and the deployment signs in another way.
     /// </summary>
     /// <param name="deployment">The deployment.</param>
     /// <param name="credentialReader">The reader of the deployment's API keys.</param>
@@ -60,9 +64,20 @@ public static class AIDeploymentConnectionEntryFactory
 
         foreach (var apiKey in apiKeys)
         {
-            var value = await credentialReader.ReadAsync(
-                new CredentialContext(deployment, apiKey.Name, apiKey.StoredValue, ConnectionProtectorName),
-                cancellationToken);
+            string value;
+
+            try
+            {
+                value = await credentialReader.ReadAsync(
+                    new CredentialContext(deployment, apiKey.Name, apiKey.StoredValue, ConnectionProtectorName),
+                    cancellationToken);
+            }
+            catch (Exception) when (apiKey.StoredValue is null && SignsInWithoutApiKey(values) && !cancellationToken.IsCancellationRequested)
+            {
+                // The host is always asked, because some providers use the key whatever the authentication type says. A
+                // deployment that names another way to sign in must not fail on a reference it no longer uses, though.
+                continue;
+            }
 
             if (!string.IsNullOrEmpty(value) || apiKey.StoredValue is not null)
             {
@@ -71,6 +86,14 @@ public static class AIDeploymentConnectionEntryFactory
         }
 
         return CreateEntry(values);
+    }
+
+    private static bool SignsInWithoutApiKey(Dictionary<string, object> values)
+    {
+        var authenticationType = values.GetStringValue(AuthenticationTypeName);
+
+        return !string.IsNullOrWhiteSpace(authenticationType) &&
+            !string.Equals(authenticationType, ApiKeyName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static Dictionary<string, object> GetValues(AIDeployment deployment)

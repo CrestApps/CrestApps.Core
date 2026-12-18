@@ -13,8 +13,13 @@ public interface ICredentialReader
     /// <param name="context">The credential to read.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The credential in clear text, or <see langword="null"/> when there is none.</returns>
-    /// <exception cref="System.Security.Cryptography.CryptographicException">
-    /// The credential exists but can't be read. The caller decides whether to go on without it.
+    /// <remarks>
+    /// Throw when a credential exists but can't be read, such as when a secret store is down. The caller then goes on
+    /// without the credential, or fails when it can't. It never uses the stored value instead, except after a
+    /// <see cref="CredentialDecryptionException"/>.
+    /// </remarks>
+    /// <exception cref="CredentialDecryptionException">
+    /// The stored value can't be decrypted. A caller that accepts a value stored unprotected uses it as it is.
     /// </exception>
     ValueTask<string> ReadAsync(CredentialContext context, CancellationToken cancellationToken = default);
 

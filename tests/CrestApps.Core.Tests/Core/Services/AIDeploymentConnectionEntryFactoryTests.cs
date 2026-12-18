@@ -78,6 +78,42 @@ public sealed class AIDeploymentConnectionEntryFactoryTests
         Assert.Equal(ConnectionProtectorName, context.DataProtectionPurpose);
     }
 
+    [Theory]
+    [InlineData("ManagedIdentity", false)]
+    [InlineData("Default", false)]
+    [InlineData("ApiKey", true)]
+    [InlineData(null, true)]
+    public async Task CreateAsync_OnlyFailsOnAKeyTheDeploymentSignsInWith(string authenticationType, bool expectFailure)
+    {
+        var deployment = CreateStoredDeployment(authenticationType is null
+            ? []
+            : new Dictionary<string, object> { ["AuthenticationType"] = authenticationType });
+        var reader = new RecordingCredentialReader(_ => throw new CryptographicException("The secret was deleted."));
+
+        if (expectFailure)
+        {
+            await Assert.ThrowsAsync<CryptographicException>(async () =>
+                await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, reader, TestContext.Current.CancellationToken));
+
+            return;
+        }
+
+        var entry = await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, reader, TestContext.Current.CancellationToken);
+
+        Assert.False(entry.ContainsKey("ApiKey"));
+    }
+
+    [Fact]
+    public async Task CreateAsync_UsesTheHostsKeyWhateverTheAuthenticationTypeIs()
+    {
+        // Some providers, such as ElevenLabs, always sign in with the key and ignore the type.
+        var deployment = CreateStoredDeployment(new Dictionary<string, object> { ["AuthenticationType"] = "Default" });
+
+        var entry = await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, new RecordingCredentialReader(_ => "key-from-host"), TestContext.Current.CancellationToken);
+
+        Assert.Equal("key-from-host", entry.GetApiKey());
+    }
+
     [Fact]
     public async Task CreateAsync_GivesANestedKeyItsPath_SoItIsNotTakenForTheDeploymentsOwn()
     {

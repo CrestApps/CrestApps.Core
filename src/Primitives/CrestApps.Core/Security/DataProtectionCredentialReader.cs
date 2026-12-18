@@ -24,8 +24,18 @@ public sealed class DataProtectionCredentialReader : ICredentialReader
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        return ValueTask.FromResult(string.IsNullOrEmpty(context.StoredValue)
-            ? null!
-            : _dataProtectionProvider.CreateProtector(context.DataProtectionPurpose).Unprotect(context.StoredValue));
+        if (string.IsNullOrWhiteSpace(context.StoredValue))
+        {
+            return ValueTask.FromResult<string>(null!);
+        }
+
+        try
+        {
+            return ValueTask.FromResult(_dataProtectionProvider.CreateProtector(context.DataProtectionPurpose).Unprotect(context.StoredValue));
+        }
+        catch (Exception ex)
+        {
+            throw new CredentialDecryptionException(context.Name, ex);
+        }
     }
 }

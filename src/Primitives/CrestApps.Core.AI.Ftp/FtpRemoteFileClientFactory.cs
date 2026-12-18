@@ -59,7 +59,12 @@ public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
 
         var password = string.IsNullOrEmpty(metadata.Username)
             ? null
-            : await ReadPasswordAsync(source, metadata.Password, cancellationToken);
+            : await _credentialReader.ReadOrNullAsync(
+                new CredentialContext(source, nameof(metadata.Password), metadata.Password, FtpResourceConstants.DataProtectionPurpose),
+                _logger,
+                "Failed to decrypt the FTP password for file source '{FileSourceId}'.",
+                [source.ItemId],
+                cancellationToken);
 
         var client = await PinnedAddressFtpClient.CreateAsync(metadata.Host, metadata.Port ?? 21, _egressPolicy, cancellationToken);
 
@@ -113,21 +118,5 @@ public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
         }
 
         return new FtpRemoteFileClient(client, metadata.MaxFileBytes is > 0 ? metadata.MaxFileBytes.Value : RemoteFileLimits.DefaultMaxFileBytes);
-    }
-
-    private async ValueTask<string> ReadPasswordAsync(IngestionSource source, string storedValue, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await _credentialReader.ReadAsync(
-                new CredentialContext(source, nameof(FtpConnectionMetadata.Password), storedValue, FtpResourceConstants.DataProtectionPurpose),
-                cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Failed to decrypt the FTP password for file source '{FileSourceId}'.", source.ItemId);
-
-            return null;
-        }
     }
 }

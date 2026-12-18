@@ -64,6 +64,32 @@ public sealed class RemoteFileCredentialTests
         Assert.Equal(FtpResourceConstants.DataProtectionPurpose, context.DataProtectionPurpose);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ftp_GoesOnWithoutAPasswordWhenTheHostsStoreTimesOut(bool isFileSource)
+    {
+        var password = await GetSentFtpPasswordAsync(isFileSource, "stored-ciphertext", new RecordingCredentialReader(_ => throw new TaskCanceledException("The secret store timed out.")));
+
+        Assert.True(string.IsNullOrEmpty(password));
+    }
+
+    [Fact]
+    public async Task Sftp_HandlesAHostThatCannotSupplyTheCredential()
+    {
+        var credentialReader = new RecordingCredentialReader(_ => throw new TaskCanceledException("The secret store timed out."));
+        var factory = new SftpRemoteFileClientFactory(credentialReader, new RefusingEgressPolicy(), NullLogger<SftpRemoteFileClientFactory>.Instance);
+
+        // The file source goes on without it, as far as asking the policy for the address.
+        await Assert.ThrowsAsync<RemoteFileEgressDeniedException>(() => factory.CreateAsync(CreateSource(CreateSftpMetadata()), TestContext.Current.CancellationToken));
+
+        // The resource reports it, also when it still has an older value stored.
+        var metadata = CreateSftpMetadata();
+        metadata.Password = "stored-ciphertext";
+
+        Assert.Equal("No authentication method provided. Please provide a password or private key.", await ReadSftpResourceAsync(CreateResource(metadata), credentialReader));
+    }
+
     [Fact]
     public async Task SftpFactory_AsksTheHostForThePasswordAndTheProxyPassword()
     {
@@ -128,10 +154,15 @@ public sealed class RemoteFileCredentialTests
     [Fact]
     public async Task SftpConnector_RequiresACredentialUnlessTheHostSuppliesIt()
     {
-        var source = CreateSource(CreateSftpMetadata());
+        var metadata = CreateSftpMetadata();
 
         Assert.False((await ValidateAsync(new DataProtectionCredentialReader(_dataProtectionProvider))).Succeeded);
         Assert.True((await ValidateAsync(new RecordingCredentialReader(_ => "from-host"))).Succeeded);
+        Assert.True((await ValidateAsync(new RecordingCredentialReader(_ => throw new HttpRequestException("The secret store is down.")))).Succeeded);
+
+        metadata.Password = "  ";
+
+        Assert.False((await ValidateAsync(new DataProtectionCredentialReader(_dataProtectionProvider))).Succeeded);
 
         async Task<ValidationResultDetails> ValidateAsync(ICredentialReader credentialReader)
         {
@@ -141,7 +172,7 @@ public sealed class RemoteFileCredentialTests
                 credentialReader,
                 NullLogger<SftpIngestionConnector>.Instance);
 
-            await connector.ValidateAsync(source, result, TestContext.Current.CancellationToken);
+            await connector.ValidateAsync(CreateSource(metadata), result, TestContext.Current.CancellationToken);
 
             return result;
         }

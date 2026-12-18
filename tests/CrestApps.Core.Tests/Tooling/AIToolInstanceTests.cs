@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CrestApps.Core.AI;
@@ -784,6 +785,27 @@ public sealed class AIToolInstanceTests
     }
 
     [Theory]
+    [InlineData(typeof(CryptographicException))]
+    [InlineData(typeof(HttpRequestException))]
+    [InlineData(typeof(TaskCanceledException))]
+    public async Task HttpApiRequestToolFunction_SendsNoCredentialWhenTheHostCannotSupplyIt(Type failureType)
+    {
+        var settings = new HttpApiRequestToolSettings
+        {
+            BaseUrl = "https://api.example.com",
+            AuthenticationType = HttpApiRequestAuthenticationType.ApiKey,
+            ApiKey = "stored-ciphertext",
+        };
+        var handler = new CapturingHttpMessageHandler(HttpStatusCode.Unauthorized, "{}");
+
+        await InvokeAsync(settings, CreateOAuthInstance("host-down", settings), handler, new RecordingCredentialReader(_ => throw (Exception)Activator.CreateInstance(failureType)));
+
+        // The API is still called, and answers for itself.
+        Assert.NotNull(handler.LastRequest);
+        Assert.False(handler.LastRequest.Headers.Contains("X-Api-Key"));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task HttpApiRequestToolFunction_WithTheDefaultReader_SendsTheStoredCredential(bool isProtected)
@@ -857,6 +879,30 @@ public sealed class AIToolInstanceTests
         Assert.Contains("client_secret=secret-1", handler.TokenRequestBodies[0]);
         Assert.Equal(expectPersisted, stored.TryGet<HttpApiRequestTokenState>(out _));
         catalog.Verify(c => c.UpdateAsync(It.IsAny<AIToolInstance>(), It.IsAny<CancellationToken>()), expectPersisted ? Times.Once() : Times.Never());
+    }
+
+    [Fact]
+    public async Task HttpApiRequestToolFunction_OAuth2_DoesNotPersistATokenItCannotCheck()
+    {
+        const string tokenEndpoint = "https://login.example.com/token";
+        var handler = new OAuthRoutingHandler(tokenEndpoint, "{\"access_token\":\"tok1\",\"expires_in\":3600}");
+        var settings = CreateOAuthSettings("https://api.example.com", tokenEndpoint);
+        var instance = CreateOAuthInstance("oauth-host-down", settings);
+        var stored = instance.Clone();
+        var catalog = new Mock<ICatalog<AIToolInstance>>();
+        catalog
+            .Setup(c => c.FindByIdAsync("oauth-host-down", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        // The store answers while the token is requested, and is down when the two instances are compared.
+        var reads = 0;
+        var credentialReader = new RecordingCredentialReader(_ => ++reads == 1 ? "secret" : throw new HttpRequestException("The secret store is down."));
+
+        await InvokeAsync(settings, instance, handler, credentialReader, catalog.Object);
+
+        Assert.Equal("tok1", handler.ApiRequests[0].Headers.Authorization!.Parameter);
+        Assert.False(stored.TryGet<HttpApiRequestTokenState>(out _));
+        catalog.Verify(c => c.UpdateAsync(It.IsAny<AIToolInstance>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private static async Task InvokeAsync(
