@@ -3,6 +3,7 @@ using CrestApps.Core.AI.FileSources.FileTransfer;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Sftp.Models;
 using CrestApps.Core.Models;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.AI.Sftp;
@@ -17,18 +18,25 @@ public sealed class SftpIngestionConnector : RemoteFileIngestionConnector
     /// </summary>
     public const string ConnectorName = "Sftp";
 
+    private readonly ICredentialReader _credentialReader;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="SftpIngestionConnector"/> class.
     /// </summary>
     /// <param name="clientFactory">The client factory.</param>
+    /// <param name="credentialReader">The reader of the file source's credentials.</param>
     /// <param name="logger">The logger.</param>
-    public SftpIngestionConnector(SftpRemoteFileClientFactory clientFactory, ILogger<SftpIngestionConnector> logger)
+    public SftpIngestionConnector(
+        SftpRemoteFileClientFactory clientFactory,
+        ICredentialReader credentialReader,
+        ILogger<SftpIngestionConnector> logger)
         : base(clientFactory, logger)
     {
+        _credentialReader = credentialReader;
     }
 
     /// <inheritdoc />
-    public override ValueTask ValidateAsync(IngestionSource settings, ValidationResultDetails result, CancellationToken cancellationToken = default)
+    public override async ValueTask ValidateAsync(IngestionSource settings, ValidationResultDetails result, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(result);
@@ -45,13 +53,19 @@ public sealed class SftpIngestionConnector : RemoteFileIngestionConnector
             result.Fail(new ValidationResult("A user name is required.", [nameof(SftpConnectionMetadata.Username)]));
         }
 
-        if (string.IsNullOrWhiteSpace(metadata.Password) && string.IsNullOrWhiteSpace(metadata.PrivateKey))
+        if (!await HasCredentialAsync(settings, nameof(metadata.Password), metadata.Password, cancellationToken) &&
+            !await HasCredentialAsync(settings, nameof(metadata.PrivateKey), metadata.PrivateKey, cancellationToken))
         {
             result.Fail(new ValidationResult(
                 "Either a password or a private key is required.",
                 [nameof(SftpConnectionMetadata.Password)]));
         }
+    }
 
-        return ValueTask.CompletedTask;
+    private ValueTask<bool> HasCredentialAsync(IngestionSource settings, string name, string storedValue, CancellationToken cancellationToken)
+    {
+        return _credentialReader.HasCredentialAsync(
+            new CredentialContext(settings, name, storedValue, SftpResourceConstants.DataProtectionPurpose),
+            cancellationToken);
     }
 }

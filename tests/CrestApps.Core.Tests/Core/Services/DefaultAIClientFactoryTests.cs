@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Resilience;
 using CrestApps.Core.AI.Services;
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -147,7 +148,7 @@ public sealed class DefaultAIClientFactoryTests
         return new DefaultAIClientFactory(
             [provider],
             [],
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             services,
             Mock.Of<IAIProviderConnectionStore>());
     }

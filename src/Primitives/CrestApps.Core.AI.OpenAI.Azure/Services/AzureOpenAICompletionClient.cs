@@ -14,8 +14,8 @@ using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Extensions;
 using CrestApps.Core.Infrastructure;
+using CrestApps.Core.Security;
 using CrestApps.Core.Templates.Services;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -37,7 +37,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
     private readonly IEnumerable<IAIProviderConnectionHandler> _connectionHandlers;
     private readonly DefaultAIOptions _defaultOptions;
     private readonly IAIProviderConnectionStore _connectionStore;
-    private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
     private readonly AzureClientOptions _azureClientOptions;
     private readonly IAIClientFactory _clientFactory;
     private readonly IHttpClientFactory _httpClientFactory;
@@ -55,7 +55,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
     /// <param name="aiTemplateService">The ai template service.</param>
     /// <param name="deploymentManager">The deployment manager.</param>
     /// <param name="connectionStore">The connection store.</param>
-    /// <param name="dataProtectionProvider">The data protection provider.</param>
+    /// <param name="credentialReader">The reader of the API key a deployment with its own connection uses.</param>
     /// <param name="azureClientOptions">The azure client options.</param>
     /// <param name="clientFactory">The AI client factory, used for requests that go to the Responses API.</param>
     /// <param name="httpClientFactory">The factory of the <see cref="AzureOpenAIConstants.HttpClientName"/> client the SDK client sends its requests through.</param>
@@ -69,7 +69,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         ITemplateService aiTemplateService,
         IAIDeploymentManager deploymentManager,
         IAIProviderConnectionStore connectionStore,
-        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader,
         IOptionsSnapshot<AzureClientOptions> azureClientOptions,
         IAIClientFactory clientFactory,
         IHttpClientFactory httpClientFactory,
@@ -82,7 +82,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         _connectionHandlers = connectionHandlers;
         _defaultOptions = defaultOptions;
         _connectionStore = connectionStore;
-        _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
         _azureClientOptions = azureClientOptions.Value;
         _clientFactory = clientFactory;
         _httpClientFactory = httpClientFactory;
@@ -917,7 +917,7 @@ omit optional fields, or split the operation into multiple smaller calls.
             return AIProviderConnectionEntryFactory.Create(connection, _connectionHandlers);
         }
 
-        return AIDeploymentConnectionEntryFactory.Create(deployment, _dataProtectionProvider);
+        return await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, _credentialReader);
     }
 
     private AzureOpenAIClient GetChatClient(AIProviderConnectionEntry connection)

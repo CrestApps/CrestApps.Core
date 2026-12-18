@@ -198,6 +198,7 @@ public static class ServiceCollectionExtensions
             .AddCoreAITemplating()
             .AddCoreIndexingServices()
             .AddCoreServices()
+            .AddCoreCredentialReader()
             .AddOptions<AIProviderConnectionCatalogOptions>().Services
             .AddOptions<AIDeploymentCatalogOptions>().Services
             .AddScoped<IAIClientFactory, DefaultAIClientFactory>()

@@ -9,6 +9,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Sftp;
 using CrestApps.Core.AI.Sftp.Handlers;
 using CrestApps.Core.AI.Sftp.Models;
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -76,7 +77,7 @@ public sealed class SftpFtpHardeningTests
     [Fact]
     public async Task SftpFactory_FailsClosedWhenNoHostKeyFingerprintIsConfigured()
     {
-        var factory = new SftpRemoteFileClientFactory(new EphemeralDataProtectionProvider(), new DefaultRemoteFileEgressPolicy(), NullLogger<SftpRemoteFileClientFactory>.Instance);
+        var factory = new SftpRemoteFileClientFactory(new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()), new DefaultRemoteFileEgressPolicy(), NullLogger<SftpRemoteFileClientFactory>.Instance);
         var source = new FileSource { ItemId = "source-1" };
         source.Put(new SftpConnectionMetadata { Host = "127.0.0.1", Port = 1, Username = "user", Password = "x" });
 
@@ -88,7 +89,7 @@ public sealed class SftpFtpHardeningTests
     [Fact]
     public async Task SftpResourceHandler_FailsClosedWhenNoHostKeyFingerprintIsConfigured()
     {
-        var handler = new SftpResourceTypeHandler(new EphemeralDataProtectionProvider(), new DefaultRemoteFileEgressPolicy(), NullLogger<SftpResourceTypeHandler>.Instance);
+        var handler = new SftpResourceTypeHandler(new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()), new DefaultRemoteFileEgressPolicy(), NullLogger<SftpResourceTypeHandler>.Instance);
         var resource = CreateResource(new SftpConnectionMetadata { Host = "127.0.0.1", Port = 1, Username = "user", Password = "x" });
 
         var result = await handler.ReadAsync(resource, new Dictionary<string, string>(), TestContext.Current.CancellationToken);
@@ -140,7 +141,7 @@ public sealed class SftpFtpHardeningTests
     public async Task FtpResourceHandler_RefusesToAcceptAnyCertificateWhenTheHostDidNotAllowIt()
     {
         var handler = new FtpResourceTypeHandler(
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             Options.Create(new FtpOptions { AllowAnyCertificate = false }),
             new DefaultRemoteFileEgressPolicy(),
             NullLogger<FtpResourceTypeHandler>.Instance);
@@ -196,7 +197,7 @@ public sealed class SftpFtpHardeningTests
     public async Task FtpFactory_AllowsUnencryptedCredentialsWhenTheHostAllowedThem()
     {
         var factory = new FtpRemoteFileClientFactory(
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             Options.Create(new FtpOptions { AllowUnencrypted = true }),
             new DefaultRemoteFileEgressPolicy(),
             NullLogger<FtpRemoteFileClientFactory>.Instance);
@@ -226,7 +227,7 @@ public sealed class SftpFtpHardeningTests
     public async Task FtpResourceHandler_RefusesCredentialsOverAnUnencryptedConnection()
     {
         var handler = new FtpResourceTypeHandler(
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             Options.Create(new FtpOptions()),
             new DefaultRemoteFileEgressPolicy(),
             NullLogger<FtpResourceTypeHandler>.Instance);
@@ -247,7 +248,7 @@ public sealed class SftpFtpHardeningTests
     private static FtpRemoteFileClientFactory CreateFtpFactory(bool allowAnyCertificate)
     {
         return new FtpRemoteFileClientFactory(
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             Options.Create(new FtpOptions { AllowAnyCertificate = allowAnyCertificate }),
             new DefaultRemoteFileEgressPolicy(),
             NullLogger<FtpRemoteFileClientFactory>.Instance);

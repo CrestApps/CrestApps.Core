@@ -1,11 +1,15 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tooling.Instances;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -745,6 +749,183 @@ public sealed class AIToolInstanceTests
         {
             Assert.False(stored.TryGet<HttpApiRequestTokenState>(out _));
         }
+    }
+
+    [Theory]
+    [InlineData(HttpApiRequestAuthenticationType.ApiKey, nameof(HttpApiRequestToolSettings.ApiKey))]
+    [InlineData(HttpApiRequestAuthenticationType.Bearer, nameof(HttpApiRequestToolSettings.BearerToken))]
+    [InlineData(HttpApiRequestAuthenticationType.Basic, nameof(HttpApiRequestToolSettings.Password))]
+    public async Task HttpApiRequestToolFunction_AsksTheHostForACredentialThatIsNotStored(HttpApiRequestAuthenticationType authenticationType, string credentialName)
+    {
+        var settings = new HttpApiRequestToolSettings
+        {
+            BaseUrl = "https://api.example.com",
+            AuthenticationType = authenticationType,
+            Username = "user",
+        };
+        var instance = CreateOAuthInstance("host-credential", settings);
+        var credentialReader = new RecordingCredentialReader(_ => "from-host");
+        var handler = new CapturingHttpMessageHandler(HttpStatusCode.OK, "{}");
+
+        await InvokeAsync(settings, instance, handler, credentialReader);
+
+        var sent = authenticationType switch
+        {
+            HttpApiRequestAuthenticationType.ApiKey => Assert.Single(handler.LastRequest.Headers.GetValues("X-Api-Key")),
+            HttpApiRequestAuthenticationType.Bearer => handler.LastRequest.Headers.Authorization!.Parameter,
+            _ => Encoding.UTF8.GetString(Convert.FromBase64String(handler.LastRequest.Headers.Authorization!.Parameter!)).Split(':')[1],
+        };
+
+        Assert.Equal("from-host", sent);
+
+        var context = Assert.Single(credentialReader.Contexts);
+        Assert.Same(instance, context.Owner);
+        Assert.Equal(credentialName, context.Name);
+        Assert.Equal(HttpApiRequestToolConstants.DataProtectionPurpose, context.DataProtectionPurpose);
+    }
+
+    [Theory]
+    [InlineData(typeof(CryptographicException))]
+    [InlineData(typeof(HttpRequestException))]
+    [InlineData(typeof(TaskCanceledException))]
+    public async Task HttpApiRequestToolFunction_SendsNoCredentialWhenTheHostCannotSupplyIt(Type failureType)
+    {
+        var settings = new HttpApiRequestToolSettings
+        {
+            BaseUrl = "https://api.example.com",
+            AuthenticationType = HttpApiRequestAuthenticationType.ApiKey,
+            ApiKey = "stored-ciphertext",
+        };
+        var handler = new CapturingHttpMessageHandler(HttpStatusCode.Unauthorized, "{}");
+
+        await InvokeAsync(settings, CreateOAuthInstance("host-down", settings), handler, new RecordingCredentialReader(_ => throw (Exception)Activator.CreateInstance(failureType)));
+
+        // The API is still called, and answers for itself.
+        Assert.NotNull(handler.LastRequest);
+        Assert.False(handler.LastRequest.Headers.Contains("X-Api-Key"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HttpApiRequestToolFunction_WithTheDefaultReader_SendsTheStoredCredential(bool isProtected)
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var settings = new HttpApiRequestToolSettings
+        {
+            BaseUrl = "https://api.example.com",
+            AuthenticationType = HttpApiRequestAuthenticationType.ApiKey,
+            ApiKey = isProtected
+                ? dataProtectionProvider.CreateProtector(HttpApiRequestToolConstants.DataProtectionPurpose).Protect("stored-key")
+                : "stored-key",
+        };
+        var handler = new CapturingHttpMessageHandler(HttpStatusCode.OK, "{}");
+
+        await InvokeAsync(settings, CreateOAuthInstance("stored-credential", settings), handler, new DataProtectionCredentialReader(dataProtectionProvider));
+
+        Assert.Equal("stored-key", Assert.Single(handler.LastRequest.Headers.GetValues("X-Api-Key")));
+    }
+
+    [Fact]
+    public async Task HttpApiRequestToolFunction_OAuth2_RequestsANewTokenOnceTheHostDroppedTheCachedOne()
+    {
+        const string tokenEndpoint = "https://login.example.com/token";
+        var handler = new OAuthRoutingHandler(tokenEndpoint, "{\"access_token\":\"tok1\",\"expires_in\":3600}", "{\"access_token\":\"tok2\",\"expires_in\":3600}");
+        var settings = CreateOAuthSettings("https://api.example.com", tokenEndpoint);
+        settings.ClientSecret = null;
+        var instance = CreateOAuthInstance("oauth-host", settings);
+        var secret = "first-secret";
+        var credentialReader = new RecordingCredentialReader(context => context.Name == nameof(HttpApiRequestToolSettings.ClientSecret) ? secret : null);
+
+        await InvokeAsync(settings, instance, handler, credentialReader);
+
+        // The settings don't change when the host uses another secret, so the host drops the token itself.
+        secret = "second-secret";
+        instance.Remove<HttpApiRequestTokenState>();
+
+        await InvokeAsync(settings, instance, handler, credentialReader);
+
+        Assert.Equal(["tok1", "tok2"], handler.ApiRequests.Select(request => request.Headers.Authorization!.Parameter));
+        Assert.Contains("client_secret=first-secret", handler.TokenRequestBodies[0]);
+        Assert.Contains("client_secret=second-secret", handler.TokenRequestBodies[1]);
+    }
+
+    [Theory]
+    [InlineData("secret-1", true)]
+    [InlineData("secret-2", false)]
+    public async Task HttpApiRequestToolFunction_OAuth2_OnlyPersistsATokenIssuedForTheSecretTheInstanceUsesNow(string currentReference, bool expectPersisted)
+    {
+        const string tokenEndpoint = "https://login.example.com/token";
+        var handler = new OAuthRoutingHandler(tokenEndpoint, "{\"access_token\":\"tok1\",\"expires_in\":3600}");
+        var settings = CreateOAuthSettings("https://api.example.com", tokenEndpoint);
+        settings.ClientSecret = null;
+        var instance = CreateOAuthInstance("oauth-host-race", settings);
+        instance.Put("Reference", "secret-1");
+
+        // Someone picked the secret again while the token was requested; the settings themselves are the same.
+        var stored = instance.Clone();
+        stored.Put("Reference", currentReference);
+
+        var catalog = new Mock<ICatalog<AIToolInstance>>();
+        catalog
+            .Setup(c => c.FindByIdAsync("oauth-host-race", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        var credentialReader = new RecordingCredentialReader(context =>
+            context.Name == nameof(HttpApiRequestToolSettings.ClientSecret) ? context.Owner.Get<string>("Reference") : null);
+
+        await InvokeAsync(settings, instance, handler, credentialReader, catalog.Object);
+
+        Assert.Contains("client_secret=secret-1", handler.TokenRequestBodies[0]);
+        Assert.Equal(expectPersisted, stored.TryGet<HttpApiRequestTokenState>(out _));
+        catalog.Verify(c => c.UpdateAsync(It.IsAny<AIToolInstance>(), It.IsAny<CancellationToken>()), expectPersisted ? Times.Once() : Times.Never());
+    }
+
+    [Fact]
+    public async Task HttpApiRequestToolFunction_OAuth2_DoesNotPersistATokenItCannotCheck()
+    {
+        const string tokenEndpoint = "https://login.example.com/token";
+        var handler = new OAuthRoutingHandler(tokenEndpoint, "{\"access_token\":\"tok1\",\"expires_in\":3600}");
+        var settings = CreateOAuthSettings("https://api.example.com", tokenEndpoint);
+        var instance = CreateOAuthInstance("oauth-host-down", settings);
+        var stored = instance.Clone();
+        var catalog = new Mock<ICatalog<AIToolInstance>>();
+        catalog
+            .Setup(c => c.FindByIdAsync("oauth-host-down", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        // The store answers while the token is requested, and is down when the two instances are compared.
+        var reads = 0;
+        var credentialReader = new RecordingCredentialReader(_ => ++reads == 1 ? "secret" : throw new HttpRequestException("The secret store is down."));
+
+        await InvokeAsync(settings, instance, handler, credentialReader, catalog.Object);
+
+        Assert.Equal("tok1", handler.ApiRequests[0].Headers.Authorization!.Parameter);
+        Assert.False(stored.TryGet<HttpApiRequestTokenState>(out _));
+        catalog.Verify(c => c.UpdateAsync(It.IsAny<AIToolInstance>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static async Task InvokeAsync(
+        HttpApiRequestToolSettings settings,
+        AIToolInstance instance,
+        HttpMessageHandler handler,
+        ICredentialReader credentialReader,
+        ICatalog<AIToolInstance> catalog = null)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IHttpClientFactory>(new StubHttpClientFactory(handler));
+        services.AddSingleton(credentialReader);
+
+        if (catalog is not null)
+        {
+            services.AddSingleton(catalog);
+        }
+
+        using var provider = services.BuildServiceProvider();
+        var function = new HttpApiRequestToolFunction("http_tool", "Calls an API.", settings, instance);
+
+        await function.InvokeAsync(new AIFunctionArguments { Services = provider }, TestContext.Current.CancellationToken);
     }
 
     private static HttpApiRequestToolSettings CreateOAuthSettings(string baseUrl, string tokenEndpoint)

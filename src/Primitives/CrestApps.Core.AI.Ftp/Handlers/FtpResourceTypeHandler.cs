@@ -2,8 +2,9 @@ using System.Net;
 using CrestApps.Core.AI.FileSources.FileTransfer;
 using CrestApps.Core.AI.Ftp.Models;
 using CrestApps.Core.AI.Mcp;
+using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.Security;
 using FluentFTP;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -17,7 +18,7 @@ namespace CrestApps.Core.AI.Ftp.Handlers;
 /// </summary>
 public sealed class FtpResourceTypeHandler : RemoteFileResourceHandlerBase<FtpConnectionMetadata>
 {
-    private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
     private readonly IOptions<FtpOptions> _options;
     private readonly IRemoteFileEgressPolicy _egressPolicy;
     private readonly ILogger<FtpResourceTypeHandler> _logger;
@@ -25,18 +26,18 @@ public sealed class FtpResourceTypeHandler : RemoteFileResourceHandlerBase<FtpCo
     /// <summary>
     /// Initializes a new instance of the <see cref="FtpResourceTypeHandler"/> class.
     /// </summary>
-    /// <param name="dataProtectionProvider">The data protection provider.</param>
+    /// <param name="credentialReader">The reader of the resource's password.</param>
     /// <param name="options">The host-level FTP options.</param>
     /// <param name="egressPolicy">The policy that resolves and checks the server's address.</param>
     /// <param name="logger">The logger.</param>
     public FtpResourceTypeHandler(
-        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader,
         IOptions<FtpOptions> options,
         IRemoteFileEgressPolicy egressPolicy,
         ILogger<FtpResourceTypeHandler> logger)
         : base(FtpResourceConstants.Type, logger)
     {
-        _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
         _options = options;
         _egressPolicy = egressPolicy;
         _logger = logger;
@@ -68,21 +69,16 @@ public sealed class FtpResourceTypeHandler : RemoteFileResourceHandlerBase<FtpCo
     }
 
     /// <inheritdoc />
-    protected override async Task DownloadAsync(FtpConnectionMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken)
+    protected override async Task DownloadAsync(McpResource resource, FtpConnectionMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken)
     {
-        string password = null;
-
-        if (!string.IsNullOrEmpty(metadata.Password))
-        {
-            try
-            {
-                password = _dataProtectionProvider.CreateProtector(FtpResourceConstants.DataProtectionPurpose).Unprotect(metadata.Password);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to unprotect the FTP password for host {Host}", host);
-            }
-        }
+        var password = string.IsNullOrEmpty(metadata.Username)
+            ? null
+            : await _credentialReader.ReadOrNullAsync(
+                new CredentialContext(resource, nameof(metadata.Password), metadata.Password, FtpResourceConstants.DataProtectionPurpose),
+                _logger,
+                "Failed to unprotect the FTP password for host {Host}",
+                [host],
+                cancellationToken);
 
         using var client = await PinnedAddressFtpClient.CreateAsync(host, metadata.Port ?? 21, _egressPolicy, cancellationToken);
 

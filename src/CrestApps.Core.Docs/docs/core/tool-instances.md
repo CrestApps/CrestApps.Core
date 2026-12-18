@@ -137,7 +137,7 @@ var stored = protector.Protect(userSuppliedSecret);      // when saving
 var secret = protector.Unprotect(stored);                // inside the tool
 ```
 
-The built-in HTTP tool follows this pattern: on edit, a blank secret reuses the previously stored value, and `Unprotect` tolerates config-seeded plain values.
+The built-in HTTP tool follows this pattern: on edit, a blank secret reuses the previously stored value, and a config-seeded plain value is used as it is. The HTTP and Algolia tools read their credentials through [`ICredentialReader`](core-services.md#credentials-a-record-uses), so a host can supply them from somewhere else, such as a secret store.
 
 ## Registering a Source
 
@@ -432,7 +432,9 @@ When an instance uses `AuthenticationType = OAuth2`, the tool obtains an access 
 
 1. Before each request the tool reads the cached `HttpApiRequestTokenState` from the instance (via `TryGet`). The state records the `BaseUrl` and `TokenEndpoint` its tokens were issued for, and the tool ignores a state whose addresses differ from the instance's current settings (or that has none recorded): an access token is never sent to another host, and a refresh token is never posted to another token endpoint. If a matching, non-expired access token is present, it is reused.
 2. Otherwise it requests a new token. If a refresh token was previously stored, it first tries `grant_type=refresh_token`. Otherwise, when a `Username` is configured it uses the resource-owner `grant_type=password` (sending `Username` / `Password`); when no username is configured it falls back to `grant_type=client_credentials` using `ClientId` / `ClientSecret` / `Scope`. When every token request fails, the request goes out without a token; an expired cached token is never sent.
-3. The returned access token, refresh token, token type, expiry, and the two addresses are data-protected (the tokens) and persisted back onto the instance with `Put(...)`, then saved through the catalog so the cache survives across requests and restarts. Before saving, the tool reads the stored instance again: when it was deleted, or when a setting the token depends on (`AuthenticationType`, `BaseUrl`, `TokenEndpoint`, `ClientId`, `ClientSecret`, `Username`, `Password` or `Scope`) changed while the call ran, nothing is saved. Otherwise the state is written onto the stored instance, so an edit saved during the call is kept.
+3. The returned access token, refresh token, token type, expiry, and the two addresses are data-protected (the tokens) and persisted back onto the instance with `Put(...)`, then saved through the catalog so the cache survives across requests and restarts. Before saving, the tool reads the stored instance again: when it was deleted, or when a setting the token depends on (`AuthenticationType`, `BaseUrl`, `TokenEndpoint`, `ClientId`, `ClientSecret`, `Username`, `Password` or `Scope`) changed while the call ran, nothing is saved. The same goes for a client secret or password that a host supplies with its own `ICredentialReader`. Otherwise the state is written onto the stored instance, so an edit saved during the call is kept.
+
+A host that lets a user pick another secret for an instance drops the cached token with `instance.Remove<HttpApiRequestTokenState>()` when it saves, because the settings the tool compares don't change.
 
 The access and refresh tokens are protected at rest with the same `HttpApiRequestToolConstants.DataProtectionPurpose` purpose as the other credentials. Because the cache lives on the `AIToolInstance` itself, each instance maintains its own independent token, and no token is ever exposed to the model.
 

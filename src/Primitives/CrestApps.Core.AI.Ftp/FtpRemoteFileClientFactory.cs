@@ -2,8 +2,8 @@ using System.Net;
 using CrestApps.Core.AI.FileSources.FileTransfer;
 using CrestApps.Core.AI.Ftp.Models;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.Security;
 using FluentFTP;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -14,7 +14,7 @@ namespace CrestApps.Core.AI.Ftp;
 /// </summary>
 public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
 {
-    private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
     private readonly IOptions<FtpOptions> _options;
     private readonly IRemoteFileEgressPolicy _egressPolicy;
     private readonly ILogger<FtpRemoteFileClientFactory> _logger;
@@ -22,17 +22,17 @@ public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
     /// <summary>
     /// Initializes a new instance of the <see cref="FtpRemoteFileClientFactory"/> class.
     /// </summary>
-    /// <param name="dataProtectionProvider">The data protection provider the password was encrypted with.</param>
+    /// <param name="credentialReader">The reader of the file source's password.</param>
     /// <param name="options">The host-level FTP options.</param>
     /// <param name="egressPolicy">The policy that resolves and checks the server's address.</param>
     /// <param name="logger">The logger.</param>
     public FtpRemoteFileClientFactory(
-        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader,
         IOptions<FtpOptions> options,
         IRemoteFileEgressPolicy egressPolicy,
         ILogger<FtpRemoteFileClientFactory> logger)
     {
-        _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
         _options = options;
         _egressPolicy = egressPolicy;
         _logger = logger;
@@ -57,6 +57,15 @@ public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
             throw new InvalidOperationException(violation);
         }
 
+        var password = string.IsNullOrEmpty(metadata.Username)
+            ? null
+            : await _credentialReader.ReadOrNullAsync(
+                new CredentialContext(source, nameof(metadata.Password), metadata.Password, FtpResourceConstants.DataProtectionPurpose),
+                _logger,
+                "Failed to decrypt the FTP password for file source '{FileSourceId}'.",
+                [source.ItemId],
+                cancellationToken);
+
         var client = await PinnedAddressFtpClient.CreateAsync(metadata.Host, metadata.Port ?? 21, _egressPolicy, cancellationToken);
 
         if (!string.IsNullOrEmpty(metadata.Username))
@@ -64,7 +73,7 @@ public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
             client.Credentials = new NetworkCredential
             {
                 UserName = metadata.Username,
-                Password = Unprotect(metadata.Password, source.ItemId),
+                Password = password,
             };
         }
 
@@ -109,24 +118,5 @@ public sealed class FtpRemoteFileClientFactory : IRemoteFileClientFactory
         }
 
         return new FtpRemoteFileClient(client, metadata.MaxFileBytes is > 0 ? metadata.MaxFileBytes.Value : RemoteFileLimits.DefaultMaxFileBytes);
-    }
-
-    private string Unprotect(string value, string sourceId)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return null;
-        }
-
-        try
-        {
-            return _dataProtectionProvider.CreateProtector(FtpResourceConstants.DataProtectionPurpose).Unprotect(value);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to decrypt the FTP password for file source '{FileSourceId}'.", sourceId);
-
-            return null;
-        }
     }
 }

@@ -104,6 +104,21 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
+    /// Adds the default <see cref="ICredentialReader"/>, which reads the credentials stored with a record with Data
+    /// Protection. A host that keeps credentials somewhere else registers its own, before or after this call.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    public static IServiceCollection AddCoreCredentialReader(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddDataProtection();
+        services.TryAddScoped<ICredentialReader, DataProtectionCredentialReader>();
+
+        return services;
+    }
+
+    /// <summary>
     /// Adds catalog managers.
     /// </summary>
     /// <param name="services">The service collection.</param>

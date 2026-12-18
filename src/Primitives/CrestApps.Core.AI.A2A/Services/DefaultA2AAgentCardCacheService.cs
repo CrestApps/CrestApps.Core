@@ -68,7 +68,7 @@ internal sealed class DefaultA2AAgentCardCacheService : IA2AAgentCardCacheServic
                 var authService = _httpContextAccessor.HttpContext?.RequestServices.GetService<IA2AConnectionAuthService>();
                 if (authService is not null)
                 {
-                    await authService.ConfigureHttpClientAsync(httpClient, metadata, cancellationToken);
+                    await authService.ConfigureHttpClientAsync(httpClient, connection, metadata, cancellationToken);
                 }
             }
 

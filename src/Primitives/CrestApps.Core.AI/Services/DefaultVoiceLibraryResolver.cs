@@ -1,7 +1,7 @@
 using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Speech;
-using Microsoft.AspNetCore.DataProtection;
+using CrestApps.Core.Security;
 
 namespace CrestApps.Core.AI.Services;
 
@@ -13,24 +13,24 @@ public sealed class DefaultVoiceLibraryResolver : IVoiceLibraryResolver
     private readonly IEnumerable<IVoiceLibraryProvider> _libraryProviders;
     private readonly IEnumerable<IAIProviderConnectionHandler> _connectionHandlers;
     private readonly IAIProviderConnectionStore _connectionCatalog;
-    private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultVoiceLibraryResolver"/> class.
     /// </summary>
     /// <param name="libraryProviders">The registered voice library providers.</param>
     /// <param name="connectionHandlers">The connection handlers.</param>
-    /// <param name="dataProtectionProvider">The data protection provider.</param>
+    /// <param name="credentialReader">The reader of the API key a deployment with its own connection uses.</param>
     /// <param name="connectionCatalog">The connection store.</param>
     public DefaultVoiceLibraryResolver(
         IEnumerable<IVoiceLibraryProvider> libraryProviders,
         IEnumerable<IAIProviderConnectionHandler> connectionHandlers,
-        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader,
         IAIProviderConnectionStore connectionCatalog)
     {
         _libraryProviders = libraryProviders;
         _connectionHandlers = connectionHandlers;
-        _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
         _connectionCatalog = connectionCatalog;
     }
 
@@ -65,6 +65,6 @@ public sealed class DefaultVoiceLibraryResolver : IVoiceLibraryResolver
                 $"Unable to find connection '{deployment.ConnectionName}' for provider '{deployment.ClientName}'.");
         }
 
-        return AIDeploymentConnectionEntryFactory.Create(deployment, _dataProtectionProvider);
+        return await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, _credentialReader);
     }
 }

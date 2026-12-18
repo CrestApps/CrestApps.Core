@@ -403,6 +403,10 @@ public interface IA2AConnectionAuthService
 }
 ```
 
+Both methods also have an overload that takes the `A2AConnection` before its metadata. The framework calls that one, so a
+host can tell whose credentials are read. By default it calls the method above, so a custom service only implements the
+two methods shown.
+
 ### Supported Authentication Types
 
 Authentication metadata is stored in `A2AConnectionMetadata`:
@@ -456,6 +460,9 @@ public sealed class A2AConnectionMetadata
 ### Credential Protection
 
 All sensitive fields (API keys, passwords, secrets, private keys, certificates) are encrypted using ASP.NET Core Data Protection with the purpose string `"A2AClientConnection"`. The `DefaultA2AConnectionAuthService` automatically decrypts values before use.
+
+A host that keeps credentials somewhere else, such as in a secret store, supplies them with its own
+[`ICredentialReader`](../core/core-services.md#credentials-a-record-uses).
 
 OAuth2 tokens are cached in `IMemoryCache` with a TTL based on the token's `expires_in` minus a 60-second buffer.
 

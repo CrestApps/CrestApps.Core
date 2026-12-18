@@ -16,7 +16,9 @@ using CrestApps.Core.Infrastructure.Indexing;
 using CrestApps.Core.Infrastructure.Indexing.DataSources;
 using CrestApps.Core.Infrastructure.Indexing.Models;
 using CrestApps.Core.Models;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -535,6 +537,71 @@ public sealed class CatalogEntryHandlerPopulationTests
         Assert.Contains(validatingContext.Result.Errors, error => error.MemberNames.Contains(nameof(SearchIndexProfile.Name)));
     }
 
+    [Theory]
+    [InlineData(ClientAuthenticationType.ApiKey, nameof(SseMcpConnectionMetadata.ApiKey))]
+    [InlineData(ClientAuthenticationType.Basic, nameof(SseMcpConnectionMetadata.BasicPassword))]
+    [InlineData(ClientAuthenticationType.OAuth2ClientCredentials, nameof(SseMcpConnectionMetadata.OAuth2ClientSecret))]
+    [InlineData(ClientAuthenticationType.OAuth2PrivateKeyJwt, nameof(SseMcpConnectionMetadata.OAuth2PrivateKey))]
+    [InlineData(ClientAuthenticationType.OAuth2Mtls, nameof(SseMcpConnectionMetadata.OAuth2ClientCertificate))]
+    public async Task SseMcpConnectionSettingsHandler_RequiresACredentialUnlessTheHostSuppliesIt(ClientAuthenticationType authenticationType, string credentialName)
+    {
+        var connection = new McpConnection { DisplayText = "Server", Source = McpConstants.TransportTypes.Sse };
+        connection.Put(new SseMcpConnectionMetadata
+        {
+            Endpoint = new Uri("https://example.test/sse"),
+            AuthenticationType = authenticationType,
+            BasicUsername = "user",
+            OAuth2TokenEndpoint = "https://login.example.test/token",
+            OAuth2ClientId = "client",
+        });
+
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var withoutCredential = new ValidatingContext<McpConnection>(connection);
+        await CreateHandler(new DataProtectionCredentialReader(dataProtectionProvider)).ValidatingAsync(withoutCredential, CancellationToken);
+
+        Assert.Equal([credentialName], Assert.Single(withoutCredential.Result.Errors).MemberNames);
+
+        var credentialReader = new RecordingCredentialReader(_ => "from-host");
+        var withHostCredential = new ValidatingContext<McpConnection>(connection);
+        await CreateHandler(credentialReader).ValidatingAsync(withHostCredential, CancellationToken);
+
+        Assert.True(withHostCredential.Result.Succeeded);
+
+        var context = Assert.Single(credentialReader.Contexts);
+        Assert.Same(connection, context.Owner);
+        Assert.Equal(credentialName, context.Name);
+        Assert.Equal(McpConstants.DataProtectionPurpose, context.DataProtectionPurpose);
+
+        SseMcpConnectionSettingsHandler CreateHandler(ICredentialReader reader)
+            => new(CreateHttpContextAccessor(), TimeProvider.System, dataProtectionProvider, reader);
+    }
+
+    [Fact]
+    public async Task SseMcpConnectionSettingsHandler_RefusesABlankCredential_ButNotOneTheHostCannotReadNow()
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+
+        Assert.False((await ValidateAsync("  ", new DataProtectionCredentialReader(dataProtectionProvider))).Succeeded);
+        Assert.True((await ValidateAsync(null, new RecordingCredentialReader(_ => throw new HttpRequestException("The secret store is down.")))).Succeeded);
+
+        async Task<ValidationResultDetails> ValidateAsync(string apiKey, ICredentialReader credentialReader)
+        {
+            var connection = new McpConnection { DisplayText = "Server", Source = McpConstants.TransportTypes.Sse };
+            connection.Put(new SseMcpConnectionMetadata
+            {
+                Endpoint = new Uri("https://example.test/sse"),
+                AuthenticationType = ClientAuthenticationType.ApiKey,
+                ApiKey = apiKey,
+            });
+
+            var context = new ValidatingContext<McpConnection>(connection);
+            await new SseMcpConnectionSettingsHandler(CreateHttpContextAccessor(), TimeProvider.System, dataProtectionProvider, credentialReader)
+                .ValidatingAsync(context, CancellationToken);
+
+            return context.Result;
+        }
+    }
+
     [Fact]
     public async Task SseMcpConnectionSettingsHandler_MapsAndProtectsSensitiveFields()
     {
@@ -542,7 +609,8 @@ public sealed class CatalogEntryHandlerPopulationTests
         var handler = new SseMcpConnectionSettingsHandler(
             CreateHttpContextAccessor(),
             new StubTimeProvider(new DateTimeOffset(2026, 4, 27, 21, 0, 0, TimeSpan.Zero)),
-            dataProtectionProvider);
+            dataProtectionProvider,
+            new DataProtectionCredentialReader(dataProtectionProvider));
         var connection = new McpConnection();
         JsonObject data = new()
         {

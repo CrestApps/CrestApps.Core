@@ -4,6 +4,8 @@ using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Services;
+using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
@@ -331,12 +333,28 @@ public sealed class SseClientTransportProviderTests
         return connection;
     }
 
-    private static SseClientTransportProvider CreateProvider(IOAuth2TokenService tokenService = null)
+    [Fact]
+    public async Task GetAsync_AsksTheHostForTheConnectionsApiKey()
     {
-        var dataProtectionProvider = new PassthroughDataProtectionProvider();
+        var connection = CreateConnection(ClientAuthenticationType.ApiKey);
+        var credentialReader = new RecordingCredentialReader(_ => "key-from-host");
+
+        var headers = await GetHeadersAsync(CreateProvider(credentialReader: credentialReader), connection);
+
+        Assert.Equal("key-from-host", headers["Authorization"]);
+
+        var context = Assert.Single(credentialReader.Contexts);
+        Assert.Same(connection, context.Owner);
+        Assert.Equal(nameof(SseMcpConnectionMetadata.ApiKey), context.Name);
+        Assert.Equal(McpConstants.DataProtectionPurpose, context.DataProtectionPurpose);
+    }
+
+    private static SseClientTransportProvider CreateProvider(IOAuth2TokenService tokenService = null, ICredentialReader credentialReader = null)
+    {
+        credentialReader ??= new DataProtectionCredentialReader(new PassthroughDataProtectionProvider());
         tokenService ??= Mock.Of<IOAuth2TokenService>();
         var logger = NullLogger<DefaultConnectionAuthHeaderBuilder>.Instance;
-        var authHeaderBuilder = new DefaultConnectionAuthHeaderBuilder(dataProtectionProvider, tokenService, logger);
+        var authHeaderBuilder = new DefaultConnectionAuthHeaderBuilder(credentialReader, tokenService, logger);
 
         return new SseClientTransportProvider(authHeaderBuilder);
     }

@@ -113,7 +113,7 @@ public sealed class SseMcpConnectionMetadata
 }
 ```
 
-The transport provider reads this metadata from the `McpConnection` and builds the appropriate HTTP headers before opening the SSE stream. Credentials stored via Data Protection are decrypted at connection time.
+The transport provider reads this metadata from the `McpConnection` and builds the appropriate HTTP headers before opening the SSE stream. Credentials stored via Data Protection are decrypted at connection time. A host that keeps them somewhere else, such as in a secret store, supplies them with its own [`ICredentialReader`](../core/core-services.md#credentials-a-record-uses).
 
 ### StdIO (Standard I/O)
 

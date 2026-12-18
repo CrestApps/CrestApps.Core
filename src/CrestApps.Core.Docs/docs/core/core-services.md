@@ -255,3 +255,93 @@ controls, which don't need them to outlive the key: they stop matching once, as 
 working. The YesSql and EntityCore stores replace the key only while they still keep the one that can't be decrypted,
 so instances that lose a shared key ring together end up with one new key. If the error comes back after every
 restart, or from each instance in turn, the key ring isn't persisted or isn't shared.
+
+## Credentials a record uses
+
+A connection, a file source or a tool instance stores its passwords and API keys with it, protected with ASP.NET Core
+Data Protection. The framework reads them through `ICredentialReader`, so a host that keeps credentials somewhere else,
+such as in a secret store, can supply them without the framework knowing where they come from.
+
+`AddCoreAIServices()` registers the default, `DataProtectionCredentialReader`, which reads the stored value. The MCP, FTP
+and SFTP registrations do the same, and `AddCoreCredentialReader()` adds it on its own. Without a reader of your own,
+nothing changes.
+
+### Supply a credential from somewhere else
+
+Implement `ICredentialReader` and register it. It is used whether you register it before or after the framework's services.
+
+```csharp
+public sealed class SecretStoreCredentialReader : ICredentialReader
+{
+    private readonly ISecretStore _secrets; // your own service
+    private readonly DataProtectionCredentialReader _storedValues;
+
+    public SecretStoreCredentialReader(ISecretStore secrets, IDataProtectionProvider dataProtectionProvider)
+    {
+        _secrets = secrets;
+        _storedValues = new DataProtectionCredentialReader(dataProtectionProvider);
+    }
+
+    public async ValueTask<string> ReadAsync(CredentialContext context, CancellationToken cancellationToken = default)
+    {
+        // Your editor stored the name of the secret with the record:
+        // record.Put(new SecretReferences { Names = { ["ApiKey"] = "orders-api" } });
+        if (context.Owner is not null &&
+            context.Owner.TryGet<SecretReferences>(out var references) &&
+            references.Names.TryGetValue(context.Name, out var secretName))
+        {
+            return await _secrets.GetAsync(secretName, cancellationToken);
+        }
+
+        return await _storedValues.ReadAsync(context, cancellationToken);
+    }
+
+    public bool IsReferenceProperty(string propertyName)
+        => string.Equals(propertyName, nameof(SecretReferences), StringComparison.OrdinalIgnoreCase);
+}
+
+builder.Services.AddScoped<ICredentialReader, SecretStoreCredentialReader>();
+```
+
+`CredentialContext` says which credential is read:
+
+| Member | Holds |
+| --- | --- |
+| `Owner` | The record the credential belongs to, such as the `McpConnection` or the `AIToolInstance`. Keep your reference in its `Properties`. It is `null` when a caller only passes the settings |
+| `Name` | The name of the credential, such as `ApiKey` or `OAuth2ClientSecret` |
+| `StoredValue` | The protected value stored with the record, or `null` |
+| `DataProtectionPurpose` | The purpose the stored value is protected with |
+
+- **The reader is asked even when no value is stored.** Return `null` when there is no credential. The record is then
+  treated as one without a credential, for example when an MCP connection or an SFTP source is validated.
+- **Throw when a credential exists but can't be read**, such as when the secret store is down or the secret was deleted.
+  Any exception will do, so the example lets those of its store through. The framework logs a warning and goes on without
+  the credential, and never sends the stored value in its place. The record can still be saved. An AI deployment fails,
+  unless it has no stored key and its `AuthenticationType` names another way to sign in.
+- **Let `DataProtectionCredentialReader` read the stored values**, as the example does. It throws a
+  `CredentialDecryptionException` for a value it can't decrypt, which may have been stored unprotected. Only then do the
+  connection headers, SFTP resources and tools use the stored value as it is. File sources and FTP resources go on without
+  a password, and an AI deployment fails.
+- **Return `true` from `IsReferenceProperty` for the property you keep references in.** An AI deployment reads every
+  property named `ApiKey`, at any depth, and would otherwise try to decrypt the name of a secret.
+
+### Which credentials are read this way
+
+| Record | Credentials |
+| --- | --- |
+| MCP (SSE) and A2A connections | `ApiKey`, `BasicPassword`, `OAuth2ClientSecret`, `OAuth2PrivateKey`, `OAuth2ClientCertificate`, `OAuth2ClientCertificatePassword` |
+| AI deployments with their own connection | `ApiKey`. One nested deeper in the properties has its path as its name, such as `Fallback:ApiKey` |
+| FTP file sources and MCP resources | `Password` |
+| SFTP file sources and MCP resources | `Password`, `PrivateKey`, `Passphrase`, `ProxyPassword` |
+| Algolia documentation tool | `ApiKey` |
+| HTTP API tool | `ApiKey`, `BearerToken`, `Password`, `ClientSecret` |
+
+The OpenAI and Azure OpenAI connection handlers, the AI data sources, and the secret parameters of a tool instance read
+their stored value with Data Protection only.
+
+The HTTP API tool keeps the OAuth 2.0 token it was issued. Remove it when a record gets another secret, because the
+tool's settings look the same:
+
+```csharp
+instance.Remove<HttpApiRequestTokenState>();
+```

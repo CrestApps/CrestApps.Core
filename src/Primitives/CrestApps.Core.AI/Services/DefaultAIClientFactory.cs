@@ -4,7 +4,7 @@ using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Realtime;
-using Microsoft.AspNetCore.DataProtection;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -20,7 +20,7 @@ public sealed class DefaultAIClientFactory : IAIClientFactory
     private readonly IEnumerable<IAIClientProvider> _clientProviders;
     private readonly IEnumerable<IAIProviderConnectionHandler> _connectionHandlers;
 
-    private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
     private readonly IServiceProvider _serviceProvider;
 
     /// <summary>
@@ -28,20 +28,20 @@ public sealed class DefaultAIClientFactory : IAIClientFactory
     /// </summary>
     /// <param name="clientProviders">The client providers.</param>
     /// <param name="connectionHandlers">The connection handlers.</param>
-    /// <param name="dataProtectionProvider">The data protection provider.</param>
+    /// <param name="credentialReader">The reader of the API key a deployment with its own connection uses.</param>
     /// <param name="serviceProvider">The service provider.</param>
     /// <param name="connectionCatalog">The connection catalog.</param>
     public DefaultAIClientFactory(
         IEnumerable<IAIClientProvider> clientProviders,
         IEnumerable<IAIProviderConnectionHandler> connectionHandlers,
-        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader,
         IServiceProvider serviceProvider,
         IAIProviderConnectionStore connectionCatalog)
     {
         _connectionCatalog = connectionCatalog;
         _clientProviders = clientProviders;
         _connectionHandlers = connectionHandlers;
-        _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
         _serviceProvider = serviceProvider;
     }
 
@@ -365,7 +365,7 @@ public sealed class DefaultAIClientFactory : IAIClientFactory
 
         // Contained-connection deployment: build an AIProviderConnectionEntry from the deployment's Properties.
 
-        return AIDeploymentConnectionEntryFactory.Create(deployment, _dataProtectionProvider);
+        return await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, _credentialReader);
     }
 
     private IChatClient BuildChatClient(IChatClient client, Action<ChatClientBuilder> configurePipeline)

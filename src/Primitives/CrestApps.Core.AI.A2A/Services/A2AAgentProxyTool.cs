@@ -107,7 +107,7 @@ internal sealed class A2AAgentProxyTool : AIFunction
                 var connection = await connectionStore.FindByIdAsync(_connectionId, cancellationToken);
                 if (connection is not null && connection.TryGet<A2AConnectionMetadata>(out var metadata))
                 {
-                    await authService.ConfigureHttpClientAsync(httpClient, metadata, cancellationToken);
+                    await authService.ConfigureHttpClientAsync(httpClient, connection, metadata, cancellationToken);
                 }
             }
 

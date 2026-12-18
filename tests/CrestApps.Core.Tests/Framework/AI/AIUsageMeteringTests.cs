@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Services;
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -693,7 +694,7 @@ public sealed class AIUsageMeteringTests
         var factory = new DefaultAIClientFactory(
             [provider.Object],
             [],
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             serviceProvider,
             Mock.Of<IAIProviderConnectionStore>());
 

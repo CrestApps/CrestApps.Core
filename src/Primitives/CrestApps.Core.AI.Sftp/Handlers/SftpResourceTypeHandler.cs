@@ -1,9 +1,11 @@
 using System.Text;
 using CrestApps.Core.AI.FileSources.FileTransfer;
 using CrestApps.Core.AI.Mcp;
+using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Sftp.Models;
-using Microsoft.AspNetCore.DataProtection;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol;
 using Renci.SshNet;
 
 namespace CrestApps.Core.AI.Sftp.Handlers;
@@ -16,23 +18,23 @@ namespace CrestApps.Core.AI.Sftp.Handlers;
 /// </summary>
 public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<SftpConnectionMetadata>
 {
-    private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
     private readonly IRemoteFileEgressPolicy _egressPolicy;
     private readonly ILogger<SftpResourceTypeHandler> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SftpResourceTypeHandler"/> class.
     /// </summary>
-    /// <param name="dataProtectionProvider">The data protection provider.</param>
+    /// <param name="credentialReader">The reader of the resource's credentials.</param>
     /// <param name="egressPolicy">The policy that resolves and checks the server's address, and the proxy's.</param>
     /// <param name="logger">The logger.</param>
     public SftpResourceTypeHandler(
-        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader,
         IRemoteFileEgressPolicy egressPolicy,
         ILogger<SftpResourceTypeHandler> logger)
         : base(SftpResourceConstants.Type, logger)
     {
-        _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
         _egressPolicy = egressPolicy;
         _logger = logger;
     }
@@ -55,7 +57,7 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
     }
 
     /// <inheritdoc />
-    protected override string ValidateMetadata(SftpConnectionMetadata metadata)
+    protected override async ValueTask<string> ValidateAsync(McpResource resource, SftpConnectionMetadata metadata, CancellationToken cancellationToken)
     {
         // Fail closed: without a fingerprint to check, SSH.NET would trust whatever key the server presents, and the
         // credentials would go to anyone who intercepts the connection.
@@ -64,7 +66,8 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
             return SftpHostKeys.MissingFingerprintMessage;
         }
 
-        if (string.IsNullOrEmpty(metadata.Password) && string.IsNullOrEmpty(metadata.PrivateKey))
+        if (!await _credentialReader.HasCredentialAsync(CreateContext(resource, nameof(metadata.Password), metadata.Password), cancellationToken) &&
+            !await _credentialReader.HasCredentialAsync(CreateContext(resource, nameof(metadata.PrivateKey), metadata.PrivateKey), cancellationToken))
         {
             return "No authentication method provided. Please provide a password or private key.";
         }
@@ -73,15 +76,14 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
     }
 
     /// <inheritdoc />
-    protected override async Task DownloadAsync(SftpConnectionMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken)
+    protected override async Task DownloadAsync(McpResource resource, SftpConnectionMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken)
     {
-        var protector = _dataProtectionProvider.CreateProtector(SftpResourceConstants.DataProtectionPurpose);
         var username = metadata.Username;
 
-        var password = DataProtectionHelper.Unprotect(protector, metadata.Password, _logger, "Failed to unprotect SFTP {FieldName} for host {Host}", "password", host);
-        var privateKey = DataProtectionHelper.Unprotect(protector, metadata.PrivateKey, _logger, "Failed to unprotect SFTP {FieldName} for host {Host}", "private key", host);
-        var passphrase = DataProtectionHelper.Unprotect(protector, metadata.Passphrase, _logger, "Failed to unprotect SFTP {FieldName} for host {Host}", "passphrase", host);
-        var proxyPassword = DataProtectionHelper.Unprotect(protector, metadata.ProxyPassword, _logger, "Failed to unprotect SFTP {FieldName} for host {Host}", "proxy password", host);
+        var password = await ReadCredentialAsync(resource, nameof(metadata.Password), metadata.Password, "password", host, cancellationToken);
+        var privateKey = await ReadCredentialAsync(resource, nameof(metadata.PrivateKey), metadata.PrivateKey, "private key", host, cancellationToken);
+        var passphrase = await ReadCredentialAsync(resource, nameof(metadata.Passphrase), metadata.Passphrase, "passphrase", host, cancellationToken);
+        var proxyPassword = await ReadCredentialAsync(resource, nameof(metadata.ProxyPassword), metadata.ProxyPassword, "proxy password", host, cancellationToken);
 
         var authMethods = new List<AuthenticationMethod>();
 
@@ -101,7 +103,8 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
 
         if (authMethods.Count == 0)
         {
-            throw new InvalidOperationException("No authentication method could be read from the stored credentials.");
+            // There is a credential, or the check above would have answered. The client reads this message.
+            throw new McpException("The password or private key of this SFTP resource can't be read. The server's log has the reason.");
         }
 
         var connectionInfos = await SftpConnector.CreateConnectionInfosAsync(metadata, host, proxyPassword, authMethods.ToArray(), _egressPolicy, cancellationToken);
@@ -135,4 +138,23 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
             client.Disconnect();
         }
     }
+
+    private ValueTask<string> ReadCredentialAsync(
+        McpResource resource,
+        string name,
+        string storedValue,
+        string fieldName,
+        string host,
+        CancellationToken cancellationToken)
+    {
+        return _credentialReader.ReadOrStoredValueAsync(
+            CreateContext(resource, name, storedValue),
+            _logger,
+            "Failed to unprotect SFTP {FieldName} for host {Host}",
+            [fieldName, host],
+            cancellationToken);
+    }
+
+    private static CredentialContext CreateContext(McpResource resource, string name, string storedValue)
+        => new(resource, name, storedValue, SftpResourceConstants.DataProtectionPurpose);
 }

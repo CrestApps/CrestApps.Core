@@ -15,6 +15,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Sftp;
 using CrestApps.Core.AI.Sftp.Handlers;
 using CrestApps.Core.AI.Sftp.Models;
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -158,7 +159,7 @@ public sealed class RemoteFileEgressPolicyTests
         using var listener = StartListener();
         using var certificate = CreateCertificate(ServerHost);
         var factory = new FtpRemoteFileClientFactory(
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             Options.Create(new FtpOptions { AllowAnyCertificate = true }),
             new LoopbackEgressPolicy(),
             NullLogger<FtpRemoteFileClientFactory>.Instance);
@@ -218,7 +219,7 @@ public sealed class RemoteFileEgressPolicyTests
 
         var ftpResult = await CreateFtpHandler(new RefusingEgressPolicy())
             .ReadAsync(CreateResource(new FtpConnectionMetadata { Host = ServerHost, Port = 21 }), variables, cancellationToken);
-        var sftpResult = await new SftpResourceTypeHandler(new EphemeralDataProtectionProvider(), new RefusingEgressPolicy(), NullLogger<SftpResourceTypeHandler>.Instance)
+        var sftpResult = await new SftpResourceTypeHandler(new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()), new RefusingEgressPolicy(), NullLogger<SftpResourceTypeHandler>.Instance)
             .ReadAsync(CreateResource(CreateSftpMetadata(22)), variables, cancellationToken);
 
         // The policy's own message can name internal addresses, so the model only reads that the connection is refused.
@@ -295,7 +296,7 @@ public sealed class RemoteFileEgressPolicyTests
         using var listener = StartListener();
         var port = GetPort(listener);
         var policy = new LoopbackEgressPolicy();
-        var handler = new SftpResourceTypeHandler(new EphemeralDataProtectionProvider(), policy, NullLogger<SftpResourceTypeHandler>.Instance);
+        var handler = new SftpResourceTypeHandler(new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()), policy, NullLogger<SftpResourceTypeHandler>.Instance);
         var resource = CreateResource(CreateSftpMetadata(port));
 
         var reading = Task.Run(() => handler.ReadAsync(resource, new Dictionary<string, string> { ["path"] = "file.txt" }, cancellationToken), cancellationToken);
@@ -409,7 +410,7 @@ public sealed class RemoteFileEgressPolicyTests
     public async Task SftpResourceHandler_ReportsAProxyItCannotUseAsItsResult(string proxyType, string expectedMessage)
     {
         var policy = new LoopbackEgressPolicy();
-        var handler = new SftpResourceTypeHandler(new EphemeralDataProtectionProvider(), policy, NullLogger<SftpResourceTypeHandler>.Instance);
+        var handler = new SftpResourceTypeHandler(new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()), policy, NullLogger<SftpResourceTypeHandler>.Instance);
         var metadata = CreateSftpMetadata(2222);
         metadata.ProxyType = proxyType;
         var resource = CreateResource(metadata);
@@ -529,7 +530,7 @@ public sealed class RemoteFileEgressPolicyTests
     private static FtpRemoteFileClientFactory CreateFtpFactory(IRemoteFileEgressPolicy policy)
     {
         return new FtpRemoteFileClientFactory(
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             Options.Create(new FtpOptions()),
             policy,
             NullLogger<FtpRemoteFileClientFactory>.Instance);
@@ -538,7 +539,7 @@ public sealed class RemoteFileEgressPolicyTests
     private static FtpResourceTypeHandler CreateFtpHandler(IRemoteFileEgressPolicy policy)
     {
         return new FtpResourceTypeHandler(
-            new EphemeralDataProtectionProvider(),
+            new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()),
             Options.Create(new FtpOptions()),
             policy,
             NullLogger<FtpResourceTypeHandler>.Instance);
@@ -546,7 +547,7 @@ public sealed class RemoteFileEgressPolicyTests
 
     private static SftpRemoteFileClientFactory CreateSftpFactory(IRemoteFileEgressPolicy policy)
     {
-        return new SftpRemoteFileClientFactory(new EphemeralDataProtectionProvider(), policy, NullLogger<SftpRemoteFileClientFactory>.Instance);
+        return new SftpRemoteFileClientFactory(new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()), policy, NullLogger<SftpRemoteFileClientFactory>.Instance);
     }
 
     private static SftpConnectionMetadata CreateSftpMetadata(int port)

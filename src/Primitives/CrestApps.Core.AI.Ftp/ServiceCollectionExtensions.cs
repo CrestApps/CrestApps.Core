@@ -31,6 +31,7 @@ public static class ServiceCollectionExtensions
 
         services.AddOptions<FtpOptions>();
         services.TryAddSingleton<IRemoteFileEgressPolicy, DefaultRemoteFileEgressPolicy>();
+        services.AddCoreCredentialReader();
         services.TryAddScoped<FtpRemoteFileClientFactory>();
 
         return services.AddCoreIngestionConnector<FtpIngestionConnector>(
@@ -53,6 +54,7 @@ public static class ServiceCollectionExtensions
 
         services.AddOptions<FtpOptions>();
         services.TryAddSingleton<IRemoteFileEgressPolicy, DefaultRemoteFileEgressPolicy>();
+        services.AddCoreCredentialReader();
 
         return services.AddCoreAIMcpResourceType<FtpResourceTypeHandler>(FtpResourceConstants.Type, entry =>
                 {
