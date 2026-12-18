@@ -26,7 +26,9 @@ public sealed class AIDeploymentConnectionEntryFactoryTests
             ["Regions"] = new[] { new Dictionary<string, object> { ["ApiKey"] = Protect("region-key") } },
         });
 
+#pragma warning disable CS0618 // The obsolete factory is what the new one is compared with.
         var expected = AIDeploymentConnectionEntryFactory.Create(deployment, _dataProtectionProvider);
+#pragma warning restore CS0618
         var actual = await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, CreateDefaultReader(), TestContext.Current.CancellationToken);
 
         Assert.Equal("key", actual.GetApiKey());
@@ -40,7 +42,9 @@ public sealed class AIDeploymentConnectionEntryFactoryTests
     {
         var deployment = CreateStoredDeployment(new Dictionary<string, object> { ["ApiKey"] = "stored-in-clear" });
 
+#pragma warning disable CS0618 // The obsolete factory is what the new one is compared with.
         Assert.ThrowsAny<CryptographicException>(() => AIDeploymentConnectionEntryFactory.Create(deployment, _dataProtectionProvider));
+#pragma warning restore CS0618
         await Assert.ThrowsAnyAsync<CryptographicException>(async () =>
             await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, CreateDefaultReader(), TestContext.Current.CancellationToken));
     }

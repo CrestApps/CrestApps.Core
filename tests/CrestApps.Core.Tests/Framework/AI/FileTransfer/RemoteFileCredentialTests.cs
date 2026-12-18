@@ -17,6 +17,7 @@ using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using Renci.SshNet.Common;
 
@@ -83,11 +84,36 @@ public sealed class RemoteFileCredentialTests
         // The file source goes on without it, as far as asking the policy for the address.
         await Assert.ThrowsAsync<RemoteFileEgressDeniedException>(() => factory.CreateAsync(CreateSource(CreateSftpMetadata()), TestContext.Current.CancellationToken));
 
-        // The resource reports it, also when it still has an older value stored.
+        // The resource says that it can't be read, not that there is none, also when it still has an older value stored.
         var metadata = CreateSftpMetadata();
-        metadata.Password = "stored-ciphertext";
 
-        Assert.Equal("No authentication method provided. Please provide a password or private key.", await ReadSftpResourceAsync(CreateResource(metadata), credentialReader));
+        foreach (var storedValue in new[] { null, "stored-ciphertext" })
+        {
+            metadata.Password = storedValue;
+
+            var exception = await Assert.ThrowsAsync<McpException>(() => ReadSftpResourceAsync(CreateResource(metadata), credentialReader));
+
+            Assert.Contains("can't be read", exception.Message);
+        }
+    }
+
+    [Fact]
+    public async Task SftpResourceHandler_ReadsEachStoredCredentialOnce()
+    {
+        var credentialReader = new RecordingCredentialReader(context => context.Name == nameof(SftpConnectionMetadata.Password) ? "password" : null);
+        var metadata = CreateSftpMetadata();
+        metadata.Password = "stored";
+        var resource = CreateResource(metadata);
+
+        Assert.Contains("does not allow SFTP connections", await ReadSftpResourceAsync(resource, credentialReader));
+
+        AssertSftpContexts(
+            credentialReader,
+            resource,
+            nameof(SftpConnectionMetadata.Password),
+            nameof(SftpConnectionMetadata.PrivateKey),
+            nameof(SftpConnectionMetadata.Passphrase),
+            nameof(SftpConnectionMetadata.ProxyPassword));
     }
 
     [Fact]

@@ -20,11 +20,12 @@ public static class AIDeploymentConnectionEntryFactory
     private const string ConnectionProtectorName = "AIProviderConnection";
 
     /// <summary>
-    /// Creates the connection entry of a deployment, reading its API keys with Data Protection only. Use
-    /// <see cref="CreateAsync"/> so a host can supply the API key.
+    /// Creates the connection entry of a deployment, reading its API keys with Data Protection only, so a host can't supply
+    /// them.
     /// </summary>
     /// <param name="deployment">The deployment.</param>
     /// <param name="dataProtectionProvider">The data protection provider.</param>
+    [Obsolete("Use CreateAsync, which asks the host's ICredentialReader for the API key. This method doesn't.")]
     public static AIProviderConnectionEntry Create(AIDeployment deployment, IDataProtectionProvider dataProtectionProvider)
     {
         var values = GetValues(deployment);
