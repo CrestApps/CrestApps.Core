@@ -444,6 +444,9 @@ test('the card of a form to save shows what changed, read from the page, until t
     card.problem = 'notFound';
     assert.ok(show('awaitingApproval').element.textContent.includes('no field or button that clearly fits this, so nothing would change'));
 
+    card.problem = 'readOnly';
+    assert.ok(show('awaitingApproval', 'page_set_live_field').element.textContent.includes('This field is read-only, so nothing would change'));
+
     card.problem = 'cannotFill';
     assert.ok(show('awaitingApproval', 'page_set_live_field').element.textContent.includes('an editor the chat cannot fill in, so nothing would change'));
 

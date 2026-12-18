@@ -101,7 +101,7 @@
   var SKIPPED_TYPES = ['hidden', 'password', 'file', 'submit', 'button', 'reset', 'image'];
   var SKIPPED_NAMES = ['__RequestVerificationToken'];
 
-  // Field types that ignore the readonly attribute: the user changes them all the same.
+  // Field types the user changes although the page marks them read-only: a browser ignores both attributes on them.
   var ALWAYS_EDITABLE_TYPES = ['checkbox', 'radio', 'select', 'range', 'color'];
 
   // Inputs that are no field to a person.
@@ -487,12 +487,12 @@
   // Whether the page shows a value the user cannot type over. A script still could, and the page would show a value nobody
   // could have typed and the site does not expect.
   function isReadOnly(field) {
-    return field.getAttribute('aria-readonly') === 'true' || (!!field.readOnly && ALWAYS_EDITABLE_TYPES.indexOf(fieldType(field)) < 0);
+    return ALWAYS_EDITABLE_TYPES.indexOf(fieldType(field)) < 0 && (!!field.readOnly || field.getAttribute('aria-readonly') === 'true');
   }
 
   function requireEditable(field) {
     if (isReadOnly(field)) {
-      throw new Error('The field "' + (fieldLabel(field) || fieldKey(field)) + '" is read-only, so nothing was set: the page does not let the user type in it either. Tell the user, or outline it with page_highlight_field when the page has another way to change it, such as a date to pick.');
+      throw refusal('readOnly', 'The field "' + (fieldLabel(field) || fieldKey(field)) + '" is read-only, so nothing was set: the page does not let the user type in it either. Tell the user, or outline it with page_highlight_field when the page has another way to change it, such as a date to pick.');
     }
   }
 
@@ -1422,9 +1422,8 @@
 
     var field = requireField(doc, input.field);
 
-    requireEditable(field);
-
     // The user is not asked to allow a change the page cannot take.
+    requireEditable(field);
     requireFillable(field, fieldEditor(field));
 
     var form = field.form || null;
@@ -1457,14 +1456,14 @@
    * @param {any} loc Its location.
    * @param {string} toolName The tool the call is for.
    * @param {any} input The input of the call.
-   * @returns {{ problem: 'otherPage' | 'notFound' | 'cannotFill' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
-   *   Why the call would change nothing: it is for another page, no single button or field fits it, or the field has an
-   *   editor the tools cannot fill in. Else each field with
+   * @returns {{ problem: 'otherPage' | 'notFound' | 'readOnly' | 'cannotFill' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
+   *   Why the call would change nothing: it is for another page, no single button or field fits it, the field is
+   *   read-only, or it has an editor the tools cannot fill in. Else each field with
    *   its label and what it held and would hold, whether they are in a form, and where that form goes, when it says so.
    */
   function describeChanges(doc, loc, toolName, input) {
     var plan = null;
-    /** @type {'otherPage' | 'notFound' | 'cannotFill'} */
+    /** @type {'otherPage' | 'notFound' | 'readOnly' | 'cannotFill'} */
     var problem = 'notFound';
 
     rememberOriginals(doc);

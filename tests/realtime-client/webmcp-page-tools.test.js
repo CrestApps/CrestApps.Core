@@ -1829,7 +1829,7 @@ describe('a read-only field', () => {
         <button>Save</button></form>
         <label for="Link">Link</label><input id="Link" value="https://example.com/hook" readonly>`);
 
-    it('is listed as such, with its value, but not a check box or a list, which ignore the attribute', async () => {
+    it('is listed as such, with its value, but not a check box or a list', async () => {
         const { data } = await run(tools(readOnlyPage()).page_list_form_fields);
 
         assert.deepStrictEqual(data.fields.filter((field) => field.readOnly).map((field) => [field.label, field.value]), [
@@ -1864,7 +1864,7 @@ describe('a read-only field', () => {
         const doc = readOnlyPage();
         const input = { field: 'Link', value: 'https://example.com/other', page };
 
-        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_set_live_field', input), { problem: 'notFound', changes: [], inForm: false, submitsTo: '' });
+        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_set_live_field', input), { problem: 'readOnly', changes: [], inForm: false, submitsTo: '' });
         await assert.rejects(run(tools(doc).page_set_live_field, input), /is read-only/);
         assert.strictEqual(doc.getElementById('Link').value, 'https://example.com/hook');
     });
@@ -1881,6 +1881,61 @@ describe('a read-only field', () => {
         assert.strictEqual(doc.getElementById('Title').value, 'Docs search');
         assert.strictEqual(doc.getElementById('Active').checked, true);
         assert.strictEqual(doc.getElementById('Kind').value, 'B');
+    });
+
+    it('is no check box, radio button, list, slider or color, whichever attribute the page gives it', async () => {
+        for (const attribute of ['readonly', 'aria-readonly="true"']) {
+            const doc = formDocument(`<form>
+                <label for="Active">Active</label><input id="Active" type="checkbox" ${attribute}>
+                <label for="Plan">Plan</label><input id="Plan" type="radio" ${attribute}>
+                <label for="Kind">Kind</label><select id="Kind" ${attribute}><option>A</option><option>B</option></select>
+                <label for="Volume">Volume</label><input id="Volume" type="range" min="0" max="10" value="5" ${attribute}>
+                <label for="Color">Color</label><input id="Color" type="color" value="#000000" ${attribute}></form>`);
+            const list = tools(doc);
+            const { data } = await run(list.page_list_form_fields);
+
+            assert.deepStrictEqual(data.fields.filter((field) => field.readOnly), [], attribute);
+
+            for (const [field, value] of [['Active', true], ['Plan', true], ['Kind', 'B'], ['Volume', '7'], ['Color', '#ff0000']]) {
+                const { data: set } = await run(list.page_set_form_field, { field, value });
+
+                assert.strictEqual(set.field.value, value, `${field} with ${attribute}`);
+            }
+        }
+    });
+
+    it('may be a date the user picks, which the agent then outlines for them', async () => {
+        const doc = formDocument('<form><label for="Due">Due date</label><input id="Due" name="Due" class="flatpickr-input" data-date-picker value="2026-12-18" readonly></form>');
+        const list = tools(doc);
+
+        await assert.rejects(run(list.page_set_form_field, { field: 'Due date', value: '2026-12-25' }), /outline it with page_highlight_field when the page has another way to change it, such as a date to pick/);
+        assert.strictEqual(doc.getElementById('Due').value, '2026-12-18');
+
+        const { data } = await run(list.page_highlight_field, { field: 'Due date' });
+
+        assert.strictEqual(data.field.readOnly, true);
+        assert.ok(doc.getElementById('Due').hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('is refused by the card and by the tool alike, in a form or not', async () => {
+        for (const [field, value, problem] of [['Name', 'changed', 'readOnly'], ['Notes', 'changed', 'readOnly'], ['Rating', '5', 'readOnly'], ['Link', 'https://example.com/other', 'readOnly'], ['Title', 'Docs search', null], ['Kind', 'B', null]]) {
+            const doc = readOnlyPage();
+            const input = { field, value, page };
+            const before = doc.getElementById(field).value;
+            const card = pageTools.describeChanges(doc, location, 'page_set_live_field', input);
+            const call = run(tools(doc).page_set_live_field, input);
+
+            assert.strictEqual(card.problem, problem, field);
+            assert.strictEqual(card.changes.length, problem ? 0 : 1, field);
+
+            if (problem) {
+                await assert.rejects(call, /is read-only/, field);
+            } else {
+                await call;
+            }
+
+            assert.strictEqual(doc.getElementById(field).value, problem ? before : value, field);
+        }
     });
 });
 
