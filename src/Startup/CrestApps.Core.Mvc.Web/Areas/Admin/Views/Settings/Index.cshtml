@@ -380,6 +380,13 @@
                     </div>
 
                     <div class="mb-3" data-admin-widget-options="true">
+                        <label asp-for="AdminWidgetInitialMessageCount" class="form-label">Messages loaded at first</label>
+                        <input asp-for="AdminWidgetInitialMessageCount" class="form-control" type="number" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" />
+                        <span asp-validation-for="AdminWidgetInitialMessageCount" class="text-danger"></span>
+                        <div class="form-text">How many of the newest messages the widget loads when it opens. Older messages load as you scroll up. A lower number opens faster on a slow connection.</div>
+                    </div>
+
+                    <div class="mb-3" data-admin-widget-options="true">
                         <label asp-for="AdminWidgetPrimaryColor" class="form-label">Widget accent color override</label>
                         <div class="input-group">
                             <input type="color"

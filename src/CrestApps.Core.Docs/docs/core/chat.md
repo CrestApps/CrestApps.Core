@@ -556,10 +556,13 @@ The prompt store persists the individual messages (user prompts and assistant re
 public interface IAIChatSessionPromptStore : ICatalog<AIChatSessionPrompt>
 {
     Task<IReadOnlyList<AIChatSessionPrompt>> GetPromptsAsync(string sessionId);
+    Task<IReadOnlyList<AIChatSessionPrompt>> GetPromptsBeforeAsync(string sessionId, string beforePromptId, int count, CancellationToken cancellationToken = default);
     Task<int> DeleteAllPromptsAsync(string sessionId);
     Task<int> CountAsync(string sessionId);
 }
 ```
+
+`GetPromptsBeforeAsync` reads the pages of a [chat that loads its history as the user scrolls up](#loading-a-long-history-in-pages). It has a default implementation that calls `GetPromptsAsync` and returns a part of it. Implement it when your store can order the prompts in the database, as the EntityCore store does, so a long session is not read whole for each page.
 
 A YesSql implementation follows the same pattern:
 
@@ -1062,6 +1065,46 @@ An offcanvas panel docks to the `end` of the screen by default: the right edge i
 The panel is `420px` wide by default; set the `--ai-widget-offcanvas-width` CSS custom property to change that. When `enableResizing` is on, users can drag the panel's inner edge (or focus it and use the arrow keys) to make it wider or narrower, and the reset-size button restores the default width. Dragging is turned off in this mode because the panel stays on its edge. With `persistLayout` on, the chosen width is remembered in `localStorage` separately from the floating window's size and position, so switching between the two modes never mixes their layouts. On screens narrower than `576px` the panel takes the full width.
 
 The MVC and Blazor sample hosts expose this as **Settings > Admin widget > Display style**.
+
+### Loading a long history in pages
+
+A widget starts again on every page. By default it loads the whole session each time, with the input and the result of every tool call, so each page gets slower as the conversation gets longer. Set `data-coreai-chat-initial-message-count` (or `initialMessageCount` in a JSON config) to load only the newest messages:
+
+```html
+<div
+  data-coreai-chat-widget-container-selector="#widget-panel"
+  data-coreai-chat-initial-message-count="10"
+  ...>
+</div>
+```
+
+With a number from 1 to 100:
+
+- The chat loads about that many messages. It can load up to twice as many, to start at a message of the user.
+- Older messages load as the user scrolls up, or with **Load earlier messages** at the top.
+- A widget that is closed joins its session but loads no message until the user opens it. A run that goes on from the page before is the exception: it loads them right away.
+- A finished tool call comes with its name, title and state. Its input and result are loaded when the user opens its card, and stay in the browser until the page goes away. The newest turn comes with its details, up to 32,768 characters, and so do calls that wait for an approval.
+
+The setting works for a chat on its own page as well. The MVC and Blazor sample hosts expose it as **Settings > Admin widget > Messages loaded at first**.
+
+A host with its own message template must key the messages with `messageKey(message)`, so that what is drawn in a message, such as a chart, stays when older messages are added above it:
+
+```html
+<div v-for="(message, index) in messages" :key="messageKey(message)" class="ai-chat-message-item">
+```
+
+The labels are `earlierMessagesLabel`, `loadingMessagesLabel`, `messagesFailedLabel`, `aguiLoadingDetailsLabel` and `aguiDetailsFailedLabel` in the chat's config.
+
+A client of your own can call the same methods of `AIChatHubCore`:
+
+| Method | Returns |
+| --- | --- |
+| `LoadRecentMessages(sessionId, messageCount)` | An `AIChatSessionMessagePage` with the newest messages, and whether there are earlier ones. Joins the session. |
+| `LoadEarlierMessages(sessionId, beforeMessageId, messageCount)` | The page before a message the client has. |
+| `GetToolCallDetails(sessionId, messageId, callId)` | The input and the result of a tool call that is listed in the message's `toolCallsWithoutDetails`. |
+| `JoinSession(sessionId)` | `true` when the caller joined the session, without loading any message. |
+
+`LoadSession(sessionId)` still sends the whole session. All of them check the caller in `FindAccessibleSessionAsync`, which a hub can override.
 
 ### Keep the widget's state across page loads
 

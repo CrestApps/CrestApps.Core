@@ -160,6 +160,7 @@ public sealed class SettingsController : Controller
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : adminWidgetSettings.PrimaryColor,
             AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
+            AdminWidgetInitialMessageCount = adminWidgetSettings.GetInitialMessageCountAttributeValue(),
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -289,6 +290,11 @@ public sealed class SettingsController : Controller
                 TimeSpan.FromMilliseconds(100)))
         {
             ModelState.AddModelError(nameof(model.AdminWidgetPrimaryColor), "Color must be a valid hex value such as #6c757d.");
+        }
+
+        if (!AIChatAdminWidgetSettings.IsValidMessageCount(model.AdminWidgetInitialMessageCount))
+        {
+            ModelState.AddModelError(nameof(model.AdminWidgetInitialMessageCount), $"Enter a number from 1 to {AIChatSessionMessagePage.MaxMessageCount}.");
         }
 
         if (!string.IsNullOrWhiteSpace(model.AdminWidgetProfileId))
@@ -494,6 +500,7 @@ public sealed class SettingsController : Controller
             DisplayMode = Enum.IsDefined(model.AdminWidgetDisplayMode)
                 ? model.AdminWidgetDisplayMode
                 : AIChatAdminWidgetDisplayMode.Floating,
+            InitialMessageCount = model.AdminWidgetInitialMessageCount,
         });
 
         _siteSettings.Set(new PromptSecurityOptions

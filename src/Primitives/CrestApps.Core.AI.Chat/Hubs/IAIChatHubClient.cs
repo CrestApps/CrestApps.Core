@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Models;
 
 namespace CrestApps.Core.AI.Chat.Hubs;
@@ -24,7 +25,9 @@ public interface IAIChatHubClient
     Task ReceiveSessionStartRejected(string reason);
 
     /// <summary>
-    /// Loads session data on the client, replacing the current chat state.
+    /// Loads session data on the client. A whole session replaces the current chat state. An
+    /// <see cref="AIChatSessionMessagePage"/>, which is sent when an answer was saved after its page was gone, holds the
+    /// newest messages only: the client puts them in place of the ones it has and keeps the older ones.
     /// </summary>
     /// <param name="data">The serialized session data.</param>
     Task LoadSession(object data);

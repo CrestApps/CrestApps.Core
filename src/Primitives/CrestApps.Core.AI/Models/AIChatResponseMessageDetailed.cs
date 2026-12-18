@@ -42,6 +42,13 @@ public sealed class AIChatResponseMessageDetailed : AIResponseMessage
     public IReadOnlyList<ChatTurnToolCall> ToolCalls { get; set; }
 
     /// <summary>
+    /// Gets or sets the ids of the tool calls in <see cref="ToolCalls"/> that were sent without their result and their
+    /// long arguments, which the chat asks for when the person opens the call, or <see langword="null"/> when all of
+    /// them are complete.
+    /// </summary>
+    public IReadOnlyList<string> ToolCallsWithoutDetails { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether the message ended its turn because a tool opened another page, and waits
     /// for the chat on that page to continue it.
     /// </summary>

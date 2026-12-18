@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Claude.Models;
 using CrestApps.Core.AI.Copilot.Models;
 using CrestApps.Core.AI.Documents.Models;
@@ -147,6 +148,8 @@ public sealed class SettingsViewModel
     public string AdminWidgetPrimaryColor { get; set; }
 
     public AIChatAdminWidgetDisplayMode AdminWidgetDisplayMode { get; set; } = AIChatAdminWidgetDisplayMode.Floating;
+
+    public int AdminWidgetInitialMessageCount { get; set; } = AIChatSessionMessagePage.DefaultMessageCount;
 
     // Prompt security settings.
     public bool SecurityEnabled { get; set; } = true;

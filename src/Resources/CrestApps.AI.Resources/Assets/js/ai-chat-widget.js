@@ -1006,6 +1006,10 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         return localStorage.getItem(app.chatWidgetStateSession);
     }
 
+    function isPanelClosed(app) {
+        return !!app && !!app.widgetContainerElement && !app.widgetContainerElement.classList.contains('open');
+    }
+
     function onSessionInitialized(app, sessionId) {
         if (app && app.widgetIsInitialized) {
             localStorage.setItem(app.chatWidgetStateSession, sessionId);
@@ -1055,6 +1059,7 @@ window.coreAIChatWidgetBehavior = window.coreAIChatWidgetBehavior || function ()
         initialize: initialize,
         onMounted: initialize,
         resolveSessionId: resolveSessionId,
+        isPanelClosed: isPanelClosed,
         onSessionInitialized: onSessionInitialized,
         onSessionReset: onSessionReset,
         onDocumentsChanged: onDocumentsChanged,
@@ -1436,6 +1441,11 @@ window.coreAIChatWidgetManager = window.coreAIChatWidgetManager || function () {
             }
 
             localStorage.setItem(widgetOpenStateKey, isOpen ? openStateValue : closedStateValue);
+
+            // A closed widget has not loaded its messages yet.
+            if (isOpen && !isCurrentlyOpen && widgetApp && typeof widgetApp.showHistory === 'function') {
+                widgetApp.showHistory();
+            }
 
             if (isOpen && typeof window.renderPendingCharts === 'function') {
                 setTimeout(function () { window.renderPendingCharts(); }, 100);
