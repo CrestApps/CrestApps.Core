@@ -214,7 +214,7 @@ public sealed class RemoteFileResourceHandlerBaseTests
             return ValidationError;
         }
 
-        protected override Task DownloadAsync(TestMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken)
+        protected override Task DownloadAsync(McpResource resource, TestMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken)
         {
             DownloadInvoked = true;
             LastRemotePath = remotePath;

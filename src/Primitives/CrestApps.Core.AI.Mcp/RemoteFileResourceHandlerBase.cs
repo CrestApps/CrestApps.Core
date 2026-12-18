@@ -79,7 +79,7 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
             return CreateErrorResult(resource.Resource.Uri, MissingHostMessage);
         }
 
-        var validationError = ValidateMetadata(metadata);
+        var validationError = await ValidateAsync(resource, metadata, cancellationToken);
 
         if (!string.IsNullOrEmpty(validationError))
         {
@@ -95,7 +95,7 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
 
         try
         {
-            await DownloadAsync(metadata, host, remotePath, limited, cancellationToken);
+            await DownloadAsync(resource, metadata, host, remotePath, limited, cancellationToken);
         }
         catch (Exception exception) when (FindSizeLimitException(exception) is { } ex)
         {
@@ -185,6 +185,19 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
     protected virtual string ValidateMetadata(TMetadata metadata) => null;
 
     /// <summary>
+    /// Performs additional validation before attempting to download, for a check that needs the resource, such as whether
+    /// it has a credential. The default calls <see cref="ValidateMetadata(TMetadata)"/>.
+    /// </summary>
+    /// <param name="resource">The resource being read.</param>
+    /// <param name="metadata">The connection metadata.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>An error message, or <c>null</c> when the resource is valid.</returns>
+    protected virtual ValueTask<string> ValidateAsync(McpResource resource, TMetadata metadata, CancellationToken cancellationToken)
+    {
+        return ValueTask.FromResult(ValidateMetadata(metadata));
+    }
+
+    /// <summary>
     /// Gets the per-resource size cap, if one is configured by the metadata.
     /// </summary>
     /// <param name="metadata">The connection metadata.</param>
@@ -204,10 +217,11 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
     /// Implementations must observe <paramref name="cancellationToken"/> and may throw
     /// <see cref="ResourceSizeLimitExceededException"/> indirectly via the destination stream.
     /// </summary>
+    /// <param name="resource">The resource being read, which owns the connection's credentials.</param>
     /// <param name="metadata">The connection metadata.</param>
     /// <param name="host">The validated host extracted by <see cref="TryGetHost(TMetadata, out string)"/>.</param>
     /// <param name="remotePath">The sanitized remote path to download.</param>
     /// <param name="destination">The size-limited destination stream.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
-    protected abstract Task DownloadAsync(TMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken);
+    protected abstract Task DownloadAsync(McpResource resource, TMetadata metadata, string host, string remotePath, Stream destination, CancellationToken cancellationToken);
 }

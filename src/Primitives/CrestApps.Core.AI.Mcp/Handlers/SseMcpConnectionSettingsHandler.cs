@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Handlers;
 using CrestApps.Core.Models;
+using CrestApps.Core.Security;
 using CrestApps.Core.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
@@ -16,6 +17,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly TimeProvider _timeProvider;
     private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SseMcpConnectionSettingsHandler"/> class.
@@ -23,14 +25,17 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
     /// <param name="httpContextAccessor">The HTTP context accessor.</param>
     /// <param name="timeProvider">The time provider.</param>
     /// <param name="dataProtectionProvider">The data protection provider.</param>
+    /// <param name="credentialReader">The reader of the connection's credentials.</param>
     public SseMcpConnectionSettingsHandler(
         IHttpContextAccessor httpContextAccessor,
         TimeProvider timeProvider,
-        IDataProtectionProvider dataProtectionProvider)
+        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader)
     {
         _httpContextAccessor = httpContextAccessor;
         _timeProvider = timeProvider;
         _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
     }
 
     /// <summary>
@@ -81,7 +86,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
     /// </summary>
     /// <param name="context">The context.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    public override Task ValidatingAsync(ValidatingContext<McpConnection> context, CancellationToken cancellationToken = default)
+    public override async Task ValidatingAsync(ValidatingContext<McpConnection> context, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(context.Model.DisplayText))
         {
@@ -92,19 +97,17 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         {
             context.Result.Fail(new ValidationResult("Source is required.", [nameof(McpConnection.Source)]));
 
-            return Task.CompletedTask;
+            return;
         }
 
         if (string.Equals(context.Model.Source, McpConstants.TransportTypes.Sse, StringComparison.Ordinal))
         {
-            ValidateSseConnection(context.Model, context.Result);
+            await ValidateSseConnectionAsync(context.Model, context.Result, cancellationToken);
         }
         else if (string.Equals(context.Model.Source, McpConstants.TransportTypes.StdIo, StringComparison.Ordinal))
         {
             ValidateStdIoConnection(context.Model, context.Result);
         }
-
-        return Task.CompletedTask;
     }
 
     private void EnsureCreatedDefaults(McpConnection connection)
@@ -251,7 +254,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         connection.Put(metadata);
     }
 
-    private static void ValidateSseConnection(McpConnection connection, ValidationResultDetails result)
+    private async Task ValidateSseConnectionAsync(McpConnection connection, ValidationResultDetails result, CancellationToken cancellationToken)
     {
         var metadata = connection.GetOrCreate<SseMcpConnectionMetadata>();
 
@@ -263,7 +266,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         switch (metadata.AuthenticationType)
         {
             case ClientAuthenticationType.ApiKey:
-                if (string.IsNullOrWhiteSpace(metadata.ApiKey))
+                if (!await HasCredentialAsync(connection, nameof(metadata.ApiKey), metadata.ApiKey, cancellationToken))
                 {
                     result.Fail(new ValidationResult("API key is required.", [nameof(SseMcpConnectionMetadata.ApiKey)]));
                 }
@@ -275,7 +278,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
                     result.Fail(new ValidationResult("Basic username is required.", [nameof(SseMcpConnectionMetadata.BasicUsername)]));
                 }
 
-                if (string.IsNullOrWhiteSpace(metadata.BasicPassword))
+                if (!await HasCredentialAsync(connection, nameof(metadata.BasicPassword), metadata.BasicPassword, cancellationToken))
                 {
                     result.Fail(new ValidationResult("Basic password is required.", [nameof(SseMcpConnectionMetadata.BasicPassword)]));
                 }
@@ -284,7 +287,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             case ClientAuthenticationType.OAuth2ClientCredentials:
                 ValidateOAuthCommon(metadata, result);
 
-                if (string.IsNullOrWhiteSpace(metadata.OAuth2ClientSecret))
+                if (!await HasCredentialAsync(connection, nameof(metadata.OAuth2ClientSecret), metadata.OAuth2ClientSecret, cancellationToken))
                 {
                     result.Fail(new ValidationResult("OAuth2 client secret is required.", [nameof(SseMcpConnectionMetadata.OAuth2ClientSecret)]));
                 }
@@ -293,7 +296,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             case ClientAuthenticationType.OAuth2PrivateKeyJwt:
                 ValidateOAuthCommon(metadata, result);
 
-                if (string.IsNullOrWhiteSpace(metadata.OAuth2PrivateKey))
+                if (!await HasCredentialAsync(connection, nameof(metadata.OAuth2PrivateKey), metadata.OAuth2PrivateKey, cancellationToken))
                 {
                     result.Fail(new ValidationResult("OAuth2 private key is required.", [nameof(SseMcpConnectionMetadata.OAuth2PrivateKey)]));
                 }
@@ -302,7 +305,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             case ClientAuthenticationType.OAuth2Mtls:
                 ValidateOAuthCommon(metadata, result);
 
-                if (string.IsNullOrWhiteSpace(metadata.OAuth2ClientCertificate))
+                if (!await HasCredentialAsync(connection, nameof(metadata.OAuth2ClientCertificate), metadata.OAuth2ClientCertificate, cancellationToken))
                 {
                     result.Fail(new ValidationResult("OAuth2 client certificate is required.", [nameof(SseMcpConnectionMetadata.OAuth2ClientCertificate)]));
                 }
@@ -311,6 +314,13 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             default:
                 break;
         }
+    }
+
+    private ValueTask<bool> HasCredentialAsync(McpConnection connection, string name, string storedValue, CancellationToken cancellationToken)
+    {
+        return _credentialReader.HasCredentialAsync(
+            new CredentialContext(connection, name, storedValue, McpConstants.DataProtectionPurpose),
+            cancellationToken);
     }
 
     private static void ValidateStdIoConnection(McpConnection connection, ValidationResultDetails result)

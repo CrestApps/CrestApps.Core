@@ -30,6 +30,7 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.TryAddSingleton<IRemoteFileEgressPolicy, DefaultRemoteFileEgressPolicy>();
+        services.AddCoreCredentialReader();
         services.TryAddScoped<SftpRemoteFileClientFactory>();
 
         return services.AddCoreIngestionConnector<SftpIngestionConnector>(
@@ -51,6 +52,7 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.TryAddSingleton<IRemoteFileEgressPolicy, DefaultRemoteFileEgressPolicy>();
+        services.AddCoreCredentialReader();
 
         return services.AddCoreAIMcpResourceType<SftpResourceTypeHandler>(SftpResourceConstants.Type, entry =>
                 {

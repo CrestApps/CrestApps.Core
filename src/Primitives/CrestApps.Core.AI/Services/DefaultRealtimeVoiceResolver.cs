@@ -4,7 +4,7 @@ using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Realtime;
 using CrestApps.Core.AI.Speech;
-using Microsoft.AspNetCore.DataProtection;
+using CrestApps.Core.Security;
 
 namespace CrestApps.Core.AI.Services;
 
@@ -18,26 +18,26 @@ public sealed class DefaultRealtimeVoiceResolver : IRealtimeVoiceResolver
     private readonly IEnumerable<IAIProviderConnectionHandler> _connectionHandlers;
     private readonly IAIProviderConnectionStore _connectionCatalog;
     private readonly IAIDeploymentStore _deploymentStore;
-    private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly ICredentialReader _credentialReader;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultRealtimeVoiceResolver"/> class.
     /// </summary>
     /// <param name="clientProviders">The client providers.</param>
     /// <param name="connectionHandlers">The connection handlers.</param>
-    /// <param name="dataProtectionProvider">The data protection provider.</param>
+    /// <param name="credentialReader">The reader of the API key a deployment with its own connection uses.</param>
     /// <param name="connectionCatalog">The connection catalog.</param>
     /// <param name="deploymentStore">The deployment store, used to reach the speaking deployment of a cascaded realtime deployment.</param>
     public DefaultRealtimeVoiceResolver(
         IEnumerable<IAIClientProvider> clientProviders,
         IEnumerable<IAIProviderConnectionHandler> connectionHandlers,
-        IDataProtectionProvider dataProtectionProvider,
+        ICredentialReader credentialReader,
         IAIProviderConnectionStore connectionCatalog,
         IAIDeploymentStore deploymentStore)
     {
         _clientProviders = clientProviders;
         _connectionHandlers = connectionHandlers;
-        _dataProtectionProvider = dataProtectionProvider;
+        _credentialReader = credentialReader;
         _connectionCatalog = connectionCatalog;
         _deploymentStore = deploymentStore;
     }
@@ -109,6 +109,6 @@ public sealed class DefaultRealtimeVoiceResolver : IRealtimeVoiceResolver
                 $"Unable to find connection '{deployment.ConnectionName}' for provider '{deployment.ClientName}'.");
         }
 
-        return AIDeploymentConnectionEntryFactory.Create(deployment, _dataProtectionProvider);
+        return await AIDeploymentConnectionEntryFactory.CreateAsync(deployment, _credentialReader);
     }
 }

@@ -1,9 +1,11 @@
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CrestApps.Core.AI.Http;
 using CrestApps.Core.AI.Tooling.Parameters;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.WebUtilities;
@@ -295,7 +297,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         switch (_settings.AuthenticationType)
         {
             case HttpApiRequestAuthenticationType.ApiKey:
-                var apiKey = Unprotect(services, _settings.ApiKey);
+                var apiKey = await ReadCredentialAsync(services, _instance, nameof(_settings.ApiKey), _settings.ApiKey, cancellationToken);
 
                 if (!string.IsNullOrWhiteSpace(apiKey))
                 {
@@ -309,7 +311,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
                 break;
 
             case HttpApiRequestAuthenticationType.Bearer:
-                var token = Unprotect(services, _settings.BearerToken);
+                var token = await ReadCredentialAsync(services, _instance, nameof(_settings.BearerToken), _settings.BearerToken, cancellationToken);
 
                 if (!string.IsNullOrWhiteSpace(token))
                 {
@@ -321,7 +323,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             case HttpApiRequestAuthenticationType.Basic:
                 if (!string.IsNullOrWhiteSpace(_settings.Username))
                 {
-                    var password = Unprotect(services, _settings.Password);
+                    var password = await ReadCredentialAsync(services, _instance, nameof(_settings.Password), _settings.Password, cancellationToken);
                     var raw = $"{_settings.Username}:{password}";
                     var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(raw));
 
@@ -451,7 +453,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             {
                 ["grant_type"] = "password",
                 ["username"] = _settings.Username.Trim(),
-                ["password"] = Unprotect(services, _settings.Password) ?? string.Empty,
+                ["password"] = await ReadCredentialAsync(services, _instance, nameof(_settings.Password), _settings.Password, cancellationToken) ?? string.Empty,
             }, logger, cancellationToken);
         }
 
@@ -468,7 +470,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         CancellationToken cancellationToken)
     {
         var clientId = _settings.ClientId;
-        var clientSecret = Unprotect(services, _settings.ClientSecret);
+        var clientSecret = await ReadCredentialAsync(services, _instance, nameof(_settings.ClientSecret), _settings.ClientSecret, cancellationToken);
 
         if (!string.IsNullOrEmpty(clientId))
         {
@@ -620,7 +622,8 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             }
 
             if (!current.TryGet<HttpApiRequestToolSettings>(out var currentSettings) ||
-                !HasSameTokenSettings(currentSettings, _settings))
+                !HasSameTokenSettings(currentSettings, _settings) ||
+                !await HasSameTokenCredentialsAsync(services, current, currentSettings, cancellationToken))
             {
                 if (logger?.IsEnabled(LogLevel.Debug) == true)
                 {
@@ -672,6 +675,25 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             string.Equals(current.Username?.Trim(), original.Username?.Trim(), StringComparison.Ordinal) &&
             string.Equals(current.Password, original.Password, StringComparison.Ordinal) &&
             string.Equals(current.Scope?.Trim(), original.Scope?.Trim(), StringComparison.Ordinal);
+    }
+
+    private async ValueTask<bool> HasSameTokenCredentialsAsync(
+        IServiceProvider services,
+        AIToolInstance current,
+        HttpApiRequestToolSettings currentSettings,
+        CancellationToken cancellationToken)
+    {
+        // A host that keeps the credentials itself can point the instance at another one without changing the settings,
+        // so what the two instances resolve to is compared as well.
+        return ReferenceEquals(current, _instance) ||
+            (string.Equals(
+                await ReadCredentialAsync(services, current, nameof(currentSettings.ClientSecret), currentSettings.ClientSecret, cancellationToken),
+                await ReadCredentialAsync(services, _instance, nameof(_settings.ClientSecret), _settings.ClientSecret, cancellationToken),
+                StringComparison.Ordinal) &&
+            string.Equals(
+                await ReadCredentialAsync(services, current, nameof(currentSettings.Password), currentSettings.Password, cancellationToken),
+                await ReadCredentialAsync(services, _instance, nameof(_settings.Password), _settings.Password, cancellationToken),
+                StringComparison.Ordinal));
     }
 
     private static string NormalizeAddress(string address)
@@ -889,6 +911,33 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             .Protect(value);
     }
 
+    private static async ValueTask<string> ReadCredentialAsync(
+        IServiceProvider services,
+        AIToolInstance instance,
+        string name,
+        string storedValue,
+        CancellationToken cancellationToken)
+    {
+        var credentialReader = services?.GetService<ICredentialReader>();
+
+        if (credentialReader is null)
+        {
+            return Unprotect(services, storedValue);
+        }
+
+        try
+        {
+            return await credentialReader.ReadAsync(
+                new CredentialContext(instance, name, storedValue, HttpApiRequestToolConstants.DataProtectionPurpose),
+                cancellationToken);
+        }
+        catch (CryptographicException)
+        {
+            // The value was not protected (for example, seeded from configuration); use it as-is.
+            return storedValue;
+        }
+    }
+
     private static string Unprotect(IServiceProvider services, string value)
     {
         if (string.IsNullOrEmpty(value))
@@ -909,7 +958,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
                 .CreateProtector(HttpApiRequestToolConstants.DataProtectionPurpose)
                 .Unprotect(value);
         }
-        catch (System.Security.Cryptography.CryptographicException)
+        catch (CryptographicException)
         {
             // The value was not protected (for example, seeded from configuration); use it as-is.
             return value;

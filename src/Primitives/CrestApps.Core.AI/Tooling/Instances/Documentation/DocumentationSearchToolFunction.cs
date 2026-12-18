@@ -41,6 +41,7 @@ public sealed class DocumentationSearchToolFunction : AIFunction
     private readonly string _description;
     private readonly AIToolInstance _instance;
     private readonly Func<IServiceProvider, IDocumentationSource> _sourceFactory;
+    private readonly Func<IServiceProvider, CancellationToken, ValueTask<IDocumentationSource>> _liveSourceFactory;
     private readonly bool _isLiveSearch;
 
     /// <summary>
@@ -61,13 +62,41 @@ public sealed class DocumentationSearchToolFunction : AIFunction
         AIToolInstance instance,
         Func<IServiceProvider, IDocumentationSource> sourceFactory,
         bool isLiveSearch = false)
+        : this(name, description, instance, isLiveSearch)
+    {
+        _sourceFactory = sourceFactory;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DocumentationSearchToolFunction"/> class for a source that runs a live
+    /// query and keeps nothing between searches. The source is built for every search instead of being cached, so a
+    /// credential it needs is read each time.
+    /// </summary>
+    /// <param name="name">The function name exposed to the AI model.</param>
+    /// <param name="description">The description exposed to the AI model.</param>
+    /// <param name="instance">The configured tool instance the function belongs to.</param>
+    /// <param name="liveSourceFactory">A factory that builds the runtime documentation source from request services.</param>
+    public DocumentationSearchToolFunction(
+        string name,
+        string description,
+        AIToolInstance instance,
+        Func<IServiceProvider, CancellationToken, ValueTask<IDocumentationSource>> liveSourceFactory)
+        : this(name, description, instance, isLiveSearch: true)
+    {
+        _liveSourceFactory = liveSourceFactory;
+    }
+
+    private DocumentationSearchToolFunction(
+        string name,
+        string description,
+        AIToolInstance instance,
+        bool isLiveSearch)
     {
         _name = name;
         _description = string.IsNullOrWhiteSpace(description)
             ? name
             : description;
         _instance = instance;
-        _sourceFactory = sourceFactory;
         _isLiveSearch = isLiveSearch;
     }
 
@@ -129,9 +158,9 @@ public sealed class DocumentationSearchToolFunction : AIFunction
 
         try
         {
-            var materializer = services.GetRequiredService<IDocumentationSourceMaterializer>();
-            var signature = (_instance.ModifiedUtc ?? _instance.CreatedUtc).Ticks.ToString(CultureInfo.InvariantCulture);
-            var source = materializer.GetOrCreate(_instance.ItemId, signature, () => _sourceFactory(services));
+            var source = _liveSourceFactory is null
+                ? GetCachedSource(services)
+                : await _liveSourceFactory(services, cancellationToken);
 
             results = await source.SearchAsync(request, cancellationToken) ?? [];
         }
@@ -199,6 +228,14 @@ public sealed class DocumentationSearchToolFunction : AIFunction
         }
 
         return builder.ToString();
+    }
+
+    private IDocumentationSource GetCachedSource(IServiceProvider services)
+    {
+        var materializer = services.GetRequiredService<IDocumentationSourceMaterializer>();
+        var signature = (_instance.ModifiedUtc ?? _instance.CreatedUtc).Ticks.ToString(CultureInfo.InvariantCulture);
+
+        return materializer.GetOrCreate(_instance.ItemId, signature, () => _sourceFactory(services));
     }
 
     private static bool TryConvertToInt32(object value, out int result)

@@ -1,3 +1,4 @@
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -30,7 +31,7 @@ public sealed class AlgoliaDocumentationToolSource : IAIToolInstanceSource
             ? "Searches the configured documentation site and returns the most relevant passages with their source URLs."
             : instance.Description;
 
-        return new DocumentationSearchToolFunction(functionName, description, instance, services =>
+        return new DocumentationSearchToolFunction(functionName, description, instance, async (services, cancellationToken) =>
         {
             var site = new AlgoliaDocSearchSite
             {
@@ -38,7 +39,7 @@ public sealed class AlgoliaDocumentationToolSource : IAIToolInstanceSource
                     ? functionName
                     : instance.Name,
                 ApplicationId = settings.ApplicationId,
-                ApiKey = UnprotectApiKey(settings.ApiKey, instance, services),
+                ApiKey = await ReadApiKeyAsync(settings.ApiKey, instance, services, cancellationToken),
                 IndexName = settings.IndexName,
                 MaxResults = settings.MaxResults,
             };
@@ -49,32 +50,37 @@ public sealed class AlgoliaDocumentationToolSource : IAIToolInstanceSource
                 ?? NullLogger<AlgoliaDocumentationSource>.Instance;
 
             return new AlgoliaDocumentationSource(site, options, httpClientFactory, logger);
-        }, isLiveSearch: true);
+        });
     }
 
-    private static string UnprotectApiKey(string apiKey, AIToolInstance instance, IServiceProvider services)
+    private static async ValueTask<string> ReadApiKeyAsync(
+        string storedValue,
+        AIToolInstance instance,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(apiKey))
-        {
-            return apiKey;
-        }
+        var credentialReader = services.GetService<ICredentialReader>();
 
-        var protector = services.GetService<IDataProtectionProvider>()
-            ?.CreateProtector(DocumentationToolConstants.AlgoliaDataProtectionPurpose);
-
-        if (protector is null)
+        if (credentialReader is null)
         {
-            return apiKey;
+            var dataProtectionProvider = services.GetService<IDataProtectionProvider>();
+
+            if (dataProtectionProvider is null)
+            {
+                return storedValue;
+            }
+
+            credentialReader = new DataProtectionCredentialReader(dataProtectionProvider);
         }
 
         var logger = services.GetService<ILoggerFactory>()?.CreateLogger<AlgoliaDocumentationToolSource>()
             ?? NullLogger<AlgoliaDocumentationToolSource>.Instance;
 
-        return DataProtectionHelper.Unprotect(
-            protector,
-            apiKey,
+        return await credentialReader.ReadOrStoredValueAsync(
+            new CredentialContext(instance, nameof(AlgoliaDocumentationToolSettings.ApiKey), storedValue, DocumentationToolConstants.AlgoliaDataProtectionPurpose),
             logger,
             "Failed to unprotect Algolia documentation API key for tool instance '{ToolInstanceId}'.",
-            instance.ItemId);
+            [instance.ItemId],
+            cancellationToken);
     }
 }

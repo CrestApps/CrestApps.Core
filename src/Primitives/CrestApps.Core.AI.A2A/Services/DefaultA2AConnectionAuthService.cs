@@ -21,9 +21,15 @@ internal sealed class DefaultA2AConnectionAuthService : IA2AConnectionAuthServic
     /// </summary>
     /// <param name="metadata">The metadata.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    public async Task<Dictionary<string, string>> BuildHeadersAsync(A2AConnectionMetadata metadata, CancellationToken cancellationToken = default)
+    public Task<Dictionary<string, string>> BuildHeadersAsync(A2AConnectionMetadata metadata, CancellationToken cancellationToken = default)
     {
-        return await _authHeaderBuilder.BuildHeadersAsync(metadata, A2AConstants.DataProtectionPurpose, cancellationToken);
+        return _authHeaderBuilder.BuildHeadersAsync(metadata, A2AConstants.DataProtectionPurpose, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<Dictionary<string, string>> BuildHeadersAsync(A2AConnection connection, A2AConnectionMetadata metadata, CancellationToken cancellationToken = default)
+    {
+        return _authHeaderBuilder.BuildHeadersAsync(connection, metadata, A2AConstants.DataProtectionPurpose, cancellationToken);
     }
 
     /// <summary>
@@ -34,8 +40,17 @@ internal sealed class DefaultA2AConnectionAuthService : IA2AConnectionAuthServic
     /// <param name="cancellationToken">The cancellation token.</param>
     public async Task ConfigureHttpClientAsync(HttpClient httpClient, A2AConnectionMetadata metadata, CancellationToken cancellationToken = default)
     {
-        var headers = await BuildHeadersAsync(metadata, cancellationToken);
+        AddHeaders(httpClient, await BuildHeadersAsync(metadata, cancellationToken));
+    }
 
+    /// <inheritdoc />
+    public async Task ConfigureHttpClientAsync(HttpClient httpClient, A2AConnection connection, A2AConnectionMetadata metadata, CancellationToken cancellationToken = default)
+    {
+        AddHeaders(httpClient, await BuildHeadersAsync(connection, metadata, cancellationToken));
+    }
+
+    private static void AddHeaders(HttpClient httpClient, Dictionary<string, string> headers)
+    {
         foreach (var header in headers)
         {
             httpClient.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);

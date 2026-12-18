@@ -136,7 +136,9 @@ A secret is **write-only in the UI**. The form is told that one is stored, never
 field left blank keeps what is already there — so changing a port does not silently clear a
 password. Secrets are encrypted with the same data protector the
 [MCP resource types](../mcp/resource-types.md) use, which is the same one the connectors decrypt
-with; a mismatch there would read back as no credential at all rather than as an error.
+with; a mismatch there would read back as no credential at all rather than as an error. A host that keeps
+them somewhere else, such as in a secret store, supplies them with its own
+[`ICredentialReader`](../core/core-services.md#credentials-a-record-uses).
 
 Changing a record from one protocol to the other takes the previous connection with it. A record
 never keeps a credential for a server it no longer reads.

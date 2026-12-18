@@ -6,7 +6,7 @@ using CrestApps.Core.AI.ElevenLabs;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Speech;
-using Microsoft.AspNetCore.DataProtection;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
@@ -44,7 +44,7 @@ public sealed class VoiceLibraryRegistrationTests
         var resolver = new DefaultVoiceLibraryResolver(
             [libraryProvider.Object],
             [],
-            Mock.Of<IDataProtectionProvider>(),
+            Mock.Of<ICredentialReader>(),
             connections.Object);
 
         // A deployment with a stored connection that no longer exists says so instead of speaking with the wrong key.

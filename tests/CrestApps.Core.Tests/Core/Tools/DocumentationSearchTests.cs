@@ -5,6 +5,8 @@ using System.Text;
 using CrestApps.Core.AI.Crawling;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tooling.Instances.Documentation;
+using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -95,10 +97,17 @@ public sealed class DocumentationSearchTests
     }
 
     /// <summary>
-    /// Verifies that the Algolia source unprotects the stored API key before issuing a search request.
+    /// Verifies that the Algolia source unprotects the stored API key before issuing a search request, and uses a key that
+    /// was stored unprotected as it is, with and without a registered credential reader.
     /// </summary>
-    [Fact]
-    public async Task AlgoliaSource_InvokeAsync_UnprotectsStoredApiKey()
+    /// <param name="isProtected">Whether the key is stored protected.</param>
+    /// <param name="hasCredentialReader">Whether the default credential reader is registered.</param>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AlgoliaSource_InvokeAsync_UnprotectsStoredApiKey(bool isProtected, bool hasCredentialReader)
     {
         var dataProtectionProvider = new EphemeralDataProtectionProvider();
         var protector = dataProtectionProvider.CreateProtector(DocumentationToolConstants.AlgoliaDataProtectionPurpose);
@@ -114,7 +123,9 @@ public sealed class DocumentationSearchTests
         instance.Put(new AlgoliaDocumentationToolSettings
         {
             ApplicationId = "APP123",
-            ApiKey = protector.Protect("search-key"),
+            ApiKey = isProtected
+                ? protector.Protect("search-key")
+                : "search-key",
             IndexName = "docs-index",
         });
 
@@ -123,6 +134,11 @@ public sealed class DocumentationSearchTests
         services.AddSingleton<IDataProtectionProvider>(dataProtectionProvider);
         services.AddSingleton<IDocumentationSourceMaterializer, DefaultDocumentationSourceMaterializer>();
         services.AddSingleton<IHttpClientFactory>(httpClientFactory);
+
+        if (hasCredentialReader)
+        {
+            services.AddSingleton<ICredentialReader>(new DataProtectionCredentialReader(dataProtectionProvider));
+        }
 
         using var provider = services.BuildServiceProvider();
 
@@ -138,6 +154,60 @@ public sealed class DocumentationSearchTests
 
         Assert.Contains("Getting started", result?.ToString());
         Assert.Equal("search-key", httpClientFactory.ApiKey);
+    }
+
+    /// <summary>
+    /// Verifies that the Algolia source asks the host for its API key on every search, so a key that changed is used
+    /// without saving the instance again.
+    /// </summary>
+    [Fact]
+    public async Task AlgoliaSource_InvokeAsync_AsksTheHostForTheApiKeyOnEverySearch()
+    {
+        var httpClientFactory = new CapturingHttpClientFactory();
+        var instance = new AIToolInstance
+        {
+            ItemId = "instance-5",
+            Source = DocumentationToolConstants.AlgoliaSourceName,
+            Name = "algolia",
+            CreatedUtc = DateTime.UnixEpoch,
+        };
+
+        instance.Put(new AlgoliaDocumentationToolSettings
+        {
+            ApplicationId = "APP123",
+            IndexName = "docs-index",
+        });
+
+        var apiKey = "first-key";
+        var credentialReader = new RecordingCredentialReader(_ => apiKey);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<ICredentialReader>(credentialReader);
+        services.AddSingleton<IHttpClientFactory>(httpClientFactory);
+
+        using var provider = services.BuildServiceProvider();
+
+        var function = Assert.IsType<DocumentationSearchToolFunction>(new AlgoliaDocumentationToolSource().CreateTool(instance));
+        var arguments = new AIFunctionArguments
+        {
+            Services = provider,
+        };
+        arguments["query"] = "start";
+
+        await function.InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal("first-key", httpClientFactory.ApiKey);
+
+        apiKey = "second-key";
+        await function.InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal("second-key", httpClientFactory.ApiKey);
+        Assert.All(credentialReader.Contexts, context =>
+        {
+            Assert.Same(instance, context.Owner);
+            Assert.Equal(nameof(AlgoliaDocumentationToolSettings.ApiKey), context.Name);
+            Assert.Equal(DocumentationToolConstants.AlgoliaDataProtectionPurpose, context.DataProtectionPurpose);
+        });
     }
 
     /// <summary>

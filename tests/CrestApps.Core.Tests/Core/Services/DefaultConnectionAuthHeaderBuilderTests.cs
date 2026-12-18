@@ -1,6 +1,9 @@
 using System.Text;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Services;
+using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -188,13 +191,96 @@ public sealed class DefaultConnectionAuthHeaderBuilderTests
         Assert.Empty(headers);
     }
 
-    private static DefaultConnectionAuthHeaderBuilder CreateBuilder(IOAuth2TokenService tokenService = null)
+    [Fact]
+    public async Task BuildHeadersAsync_UsesAValueThatCannotBeDecryptedAsItIsStored()
     {
-        var dataProtectionProvider = new PassthroughDataProtectionProvider();
+        var builder = CreateBuilder(credentialReader: new DataProtectionCredentialReader(new EphemeralDataProtectionProvider()));
+        var metadata = CreateMetadata(ClientAuthenticationType.ApiKey);
+        metadata.ApiKey = "stored-in-clear";
+
+        var headers = await builder.BuildHeadersAsync(metadata, TestPurpose, TestContext.Current.CancellationToken);
+
+        Assert.Equal("stored-in-clear", headers["Authorization"]);
+    }
+
+    [Fact]
+    public async Task BuildHeadersAsync_AsksTheHostForACredentialThatIsNotStored()
+    {
+        var owner = new AIToolInstance { ItemId = "connection-1" };
+        var credentialReader = new RecordingCredentialReader(context => $"{context.Name}-from-host");
+        var builder = CreateBuilder(credentialReader: credentialReader);
+
+        var apiKeyHeaders = await builder.BuildHeadersAsync(owner, CreateMetadata(ClientAuthenticationType.ApiKey), TestPurpose, TestContext.Current.CancellationToken);
+
+        Assert.Equal("ApiKey-from-host", apiKeyHeaders["Authorization"]);
+
+        var basic = CreateMetadata(ClientAuthenticationType.Basic);
+        basic.BasicUsername = "user";
+        var basicHeaders = await builder.BuildHeadersAsync(owner, basic, TestPurpose, TestContext.Current.CancellationToken);
+
+        Assert.Equal($"Basic {Convert.ToBase64String(Encoding.UTF8.GetBytes("user:BasicPassword-from-host"))}", basicHeaders["Authorization"]);
+
+        Assert.Equal(["ApiKey", "BasicPassword"], credentialReader.Contexts.Select(context => context.Name));
+        Assert.All(credentialReader.Contexts, context =>
+        {
+            Assert.Same(owner, context.Owner);
+            Assert.Equal(TestPurpose, context.DataProtectionPurpose);
+            Assert.Null(context.StoredValue);
+        });
+    }
+
+    [Fact]
+    public async Task BuildHeadersAsync_AsksTheHostForTheOAuth2CredentialsThatAreNotStored()
+    {
+        var certificate = Convert.ToBase64String([1, 2, 3]);
+        var tokenService = new Mock<IOAuth2TokenService>();
+        tokenService
+            .Setup(service => service.AcquireTokenAsync("https://login.example.com", "client", "host-OAuth2ClientSecret", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("secret-token");
+        tokenService
+            .Setup(service => service.AcquireTokenWithPrivateKeyJwtAsync("https://login.example.com", "client", "host-OAuth2PrivateKey", null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("key-token");
+        tokenService
+            .Setup(service => service.AcquireTokenWithMtlsAsync("https://login.example.com", "client", new byte[] { 1, 2, 3 }, "host-OAuth2ClientCertificatePassword", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("certificate-token");
+
+        var credentialReader = new RecordingCredentialReader(context => context.Name == "OAuth2ClientCertificate" ? certificate : $"host-{context.Name}");
+        var builder = CreateBuilder(tokenService.Object, credentialReader);
+
+        foreach (var (authenticationType, expectedToken) in new[]
+        {
+            (ClientAuthenticationType.OAuth2ClientCredentials, "secret-token"),
+            (ClientAuthenticationType.OAuth2PrivateKeyJwt, "key-token"),
+            (ClientAuthenticationType.OAuth2Mtls, "certificate-token"),
+        })
+        {
+            var metadata = CreateMetadata(authenticationType);
+            metadata.OAuth2TokenEndpoint = "https://login.example.com";
+            metadata.OAuth2ClientId = "client";
+
+            var headers = await builder.BuildHeadersAsync(new AIToolInstance(), metadata, TestPurpose, TestContext.Current.CancellationToken);
+
+            Assert.Equal($"Bearer {expectedToken}", headers["Authorization"]);
+        }
+    }
+
+    [Fact]
+    public async Task BuildHeadersAsync_WithTheConnection_UsesABuilderThatOnlyKnowsTheMetadata()
+    {
+        IConnectionAuthHeaderBuilder builder = new MetadataOnlyHeaderBuilder();
+
+        var headers = await builder.BuildHeadersAsync(new AIToolInstance(), CreateMetadata(ClientAuthenticationType.ApiKey), TestPurpose, TestContext.Current.CancellationToken);
+
+        Assert.Equal(TestPurpose, headers["X-Custom"]);
+    }
+
+    private static DefaultConnectionAuthHeaderBuilder CreateBuilder(IOAuth2TokenService tokenService = null, ICredentialReader credentialReader = null)
+    {
+        credentialReader ??= new DataProtectionCredentialReader(new PassthroughDataProtectionProvider());
         tokenService ??= Mock.Of<IOAuth2TokenService>();
         var logger = NullLogger<DefaultConnectionAuthHeaderBuilder>.Instance;
 
-        return new DefaultConnectionAuthHeaderBuilder(dataProtectionProvider, tokenService, logger);
+        return new DefaultConnectionAuthHeaderBuilder(credentialReader, tokenService, logger);
     }
 
     private static TestConnectionAuthMetadata CreateMetadata(ClientAuthenticationType authType)
@@ -219,6 +305,12 @@ public sealed class DefaultConnectionAuthHeaderBuilderTests
         public string OAuth2ClientCertificate { get; set; }
         public string OAuth2ClientCertificatePassword { get; set; }
         public Dictionary<string, string> AdditionalHeaders { get; set; }
+    }
+
+    private sealed class MetadataOnlyHeaderBuilder : IConnectionAuthHeaderBuilder
+    {
+        public Task<Dictionary<string, string>> BuildHeadersAsync(IConnectionAuthMetadata metadata, string dataProtectionPurpose, CancellationToken cancellationToken = default)
+            => Task.FromResult(new Dictionary<string, string> { ["X-Custom"] = dataProtectionPurpose });
     }
 
     private sealed class PassthroughDataProtectionProvider : IDataProtectionProvider
