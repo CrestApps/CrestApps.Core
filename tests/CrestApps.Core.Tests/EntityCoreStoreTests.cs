@@ -125,6 +125,47 @@ public sealed class EntityCoreStoreTests
     }
 
     [Fact]
+    public async Task Chat_session_prompt_store_reads_pages_in_the_order_of_the_whole_session()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await using var harness = await EntityCoreTestHarness.CreateAsync();
+        using var scope = harness.Services.CreateScope();
+        var promptStore = scope.ServiceProvider.GetRequiredService<IAIChatSessionPromptStore>();
+        var committer = scope.ServiceProvider.GetRequiredService<IStoreCommitter>();
+        var tie = new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
+
+        // Not added in the order of their creation time, and two at the same time.
+        foreach (var (id, sessionId, createdUtc) in new[]
+        {
+            ("newest", "session-1", tie.AddHours(1)),
+            ("tie-first", "session-1", tie),
+            ("other", "session-2", tie),
+            ("tie-second", "session-1", tie),
+            ("oldest", "session-1", tie.AddHours(-1)),
+        })
+        {
+            await promptStore.CreateAsync(
+                new AIChatSessionPrompt { ItemId = id, SessionId = sessionId, Role = Microsoft.Extensions.AI.ChatRole.User, Content = id, CreatedUtc = createdUtc },
+                cancellationToken);
+            await committer.CommitAsync(cancellationToken);
+        }
+
+        Assert.Equal(["oldest", "tie-first", "tie-second", "newest"], (await promptStore.GetPromptsAsync("session-1")).Select(prompt => prompt.ItemId));
+        Assert.Equal(["tie-second", "newest"], await ReadAsync(null, 2));
+        Assert.Equal(["tie-first"], await ReadAsync("tie-second", 1));
+        Assert.Equal(["oldest", "tie-first"], await ReadAsync("tie-second", 10));
+        Assert.Empty(await ReadAsync("oldest", 10));
+        Assert.Empty(await ReadAsync("other", 10));
+        Assert.Empty(await ReadAsync("missing", 10));
+
+        async Task<IEnumerable<string>> ReadAsync(string beforePromptId, int count)
+        {
+            return (await promptStore.GetPromptsBeforeAsync("session-1", beforePromptId, count, cancellationToken)).Select(prompt => prompt.ItemId);
+        }
+    }
+
+    [Fact]
     public async Task Entity_core_stores_support_specialized_queries()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
