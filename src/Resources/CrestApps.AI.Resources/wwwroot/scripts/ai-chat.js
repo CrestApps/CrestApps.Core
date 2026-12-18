@@ -27,8 +27,7 @@
 			assistantLabel: "Assistant",
 			protocol: "agui",
 			sendPageContext: true,
-			initialMessageCount: null,
-			earlierMessageCount: 20,
+			messageCount: null,
 			earlierMessagesLabel: "Load earlier messages",
 			loadingMessagesLabel: "Loading messages…",
 			loadingEarlierMessagesLabel: "Loading earlier messages…",
@@ -558,6 +557,7 @@
 		const PAGE_LOADS_WITHIN_MS = 3e4;
 		const CONTINUE_RUN_STORAGE_KEY = "crestapps-agui-continue-run";
 		const CONTINUE_RUN_MAX_WAIT_MS = 12e4;
+		const DEFAULT_MESSAGE_COUNT = 10;
 		const EARLIER_MESSAGES_MARGIN = "300px 0px 0px 0px";
 		const MAX_CONTINUE_RUN_DEPTH = 5;
 		function readContinueRunMarker() {
@@ -1569,7 +1569,7 @@
 						this.watchForEarlierMessages();
 					},
 					canLoadWhenOpened(sessionId) {
-						if (!(config.initialMessageCount > 0) || this.isHistoryLoaded || !hasWidgetConfig || !widgetBehavior || typeof widgetBehavior.isPanelClosed !== "function") return false;
+						if (!(config.messageCount > 0) || this.isHistoryLoaded || !hasWidgetConfig || !widgetBehavior || typeof widgetBehavior.isPanelClosed !== "function") return false;
 						const marker = readContinueRunMarker();
 						return !(!!marker && marker.sessionId === sessionId && Date.now() - marker.at <= CONTINUE_RUN_MAX_WAIT_MS) && widgetBehavior.isPanelClosed(this);
 					},
@@ -1581,7 +1581,7 @@
 						}
 					},
 					showHistory() {
-						if (!(config.initialMessageCount > 0) || !this.chatContainer) return;
+						if (!(config.messageCount > 0) || !this.chatContainer) return;
 						if (this.isHistoryLoaded) {
 							if (this.chatContainer.scrollTop === 0) this.chatContainer.scrollTop = this.chatContainer.scrollHeight;
 							return;
@@ -1591,28 +1591,32 @@
 					isAnswering() {
 						return !!this.stream || [this.aguiRun, this.streamedAnswer].some((answer) => !!answer && answer.isStarting === true);
 					},
+					hasSentMessages() {
+						return this.isAnswering() || this.messages.some((message) => message.role === "user");
+					},
 					async loadRecentMessages(sessionId) {
 						const request = ++this.historyRequest;
 						const isPlaceholderShown = this.isPlaceholderVisible;
 						let page = null;
 						let hasFailed = false;
 						if (!this.isHistoryLoaded) {
-							if (!this.isAnswering()) this.messages = [];
+							if (!this.hasSentMessages()) this.messages = [];
 							this.hidePlaceholder();
 							this.setHistoryStatus("loading");
 						} else this.setHistoryStatus("");
 						try {
-							page = await this.connection.invoke("LoadRecentMessages", sessionId, config.initialMessageCount);
+							page = await this.connection.invoke("LoadRecentMessages", sessionId, config.messageCount);
 						} catch (err) {
 							console.error(err);
 							hasFailed = true;
 						}
 						if (request !== this.historyRequest) return;
-						const isAnswering = this.isAnswering() && sessionId === this.getSessionId();
-						if (page && !this.isHistoryLoaded && (isAnswering || this.isConversationMode)) {
+						const isShownSession = sessionId === this.getSessionId();
+						const isAnswering = this.isAnswering() && isShownSession;
+						if (page && !this.isHistoryLoaded && (this.hasSentMessages() && isShownSession || this.isConversationMode)) {
 							this.isHistoryLoaded = true;
 							this.documents = page.documents || [];
-							this.addEarlierMessages(page);
+							this.addEarlierMessages(page, this.withoutShownMessages(page.messages ?? []));
 						} else if (page && isAnswering) {
 							this.setHistoryStatus("");
 							this.watchForEarlierMessages();
@@ -1664,7 +1668,7 @@
 						let page = null;
 						this.setHistoryStatus("loading");
 						try {
-							page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, config.earlierMessageCount);
+							page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, config.messageCount || DEFAULT_MESSAGE_COUNT);
 						} catch (err) {
 							console.error(err);
 						}
@@ -1672,14 +1676,21 @@
 						if (page) this.addEarlierMessages(page);
 						else this.setHistoryStatus("failed");
 					},
-					addEarlierMessages(page) {
+					withoutShownMessages(pageMessages) {
+						const shownIds = this.messages.map((message) => message.id).filter(Boolean);
+						const sentTexts = this.messages.filter((message) => message.role === "user").map((message) => message.content);
+						const firstShown = pageMessages.findIndex((message) => shownIds.includes(message.id));
+						let end = firstShown < 0 ? pageMessages.length : firstShown;
+						while (end > 0 && pageMessages[end - 1].role === "user" && sentTexts.includes(pageMessages[end - 1].content)) end--;
+						return pageMessages.slice(0, end);
+					},
+					addEarlierMessages(page, pageMessages = page.messages ?? []) {
 						const container = this.chatContainer;
 						const scrollHeight = container.scrollHeight;
 						const scrollTop = container.scrollTop;
-						const pageMessages = page.messages ?? [];
 						const messages = this.prepareMessages(pageMessages, []);
 						this.hasEarlierMessages = page.hasEarlierMessages;
-						this.oldestMessageId = pageMessages.length ? pageMessages[0].id : this.oldestMessageId;
+						this.oldestMessageId = page.messages?.length ? page.messages[0].id : this.oldestMessageId;
 						this.keepMessageIndexes(() => {
 							const shownMessages = this.messages.filter((message) => {
 								const answeredCalls = (message.toolCalls || []).filter((call) => call.answeredEarlier).length;
@@ -2560,16 +2571,16 @@
 						button.setAttribute("title", isCopied ? this.copiedTitle : this.copyTitle);
 						button.replaceChildren(DOMPurify.sanitize(iconHtml, { RETURN_DOM_FRAGMENT: true }));
 					},
-					synthesizeSpeech(text, cacheIndex) {
+					synthesizeSpeech(text, cacheKey) {
 						if (!this.textToSpeechEnabled || !text || !this.connection) return;
 						this.audioChunks = [];
 						this.isPlayingAudio = true;
-						this._ttsCacheIndex = cacheIndex !== void 0 ? cacheIndex : -1;
+						this._ttsCacheKey = cacheKey || null;
 						this.connection.invoke("SynthesizeSpeech", this.getProfileId(), this.getSessionId(), text, this.ttsVoiceName).catch((err) => {
 							console.error("TTS synthesis error:", err);
 							this.isPlayingAudio = false;
 							this.ttsPlayingMessageIndex = -1;
-							this._ttsCacheIndex = -1;
+							this._ttsCacheKey = null;
 							this.$nextTick(() => this.updateTtsPlaybackButtons());
 						});
 					},
@@ -2582,11 +2593,12 @@
 						window.dispatchEvent(new CustomEvent("crestapps-ai-chat-stop-tts", { detail: { sourceId: this.ttsInstanceId } }));
 						this.ttsPlayingMessageIndex = index;
 						this.$nextTick(() => this.updateTtsPlaybackButtons());
-						if (this.ttsAudioCache[index]) {
-							this.playAudioBlob(this.ttsAudioCache[index]);
+						const cacheKey = message.id || this.messageKey(message);
+						if (this.ttsAudioCache[cacheKey]) {
+							this.playAudioBlob(this.ttsAudioCache[cacheKey]);
 							return;
 						}
-						this.synthesizeSpeech(message.content, index);
+						this.synthesizeSpeech(message.content, cacheKey);
 					},
 					playCollectedAudio() {
 						if (this.audioChunks.length === 0) {
@@ -2606,9 +2618,9 @@
 						}
 						this.audioChunks = [];
 						const blob = new Blob([combined], { type: "audio/mp3" });
-						if (this._ttsCacheIndex >= 0) {
-							this.ttsAudioCache[this._ttsCacheIndex] = blob;
-							this._ttsCacheIndex = -1;
+						if (this._ttsCacheKey) {
+							this.ttsAudioCache[this._ttsCacheKey] = blob;
+							this._ttsCacheKey = null;
 						}
 						if (this.currentAudioElement) {
 							this.audioPlayQueue.push(blob);
@@ -3197,7 +3209,7 @@
 						return true;
 					},
 					loadSession(sessionId) {
-						if (config.initialMessageCount > 0) {
+						if (config.messageCount > 0) {
 							this.loadRecentMessages(sessionId);
 							return;
 						}
@@ -3404,12 +3416,10 @@
 			if (element.hasAttribute("data-coreai-chat-widget-container-selector") && settings.allowWidgetHost !== true) return null;
 			const appElementSelector = getAttributeValue(element, "data-coreai-chat-app-element-selector");
 			if (!appElementSelector) return null;
-			const initialMessageCount = Number.parseInt(getAttributeValue(element, "data-coreai-chat-initial-message-count"), 10);
-			const earlierMessageCount = Number.parseInt(getAttributeValue(element, "data-coreai-chat-earlier-message-count"), 10);
+			const messageCount = Number.parseInt(getAttributeValue(element, "data-coreai-chat-message-count"), 10);
 			const config = {
 				signalRHubUrl: getAttributeValue(element, "data-coreai-chat-signalr-hub-url"),
-				initialMessageCount: initialMessageCount > 0 ? initialMessageCount : void 0,
-				earlierMessageCount: earlierMessageCount > 0 ? earlierMessageCount : void 0,
+				messageCount: messageCount > 0 ? messageCount : void 0,
 				appElementSelector,
 				chatContainerElementSelector: getAttributeValue(element, "data-coreai-chat-container-element-selector"),
 				inputElementSelector: getAttributeValue(element, "data-coreai-chat-input-element-selector"),

@@ -14,11 +14,6 @@ public sealed class AIChatSessionMessagePage
     public const int DefaultMessageCount = 10;
 
     /// <summary>
-    /// The number of older messages a chat loads each time the user scrolls up, when nobody asked for another number.
-    /// </summary>
-    public const int DefaultEarlierMessageCount = 20;
-
-    /// <summary>
     /// The most messages a client can ask for. A page can hold up to twice as many, to start at a user message.
     /// </summary>
     public const int MaxMessageCount = 100;

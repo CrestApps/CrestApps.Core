@@ -1068,24 +1068,23 @@ The MVC and Blazor sample hosts expose this as **Settings > Admin widget > Displ
 
 ### Loading a long history in pages
 
-A widget starts again on every page. By default it loads the whole session each time, with the input and the result of every tool call, so each page gets slower as the conversation gets longer. Set `data-coreai-chat-initial-message-count` (or `initialMessageCount` in a JSON config) to load only the newest messages:
+A widget starts again on every page. By default it loads the whole session each time, with the input and the result of every tool call, so each page gets slower as the conversation gets longer. Set `data-coreai-chat-message-count` (or `messageCount` in a JSON config) to load that many messages at a time, the newest ones first:
 
 ```html
 <div
   data-coreai-chat-widget-container-selector="#widget-panel"
-  data-coreai-chat-initial-message-count="10"
+  data-coreai-chat-message-count="10"
   ...>
 </div>
 ```
 
 With a number from 1 to 100:
 
-- The chat loads about that many messages. It can load up to twice as many, to start at a message of the user.
-- Older messages load as the user scrolls up, or with **Load earlier messages** at the top: 20 at a time, or as many as `data-coreai-chat-earlier-message-count` (`earlierMessageCount`) says, from 1 to 100. A badge at the top of the chat says so while they load. It has the color of the widget's header (`--ai-widget-primary`).
+- The chat opens with about that many messages, and loads about as many older ones each time the user scrolls up, or with **Load earlier messages** at the top. It can load up to twice as many at a time, to start at a message of the user. A badge at the top of the chat says so while they load. It has the color of the widget's header (`--ai-widget-primary`).
 - A widget that is closed joins its session but loads no message until the user opens it. A run that goes on from the page before is the exception: it loads them right away.
 - A finished tool call comes with its name, title and state. Its input and result are loaded when the user opens its card, and stay in the browser until the page goes away. The newest turn comes with its details, up to 32,768 characters, and so do calls that wait for an approval.
 
-The setting works for a chat on its own page as well. The MVC and Blazor sample hosts expose both numbers under **Settings > Admin widget**, as **Messages loaded at first** and **Messages loaded while scrolling up**.
+The setting works for a chat on its own page as well. The MVC and Blazor sample hosts expose it as **Settings > Admin widget > Messages loaded at a time**.
 
 A host with its own message template must key the messages with `messageKey(message)`, so that what is drawn in a message, such as a chart, stays when older messages are added above it:
 

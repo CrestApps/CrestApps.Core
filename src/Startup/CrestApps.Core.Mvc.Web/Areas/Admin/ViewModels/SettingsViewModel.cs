@@ -179,9 +179,7 @@ public sealed class SettingsViewModel
 
     public AIChatAdminWidgetDisplayMode AdminWidgetDisplayMode { get; set; } = AIChatAdminWidgetDisplayMode.Floating;
 
-    public int AdminWidgetInitialMessageCount { get; set; } = AIChatSessionMessagePage.DefaultMessageCount;
-
-    public int AdminWidgetEarlierMessageCount { get; set; } = AIChatSessionMessagePage.DefaultEarlierMessageCount;
+    public int AdminWidgetMessageCount { get; set; } = AIChatSessionMessagePage.DefaultMessageCount;
 
     // Prompt security settings.
     public bool SecurityEnabled { get; set; } = true;

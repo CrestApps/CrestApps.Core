@@ -20,7 +20,7 @@ function readAsset(name) {
 
 // Loads the chat and the widget script into a page, with a Vue that only records the app it is given, so the app's
 // methods can be called against the page's markup. The hub answers from `hub`, and every call is recorded.
-async function startChat({ hub = {}, messageCount = 4, earlierMessageCount = undefined, widget = null, sessionId = SESSION, initialPrompt = null } = {}) {
+async function startChat({ hub = {}, messageCount = 4, widget = null, sessionId = SESSION, initialPrompt = null } = {}) {
     const dom = new JSDOM(`<!doctype html><html><body>
         <div id="panel" class="${widget?.open ? 'open' : ''}">
             <div id="chat-container"><div id="placeholder"></div><div id="chat-app"></div></div>
@@ -83,8 +83,7 @@ async function startChat({ hub = {}, messageCount = 4, earlierMessageCount = und
         sendButtonElementSelector: '#send-btn',
         placeholderElementSelector: '#placeholder',
         messageTemplate: '<div></div>',
-        initialMessageCount: messageCount,
-        earlierMessageCount,
+        messageCount,
         initialPrompt,
         widget: widget ? { chatWidgetContainer: '#panel', chatWidgetStateName: 'widget', enableResizing: false } : undefined,
     });
@@ -186,16 +185,17 @@ test('the chat loads the newest messages, and older ones each time the user reac
     chat.scrollToTop();
     await settle();
 
-    assert.deepStrictEqual(chat.calls[1], ['LoadEarlierMessages', SESSION, 'u28', 20]);
-    assert.strictEqual(chat.app.messages.length, 24);
-    assert.strictEqual(ids(chat.app)[0], 'u18');
+    assert.deepStrictEqual(chat.calls[1], ['LoadEarlierMessages', SESSION, 'u28', 4]);
+    assert.strictEqual(chat.app.messages.length, 8);
+    assert.strictEqual(ids(chat.app)[0], 'u26');
 
-    chat.scrollToTop();
-    await settle();
-    chat.scrollToTop();
-    await settle();
+    for (let loaded = 12; loaded <= 60; loaded += 4) {
+        chat.scrollToTop();
+        await settle();
 
-    assert.strictEqual(chat.app.messages.length, 60);
+        assert.strictEqual(chat.app.messages.length, loaded);
+    }
+
     assert.deepStrictEqual(ids(chat.app), turns(30).map(message => message.id));
 
     // At the start of the session there is nothing more to offer or to watch for.
@@ -206,15 +206,31 @@ test('the chat loads the newest messages, and older ones each time the user reac
     assert.strictEqual(chat.calls.length, callCount);
 });
 
-test('each scroll to the top loads as many older messages as the setting says', async () => {
-    const chat = await startChat({ hub: sessionHub(turns(30)), earlierMessageCount: 10 });
+test('one number drives both: the chat opens with that many messages and loads as many each time the user scrolls up', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(30)), messageCount: 10 });
 
-    for (const loaded of [14, 24, 34]) {
+    assert.deepStrictEqual(chat.calls, [['LoadRecentMessages', SESSION, 10]]);
+    assert.strictEqual(chat.app.messages.length, 10);
+
+    for (const loaded of [20, 30, 40]) {
         chat.scrollToTop();
         await settle();
 
         assert.strictEqual(chat.calls.at(-1)[3], 10);
         assert.strictEqual(chat.app.messages.length, loaded);
+    }
+});
+
+test('the number is read from the attribute of the page', async () => {
+    const { window } = await startChat();
+    const element = window.document.createElement('div');
+    element.setAttribute('data-coreai-chat-app-element-selector', '#chat-app');
+
+    assert.strictEqual(window.coreAIChatManager.buildConfigFromElement(element).messageCount, undefined);
+
+    for (const [value, expected] of [['10', 10], ['0', undefined], ['many', undefined]]) {
+        element.setAttribute('data-coreai-chat-message-count', value);
+        assert.strictEqual(window.coreAIChatManager.buildConfigFromElement(element).messageCount, expected);
     }
 });
 
@@ -301,7 +317,7 @@ test('the button loads older messages without scrolling, and offers to try again
     chat.history.querySelector('button').click();
     await settle();
 
-    assert.strictEqual(chat.app.messages.length, 24);
+    assert.strictEqual(chat.app.messages.length, 8);
 });
 
 test('older messages are put above the ones on screen, which do not move', async () => {
@@ -394,19 +410,19 @@ test('an answer saved after its page was gone replaces the newest messages and k
 
     chat.scrollToTop();
     await settle();
-    assert.strictEqual(chat.app.messages.length, 24);
+    assert.strictEqual(chat.app.messages.length, 8);
 
     const late = [...all.slice(-2), user('u30'), assistant('a30')];
     chat.handlers.LoadSession({ sessionId: SESSION, messages: JSON.parse(JSON.stringify(late)), hasEarlierMessages: true, documents: [] });
 
-    assert.strictEqual(chat.app.messages.length, 26);
+    assert.strictEqual(chat.app.messages.length, 10);
     assert.deepStrictEqual(ids(chat.app).slice(-4), ['u29', 'a29', 'u30', 'a30']);
     assert.strictEqual(chat.app.hasEarlierMessages, true);
 
     // The next older page still starts where the loaded ones do.
     chat.scrollToTop();
     await settle();
-    assert.deepStrictEqual(chat.calls.at(-1), ['LoadEarlierMessages', SESSION, 'u18', 20]);
+    assert.deepStrictEqual(chat.calls.at(-1), ['LoadEarlierMessages', SESSION, 'u26', 4]);
 });
 
 test('a message sent before the older ones arrived stays below them', async () => {
@@ -475,7 +491,7 @@ test('older messages can be loaded again after a reload of the session gave up o
     hub.LoadEarlierMessages = loadEarlierMessages;
     chat.scrollToTop();
     await settle();
-    assert.strictEqual(chat.app.messages.length, 44);
+    assert.strictEqual(chat.app.messages.length, 12);
 });
 
 test('a session that started on a full page keeps its messages when a late answer arrives', async () => {
@@ -500,6 +516,98 @@ test('the card of an allowed call shows its whole input when only the call that 
     });
 
     assert.match(chat.app.messages[1].htmlContent, new RegExp(text));
+});
+
+test('a message that was saved before the history was read is shown once', async () => {
+    const messages = turns(30);
+    const hub = sessionHub(messages);
+    const loadRecentMessages = hub.LoadRecentMessages;
+    hub.LoadRecentMessages = () => { throw new Error('connection lost'); };
+    const chat = await startChat({ hub });
+
+    chat.window.console.error = () => { };
+    assert.match(chat.history.textContent, /could not be loaded/);
+
+    // The user sends a message instead of trying again, and tries again while the answer is being written.
+    chat.app.messages.push({ role: 'user', content: 'sent early' });
+    chat.app.stream = { dispose() { } };
+    messages.push({ id: 'saved', role: 'user', content: 'sent early' });
+    hub.LoadRecentMessages = loadRecentMessages;
+    chat.history.querySelector('button').click();
+    await settle();
+
+    assert.deepStrictEqual(Array.from(chat.app.messages, message => message.content), ['a28', 'u29', 'a29', 'sent early']);
+});
+
+test('an older message with the same text as the one just sent is kept', async () => {
+    let answer = null;
+    const hub = sessionHub([user('u0'), assistant('a0'), { id: 'u1', role: 'user', content: 'yes' }, assistant('a1')]);
+    const loadRecentMessages = hub.LoadRecentMessages;
+    hub.LoadRecentMessages = async (...parameters) => {
+        await new Promise(resolve => { answer = resolve; });
+
+        return loadRecentMessages(...parameters);
+    };
+    const chat = await startChat({ hub });
+
+    chat.app.messages.push({ role: 'user', content: 'yes' });
+    chat.app.stream = { dispose() { } };
+    answer();
+    await settle();
+
+    assert.deepStrictEqual(Array.from(chat.app.messages, message => message.content), ['u0', 'a0', 'yes', 'a1', 'yes']);
+});
+
+test('a message that was answered before the history arrived stays, with its answer', async () => {
+    let answer = null;
+    const messages = turns(30);
+    const hub = sessionHub(messages);
+    const loadRecentMessages = hub.LoadRecentMessages;
+    hub.LoadRecentMessages = async (...parameters) => {
+        await new Promise(resolve => { answer = resolve; });
+
+        return loadRecentMessages(...parameters);
+    };
+    const chat = await startChat({ hub });
+
+    // One message is refused at once, which is not saved. The next one is answered, and the page has both already.
+    chat.app.messages.push({ role: 'user', content: 'refused' }, { role: 'assistant', content: 'Please wait a moment.' });
+    chat.app.messages.push({ role: 'user', content: 'asked' }, assistant('answer-id'));
+    messages.push({ id: 'saved', role: 'user', content: 'asked' }, assistant('answer-id'));
+    answer();
+    await settle();
+
+    assert.deepStrictEqual(Array.from(chat.app.messages, message => message.content), ['u29', 'a29', 'refused', 'Please wait a moment.', 'asked', 'answer-id']);
+
+    // The older ones are still found from where the page began.
+    chat.scrollToTop();
+    await settle();
+    assert.deepStrictEqual(chat.calls.at(-1), ['LoadEarlierMessages', SESSION, 'u29', 4]);
+});
+
+test('a recording that is read aloud stays with its message when older ones are added above it', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(30)) });
+    const { app } = chat;
+    const spoken = [];
+    const played = [];
+
+    app.textToSpeechEnabled = true;
+    app.stopAudio = () => { app.ttsPlayingMessageIndex = -1; };
+    app.synthesizeSpeech = (text, cacheKey) => { spoken.push(text); app.ttsAudioCache[cacheKey] = 'recording of ' + text; };
+    app.playAudioBlob = recording => { played.push(recording); };
+
+    app.toggleMessageTts(app.messages[3], 3);
+    app.stopAudio();
+    chat.scrollToTop();
+    await settle();
+
+    // Another message is in the fourth place now.
+    app.toggleMessageTts(app.messages[3], 3);
+    app.stopAudio();
+    app.toggleMessageTts(app.messages[7], 7);
+
+    assert.deepStrictEqual(spoken, ['a29', 'a27']);
+    assert.deepStrictEqual(played, ['recording of a29']);
 });
 
 test('messages of a session the user has left are not shown', async () => {
@@ -625,7 +733,7 @@ test('a message keeps its key when others are added above it', async () => {
     await settle();
 
     assert.strictEqual(chat.app.messageKey(chat.app.messages.at(-1)), key);
-    assert.strictEqual(new Set(chat.app.messages.map(message => chat.app.messageKey(message))).size, 24);
+    assert.strictEqual(new Set(chat.app.messages.map(message => chat.app.messageKey(message))).size, 8);
 });
 
 test('an empty session shows its initial prompt, and a session with messages does not', async () => {

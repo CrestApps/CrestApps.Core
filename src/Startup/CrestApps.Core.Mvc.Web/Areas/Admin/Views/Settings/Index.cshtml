@@ -380,17 +380,10 @@
                     </div>
 
                     <div class="mb-3" data-admin-widget-options="true">
-                        <label asp-for="AdminWidgetInitialMessageCount" class="form-label">Messages loaded at first</label>
-                        <input asp-for="AdminWidgetInitialMessageCount" class="form-control" type="number" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" />
-                        <span asp-validation-for="AdminWidgetInitialMessageCount" class="text-danger"></span>
-                        <div class="form-text">How many of the newest messages the widget loads when it opens. Older messages load as you scroll up. A lower number opens faster on a slow connection.</div>
-                    </div>
-
-                    <div class="mb-3" data-admin-widget-options="true">
-                        <label asp-for="AdminWidgetEarlierMessageCount" class="form-label">Messages loaded while scrolling up</label>
-                        <input asp-for="AdminWidgetEarlierMessageCount" class="form-control" type="number" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" />
-                        <span asp-validation-for="AdminWidgetEarlierMessageCount" class="text-danger"></span>
-                        <div class="form-text">How many older messages load each time you scroll up. A lower number loads less at a time; a higher number means fewer waits.</div>
+                        <label asp-for="AdminWidgetMessageCount" class="form-label">Messages loaded at a time</label>
+                        <input asp-for="AdminWidgetMessageCount" class="form-control" type="number" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" />
+                        <span asp-validation-for="AdminWidgetMessageCount" class="text-danger"></span>
+                        <div class="form-text">How many messages the widget loads when it opens, and how many older ones each time you scroll up. A lower number opens faster on a slow connection.</div>
                     </div>
 
                     <div class="mb-3" data-admin-widget-options="true">

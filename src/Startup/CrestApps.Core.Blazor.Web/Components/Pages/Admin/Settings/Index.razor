@@ -484,23 +484,13 @@ else
                         </div>
 
                         <div class="mb-3">
-                            <label for="widgetInitialMessageCount" class="form-label">Messages loaded at first</label>
-                            <InputNumber id="widgetInitialMessageCount" class="form-control" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" @bind-Value="_model.AdminWidgetInitialMessageCount" />
-                            @if (_errors.TryGetValue(nameof(_model.AdminWidgetInitialMessageCount), out var messageCountErr))
+                            <label for="widgetMessageCount" class="form-label">Messages loaded at a time</label>
+                            <InputNumber id="widgetMessageCount" class="form-control" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" @bind-Value="_model.AdminWidgetMessageCount" />
+                            @if (_errors.TryGetValue(nameof(_model.AdminWidgetMessageCount), out var messageCountErr))
                             {
                                 <span class="text-danger">@messageCountErr</span>
                             }
-                            <div class="form-text">How many of the newest messages the widget loads when it opens. Older messages load as you scroll up. A lower number opens faster on a slow connection.</div>
-                        </div>
-
-                        <div class="mb-3">
-                            <label for="widgetEarlierMessageCount" class="form-label">Messages loaded while scrolling up</label>
-                            <InputNumber id="widgetEarlierMessageCount" class="form-control" min="1" max="@CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount" @bind-Value="_model.AdminWidgetEarlierMessageCount" />
-                            @if (_errors.TryGetValue(nameof(_model.AdminWidgetEarlierMessageCount), out var earlierMessageCountErr))
-                            {
-                                <span class="text-danger">@earlierMessageCountErr</span>
-                            }
-                            <div class="form-text">How many older messages load each time you scroll up. A lower number loads less at a time; a higher number means fewer waits.</div>
+                            <div class="form-text">How many messages the widget loads when it opens, and how many older ones each time you scroll up. A lower number opens faster on a slow connection.</div>
                         </div>
 
                         <div class="mb-3">
@@ -1170,8 +1160,7 @@ else
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : adminWidgetSettings.PrimaryColor,
             AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
-            AdminWidgetInitialMessageCount = adminWidgetSettings.GetInitialMessageCountAttributeValue(),
-            AdminWidgetEarlierMessageCount = adminWidgetSettings.GetEarlierMessageCountAttributeValue(),
+            AdminWidgetMessageCount = adminWidgetSettings.GetMessageCountAttributeValue(),
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -1586,14 +1575,9 @@ else
             _errors[nameof(_model.AdminWidgetPrimaryColor)] = "Color must be a valid hex value such as #6c757d.";
         }
 
-        if (!AIChatAdminWidgetSettings.IsValidMessageCount(_model.AdminWidgetInitialMessageCount))
+        if (!AIChatAdminWidgetSettings.IsValidMessageCount(_model.AdminWidgetMessageCount))
         {
-            _errors[nameof(_model.AdminWidgetInitialMessageCount)] = $"Enter a number from 1 to {CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount}.";
-        }
-
-        if (!AIChatAdminWidgetSettings.IsValidMessageCount(_model.AdminWidgetEarlierMessageCount))
-        {
-            _errors[nameof(_model.AdminWidgetEarlierMessageCount)] = $"Enter a number from 1 to {CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount}.";
+            _errors[nameof(_model.AdminWidgetMessageCount)] = $"Enter a number from 1 to {CrestApps.Core.AI.Chat.Models.AIChatSessionMessagePage.MaxMessageCount}.";
         }
 
         if (!string.IsNullOrWhiteSpace(_model.AdminWidgetProfileId))
@@ -1775,8 +1759,7 @@ else
             DisplayMode = Enum.IsDefined(_model.AdminWidgetDisplayMode)
                 ? _model.AdminWidgetDisplayMode
                 : AIChatAdminWidgetDisplayMode.Floating,
-            InitialMessageCount = _model.AdminWidgetInitialMessageCount,
-            EarlierMessageCount = _model.AdminWidgetEarlierMessageCount,
+            MessageCount = _model.AdminWidgetMessageCount,
         });
 
         ChatRateLimitTierTextFormatter.TryParse(_model.SecurityAnonymousMessageRateLimitTiers, out var anonymousMessageTiers, out _);

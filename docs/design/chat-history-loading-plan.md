@@ -91,17 +91,15 @@ the card, so loaded history leaves them out and opening the card fetches them.
 - A tool an agent ran has its own card and loads its own details.
 - Streaming is not changed. A live turn shows its calls as before.
 
-### 3.5 Two settings
+### 3.5 One setting
 
-The admin widget settings get two numbers, each from 1 to 100:
+The admin widget settings get one number, **Messages loaded at a time**, from 1 to 100 and 10 by default. It drives both
+loads: at 10, the chat opens with the newest 10 messages and loads 10 older ones each time the user scrolls up.
 
-- **Messages loaded at first**, 10 by default, which every page loads when the widget is open;
-- **Messages loaded while scrolling up**, 20 by default, for each time the user reaches the older messages.
+The widget passes it to the chat as `messageCount`, so any page that hosts a chat can set it, not only the admin widget.
+The size limits are fixed in code.
 
-The widget passes them to the chat as `initialMessageCount` and `earlierMessageCount`, so any page that hosts a chat can
-set them, not only the admin widget. The size limits are fixed in code.
-
-Both sample hosts (MVC and Blazor) show the settings. The full-page chat does not pass a count and keeps loading the
+Both sample hosts (MVC and Blazor) show the setting. The full-page chat does not pass a count and keeps loading the
 whole session, until the owner decides otherwise (see section 8).
 
 ### 3.6 Cheaper drawing
@@ -151,13 +149,13 @@ and results. The MVC sample host with the YesSql store; medians of three page lo
 
 A separate pull request there, after this one:
 
-- pass the settings from its admin widget settings;
+- pass the setting from its admin widget settings;
 - key the messages in its chat templates by `messageKey(message)`, as the sample hosts do, so charts stay drawn when
   older messages are added above them.
 
 ## 8. Questions for the owner
 
-1. Is 10 the right default for the first page?
+1. Is 10 the right default?
 2. Should the full-page chat also load in pages by default, or stay as it is?
 3. Should hosts that pass no count keep getting the whole session, or get pages by default in 2.0?
 4. Should the YesSql prompt index get a creation time, with the migration that needs, so the database cuts the page?

@@ -160,8 +160,7 @@ public sealed class SettingsController : Controller
                 ? AIChatAdminWidgetSettings.DefaultSecondaryColor
                 : adminWidgetSettings.PrimaryColor,
             AdminWidgetDisplayMode = adminWidgetSettings.DisplayMode,
-            AdminWidgetInitialMessageCount = adminWidgetSettings.GetInitialMessageCountAttributeValue(),
-            AdminWidgetEarlierMessageCount = adminWidgetSettings.GetEarlierMessageCountAttributeValue(),
+            AdminWidgetMessageCount = adminWidgetSettings.GetMessageCountAttributeValue(),
             SecurityEnabled = promptSecuritySettings.EnableInjectionDetection || promptSecuritySettings.EnableOutputFiltering || promptSecuritySettings.EnableSecurityPreamble || promptSecuritySettings.EnableInputDelimiters,
             SecurityEnableInjectionDetection = promptSecuritySettings.EnableInjectionDetection,
             SecurityEnableOutputFiltering = promptSecuritySettings.EnableOutputFiltering,
@@ -293,14 +292,9 @@ public sealed class SettingsController : Controller
             ModelState.AddModelError(nameof(model.AdminWidgetPrimaryColor), "Color must be a valid hex value such as #6c757d.");
         }
 
-        if (!AIChatAdminWidgetSettings.IsValidMessageCount(model.AdminWidgetInitialMessageCount))
+        if (!AIChatAdminWidgetSettings.IsValidMessageCount(model.AdminWidgetMessageCount))
         {
-            ModelState.AddModelError(nameof(model.AdminWidgetInitialMessageCount), $"Enter a number from 1 to {AIChatSessionMessagePage.MaxMessageCount}.");
-        }
-
-        if (!AIChatAdminWidgetSettings.IsValidMessageCount(model.AdminWidgetEarlierMessageCount))
-        {
-            ModelState.AddModelError(nameof(model.AdminWidgetEarlierMessageCount), $"Enter a number from 1 to {AIChatSessionMessagePage.MaxMessageCount}.");
+            ModelState.AddModelError(nameof(model.AdminWidgetMessageCount), $"Enter a number from 1 to {AIChatSessionMessagePage.MaxMessageCount}.");
         }
 
         if (!string.IsNullOrWhiteSpace(model.AdminWidgetProfileId))
@@ -506,8 +500,7 @@ public sealed class SettingsController : Controller
             DisplayMode = Enum.IsDefined(model.AdminWidgetDisplayMode)
                 ? model.AdminWidgetDisplayMode
                 : AIChatAdminWidgetDisplayMode.Floating,
-            InitialMessageCount = model.AdminWidgetInitialMessageCount,
-            EarlierMessageCount = model.AdminWidgetEarlierMessageCount,
+            MessageCount = model.AdminWidgetMessageCount,
         });
 
         _siteSettings.Set(new PromptSecurityOptions

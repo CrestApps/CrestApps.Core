@@ -60,11 +60,10 @@ window.coreAIChatManager = function () {
         // Sends the page the user is on (title, address, selected text) with each message, plus what the scripts
         // registered with window.crestAppsAGUI.registerContextProvider add.
         sendPageContext: true,
-        // How many of a session's newest messages the chat loads at first. The older ones load as the user scrolls up, and
-        // the input and the result of a tool call when its card is opened. Without a number the whole session is loaded.
-        initialMessageCount: null,
-        // How many older messages are loaded each time the user scrolls up.
-        earlierMessageCount: 20,
+        // How many messages the chat loads at a time: the newest ones at first, and as many older ones each time the user
+        // scrolls up. The input and the result of a tool call load when its card is opened. Without a number the whole
+        // session is loaded at once.
+        messageCount: null,
         earlierMessagesLabel: 'Load earlier messages',
         loadingMessagesLabel: 'Loading messages…',
         loadingEarlierMessagesLabel: 'Loading earlier messages…',
@@ -930,6 +929,9 @@ window.coreAIChatManager = function () {
     const PAGE_LOADS_WITHIN_MS = 30000;
     const CONTINUE_RUN_STORAGE_KEY = 'crestapps-agui-continue-run';
     const CONTINUE_RUN_MAX_WAIT_MS = 120000;
+    // How many older messages are loaded when the page has no number of its own: a late answer can leave such a chat with
+    // only the newest ones.
+    const DEFAULT_MESSAGE_COUNT = 10;
     // How far from the top the older messages are loaded.
     const EARLIER_MESSAGES_MARGIN = '300px 0px 0px 0px';
     const MAX_CONTINUE_RUN_DEPTH = 5;
@@ -2473,7 +2475,7 @@ window.coreAIChatManager = function () {
                 // A closed widget waits with its messages until the user opens it, unless the run that opened this page goes
                 // on here: that needs the last message.
                 canLoadWhenOpened(sessionId) {
-                    if (!(config.initialMessageCount > 0) || this.isHistoryLoaded || !hasWidgetConfig || !widgetBehavior || typeof widgetBehavior.isPanelClosed !== 'function') {
+                    if (!(config.messageCount > 0) || this.isHistoryLoaded || !hasWidgetConfig || !widgetBehavior || typeof widgetBehavior.isPanelClosed !== 'function') {
                         return false;
                     }
 
@@ -2494,7 +2496,7 @@ window.coreAIChatManager = function () {
                 },
                 // The user opened the widget.
                 showHistory() {
-                    if (!(config.initialMessageCount > 0) || !this.chatContainer) {
+                    if (!(config.messageCount > 0) || !this.chatContainer) {
                         return;
                     }
 
@@ -2515,6 +2517,10 @@ window.coreAIChatManager = function () {
                 isAnswering() {
                     return !!this.stream || [this.aguiRun, this.streamedAnswer].some(answer => !!answer && answer.isStarting === true);
                 },
+                // Whether the user sent something that is shown, answered or not.
+                hasSentMessages() {
+                    return this.isAnswering() || this.messages.some(message => message.role === 'user');
+                },
                 async loadRecentMessages(sessionId) {
                     const request = ++this.historyRequest;
                     const isPlaceholderShown = this.isPlaceholderVisible;
@@ -2522,8 +2528,9 @@ window.coreAIChatManager = function () {
                     let hasFailed = false;
 
                     if (!this.isHistoryLoaded) {
-                        // All there can be yet is the initial prompt, which is for a session without messages.
-                        if (!this.isAnswering()) {
+                        // Until the user sends something, all there can be is the initial prompt, which is for a session
+                        // without messages.
+                        if (!this.hasSentMessages()) {
                             this.messages = [];
                         }
 
@@ -2535,7 +2542,7 @@ window.coreAIChatManager = function () {
                     }
 
                     try {
-                        page = await this.connection.invoke("LoadRecentMessages", sessionId, config.initialMessageCount);
+                        page = await this.connection.invoke("LoadRecentMessages", sessionId, config.messageCount);
                     } catch (err) {
                         console.error(err);
                         hasFailed = true;
@@ -2545,13 +2552,15 @@ window.coreAIChatManager = function () {
                         return;
                     }
 
-                    const isAnswering = this.isAnswering() && sessionId === this.getSessionId();
+                    const isShownSession = sessionId === this.getSessionId();
+                    const isAnswering = this.isAnswering() && isShownSession;
 
-                    if (page && !this.isHistoryLoaded && (isAnswering || this.isConversationMode)) {
-                        // The user sent a message before the older ones arrived. They go above it.
+                    if (page && !this.isHistoryLoaded && ((this.hasSentMessages() && isShownSession) || this.isConversationMode)) {
+                        // The user sent a message before the older ones arrived, and it can be answered already. They go
+                        // above it.
                         this.isHistoryLoaded = true;
                         this.documents = page.documents || [];
-                        this.addEarlierMessages(page);
+                        this.addEarlierMessages(page, this.withoutShownMessages(page.messages ?? []));
                     } else if (page && isAnswering) {
                         // The answer that is being written must not be wiped by the older messages.
                         this.setHistoryStatus('');
@@ -2633,7 +2642,7 @@ window.coreAIChatManager = function () {
                     this.setHistoryStatus('loading');
 
                     try {
-                        page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, config.earlierMessageCount);
+                        page = await this.connection.invoke("LoadEarlierMessages", this.getSessionId(), this.oldestMessageId, config.messageCount || DEFAULT_MESSAGE_COUNT);
                     } catch (err) {
                         console.error(err);
                     }
@@ -2648,16 +2657,29 @@ window.coreAIChatManager = function () {
                         this.setHistoryStatus('failed');
                     }
                 },
+                // The messages of the newest page that come before what was sent on this page, which can be saved already. An
+                // answer has its id; the user's message has none here, so it is the same text with nothing after it.
+                withoutShownMessages(pageMessages) {
+                    const shownIds = this.messages.map(message => message.id).filter(Boolean);
+                    const sentTexts = this.messages.filter(message => message.role === 'user').map(message => message.content);
+                    const firstShown = pageMessages.findIndex(message => shownIds.includes(message.id));
+                    let end = firstShown < 0 ? pageMessages.length : firstShown;
+
+                    while (end > 0 && pageMessages[end - 1].role === 'user' && sentTexts.includes(pageMessages[end - 1].content)) {
+                        end--;
+                    }
+
+                    return pageMessages.slice(0, end);
+                },
                 // Puts older messages above the ones shown, which stay where the user sees them.
-                addEarlierMessages(page) {
+                addEarlierMessages(page, pageMessages = page.messages ?? []) {
                     const container = this.chatContainer;
                     const scrollHeight = container.scrollHeight;
                     const scrollTop = container.scrollTop;
-                    const pageMessages = page.messages ?? [];
                     const messages = this.prepareMessages(pageMessages, []);
 
                     this.hasEarlierMessages = page.hasEarlierMessages;
-                    this.oldestMessageId = pageMessages.length ? pageMessages[0].id : this.oldestMessageId;
+                    this.oldestMessageId = page.messages?.length ? page.messages[0].id : this.oldestMessageId;
 
                     this.keepMessageIndexes(() => {
                         // A call the user answered in one of the older messages keeps its card there.
@@ -3998,21 +4020,21 @@ window.coreAIChatManager = function () {
                     button.setAttribute('title', isCopied ? this.copiedTitle : this.copyTitle);
                     button.replaceChildren(DOMPurify.sanitize(iconHtml, { RETURN_DOM_FRAGMENT: true }));
                 },
-                synthesizeSpeech(text, cacheIndex) {
+                synthesizeSpeech(text, cacheKey) {
                     if (!this.textToSpeechEnabled || !text || !this.connection) {
                         return;
                     }
 
                     this.audioChunks = [];
                     this.isPlayingAudio = true;
-                    this._ttsCacheIndex = cacheIndex !== undefined ? cacheIndex : -1;
+                    this._ttsCacheKey = cacheKey || null;
 
                     this.connection.invoke("SynthesizeSpeech", this.getProfileId(), this.getSessionId(), text, this.ttsVoiceName)
                         .catch(err => {
                             console.error("TTS synthesis error:", err);
                             this.isPlayingAudio = false;
                             this.ttsPlayingMessageIndex = -1;
-                            this._ttsCacheIndex = -1;
+                            this._ttsCacheKey = null;
                             this.$nextTick(() => this.updateTtsPlaybackButtons());
                         });
                 },
@@ -4029,12 +4051,15 @@ window.coreAIChatManager = function () {
                     this.ttsPlayingMessageIndex = index;
                     this.$nextTick(() => this.updateTtsPlaybackButtons());
 
-                    if (this.ttsAudioCache[index]) {
-                        this.playAudioBlob(this.ttsAudioCache[index]);
+                    // Kept by message: its place in the list changes when older messages are added above it.
+                    const cacheKey = message.id || this.messageKey(message);
+
+                    if (this.ttsAudioCache[cacheKey]) {
+                        this.playAudioBlob(this.ttsAudioCache[cacheKey]);
                         return;
                     }
 
-                    this.synthesizeSpeech(message.content, index);
+                    this.synthesizeSpeech(message.content, cacheKey);
                 },
                 playCollectedAudio() {
                     if (this.audioChunks.length === 0) {
@@ -4057,9 +4082,9 @@ window.coreAIChatManager = function () {
 
                     const blob = new Blob([combined], { type: 'audio/mp3' });
 
-                    if (this._ttsCacheIndex >= 0) {
-                        this.ttsAudioCache[this._ttsCacheIndex] = blob;
-                        this._ttsCacheIndex = -1;
+                    if (this._ttsCacheKey) {
+                        this.ttsAudioCache[this._ttsCacheKey] = blob;
+                        this._ttsCacheKey = null;
                     }
 
                     // If audio is already playing, queue this blob for sequential playback.
@@ -4948,7 +4973,7 @@ window.coreAIChatManager = function () {
                     return true;
                 },
                 loadSession(sessionId) {
-                    if (config.initialMessageCount > 0) {
+                    if (config.messageCount > 0) {
                         this.loadRecentMessages(sessionId);
 
                         return;
@@ -5280,13 +5305,11 @@ window.coreAIChatManager = function () {
             return null;
         }
 
-        const initialMessageCount = Number.parseInt(getAttributeValue(element, 'data-coreai-chat-initial-message-count'), 10);
-        const earlierMessageCount = Number.parseInt(getAttributeValue(element, 'data-coreai-chat-earlier-message-count'), 10);
+        const messageCount = Number.parseInt(getAttributeValue(element, 'data-coreai-chat-message-count'), 10);
 
         const config = {
             signalRHubUrl: getAttributeValue(element, 'data-coreai-chat-signalr-hub-url'),
-            initialMessageCount: initialMessageCount > 0 ? initialMessageCount : undefined,
-            earlierMessageCount: earlierMessageCount > 0 ? earlierMessageCount : undefined,
+            messageCount: messageCount > 0 ? messageCount : undefined,
             appElementSelector: appElementSelector,
             chatContainerElementSelector: getAttributeValue(element, 'data-coreai-chat-container-element-selector'),
             inputElementSelector: getAttributeValue(element, 'data-coreai-chat-input-element-selector'),
