@@ -234,13 +234,31 @@ public sealed class AgentToolApprovalTests
         Assert.Equal(3, harness.Model.AgentRequests.Count);
 
         var refusal = FindResult(harness.Model.AgentRequests[2], AgentApprovalTestHarness.DeleteCallId);
-        Assert.Contains("rejected", refusal, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(ToolApprovalRequests.NotAllowedReason, refusal, StringComparison.Ordinal);
         Assert.Equal($"The agent answered: The delete tool answered: {refusal}", resumed.Text);
 
         // The call to the agent was made again so the agent could report; the tool call shows as rejected.
         Assert.Equal(ChatTurnToolCallStatus.Approved, paused.Activity.ToolCalls[0].Status);
         Assert.Equal(ChatTurnToolCallStatus.Rejected, paused.Activity.ToolCalls[1].Status);
         Assert.Equal(ChatTurnToolCallStatus.Completed, Assert.Single(resumed.Activity.ToolCalls).Status);
+    }
+
+    [Fact]
+    public async Task Denying_TellsTheAssistantItMayMakeTheCallAgainWhenTheUserAsks()
+    {
+        using var harness = new AgentApprovalTestHarness { AssistantRunsTheTools = true };
+        harness.Model.ListsAndDeletesInOneRound = true;
+
+        var paused = await RunFirstTurnAsync(harness);
+        var resumed = await ResumeAsync(harness, paused, approved: false);
+
+        // What a later turn reads about the call decides what the model does when the user asks for it again.
+        var history = new List<ChatMessage>();
+
+        ChatConversationHistoryBuilder.AddToolCallMessages(history, resumed.Activity);
+
+        Assert.Equal(0, harness.DeleteTool.CallCount);
+        Assert.Equal(ToolApprovalRequests.NotAllowedReason, FindResult(history, AgentApprovalTestHarness.DeleteCallId));
     }
 
     [Fact]
@@ -681,6 +699,95 @@ public sealed class AgentToolApprovalTests
         Assert.False(response.Approved);
         Assert.Equal(AgentCallId, Assert.IsType<FunctionCallContent>(response.ToolCall).CallId);
         Assert.Null(AgentToolApprovals.Get(scope.Context));
+    }
+
+    [Fact]
+    public void TheResume_TellsTheModelWhyEachOfTheAssistantsCallsWasNotRun()
+    {
+        // Without a reason, Microsoft.Extensions.AI 11 says only that the call was rejected, and the model makes it again
+        // at once: the user was asked over and over.
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls =
+            [
+                new ChatTurnToolCall { CallId = "c1", Name = "delete_item", Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "allowed" },
+                new ChatTurnToolCall { CallId = "c2", Name = "delete_item", Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "denied" },
+                new ChatTurnToolCall { CallId = "c3", Name = "delete_item", Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "unanswered" },
+            ],
+        };
+        var history = new List<ChatMessage>();
+        var rejected = new HashSet<string>(StringComparer.Ordinal);
+        using var scope = AIInvocationScope.Begin();
+
+        ChatTurnResume.Apply(activity, CreateResumeRequest(new Dictionary<string, bool> { ["allowed"] = true, ["denied"] = false }), history, rejected, scope.Context);
+
+        Assert.Equal(
+            [("allowed", true, null), ("denied", false, ToolApprovalRequests.NotAllowedReason), ("unanswered", false, ToolApprovalRequests.NotAnsweredReason)],
+            history[^1].Contents.OfType<ToolApprovalResponseContent>().Select(response => (response.RequestId, response.Approved, response.Reason)));
+        Assert.Equal(["c2", "c3"], rejected);
+    }
+
+    [Fact]
+    public void AnAgentThatPausesAgain_ReadsWhyItsEarlierCallsWereNotRun()
+    {
+        // What Microsoft.Extensions.AI 10.11 puts before every reason. A model that reads it refuses a user who changed
+        // their mind.
+        const string neverRetry = "Tool call invocation was rejected by the approver and must not be retried.";
+        var run = new ChatTurnAgentRun
+        {
+            CallId = AgentCallId,
+            AgentName = AgentName,
+            ToolCalls =
+            [
+                new ChatTurnToolCall { CallId = "list-1", Name = "list_items", Arguments = "{}", Status = ChatTurnToolCallStatus.Completed, Result = "Items" },
+                new ChatTurnToolCall { CallId = "delete-1", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.Rejected, Result = $"{neverRetry} {ToolApprovalRequests.NotAllowedReason}" },
+                new ChatTurnToolCall { CallId = "delete-2", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.Rejected, Result = $"{neverRetry} {ToolApprovalRequests.NotAnsweredReason}" },
+                new ChatTurnToolCall { CallId = "delete-3", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.Rejected, Result = $"{neverRetry} {ToolApprovalRequests.NowRequiresApprovalReason}" },
+                new ChatTurnToolCall { CallId = "delete-4", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "denied" },
+                new ChatTurnToolCall { CallId = "delete-5", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "unanswered" },
+            ],
+        };
+
+        var history = AgentRunHistory.BuildResumeHistory(
+            "Delete the items",
+            new AgentRunResumption(run, new Dictionary<string, bool> { [AgentToolApprovals.ComposeId(AgentCallId, "denied")] = false }));
+
+        Assert.Equal(
+            ["Items", ToolApprovalRequests.NotAllowedReason, ToolApprovalRequests.NotAnsweredReason, ToolApprovalRequests.NowRequiresApprovalReason],
+            history[2].Contents.OfType<FunctionResultContent>().Select(result => result.Result?.ToString()));
+        Assert.Equal(
+            [ToolApprovalRequests.NotAllowedReason, ToolApprovalRequests.NotAnsweredReason],
+            history[4].Contents.OfType<ToolApprovalResponseContent>().Select(response => response.Reason));
+    }
+
+    [Fact]
+    public void AnAgentsCallTheClientDidNotAnswer_IsHandedBackWithoutADecision()
+    {
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls = [new ChatTurnToolCall { CallId = AgentCallId, Name = AgentName, Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval }],
+            AgentRuns =
+            [
+                new ChatTurnAgentRun
+                {
+                    CallId = AgentCallId,
+                    AgentName = AgentName,
+                    ToolCalls =
+                    [
+                        new ChatTurnToolCall { CallId = "delete-1", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "denied" },
+                        new ChatTurnToolCall { CallId = "delete-2", Name = DeleteToolName, Arguments = "{}", Status = ChatTurnToolCallStatus.AwaitingApproval, ApprovalRequestId = "unanswered" },
+                    ],
+                },
+            ],
+        };
+        var denied = AgentToolApprovals.ComposeId(AgentCallId, "denied");
+        using var scope = AIInvocationScope.Begin();
+
+        ChatTurnResume.Apply(activity, CreateResumeRequest(new Dictionary<string, bool> { [denied] = false }), [], new HashSet<string>(), scope.Context);
+
+        Assert.True(AgentToolApprovals.Get(scope.Context).TryTakeResumption(AgentCallId, out var resumption));
+
+        Assert.Equal([KeyValuePair.Create(denied, false)], resumption.Decisions);
     }
 
     [Fact]

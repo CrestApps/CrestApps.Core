@@ -1814,3 +1814,202 @@ describe('finding the right field or element', () => {
         }
     });
 });
+
+// A page that shows an editor in place of a text box. The editor puts its own text into the box when the form is submitted,
+// so what the tools put only into the box is lost.
+describe('a field behind an editor', () => {
+    const page = location.href;
+    const save = { button: 'Save', page };
+
+    // Each stands in for the part of the library the tools use. "box" is what the user sees.
+    const editors = {
+        'CodeMirror, as in EasyMDE': (doc, field, { isReadOnly = false } = {}) => {
+            field.insertAdjacentHTML('afterend', '<div class="EasyMDEContainer"><div class="CodeMirror"><textarea></textarea></div></div>');
+            field.style.display = 'none';
+
+            let text = field.value;
+            const element = doc.querySelector('.CodeMirror');
+
+            element.CodeMirror = {
+                getTextArea: () => field,
+                // The library answers every line ending as \n.
+                getValue: () => text.replace(/\r\n?/g, '\n'),
+                setValue: (value) => { text = isReadOnly ? text : value; },
+                save: () => { field.value = text; },
+            };
+            field.form.addEventListener('submit', () => element.CodeMirror.save());
+
+            return { box: doc.querySelector('.EasyMDEContainer'), type: (value) => { text = value; } };
+        },
+        Trumbowyg: (doc, field, { isReadOnly = false } = {}) => {
+            field.insertAdjacentHTML('afterend', '<div class="trumbowyg-box"><div class="trumbowyg-editor" contenteditable="true"></div></div>');
+
+            const box = doc.querySelector('.trumbowyg-box');
+            const original = field.value;
+            let hasChanged = false;
+            const type = (value) => {
+                hasChanged = true;
+                box.firstChild.innerHTML = value;
+                field.value = value;
+            };
+
+            box.append(field);
+            doc.defaultView.jQuery = Object.assign((element) => ({
+                data: (name) => (element === field && name === 'trumbowyg' ? {} : undefined),
+                trumbowyg: (command, value) => {
+                    if (!isReadOnly) {
+                        type(value);
+                    }
+                },
+            }), { fn: { trumbowyg: () => {} } });
+            // As Orchard Core does, so an HTML value nobody edited is saved as it was.
+            field.form.addEventListener('submit', () => {
+                if (!hasChanged) {
+                    field.value = original;
+                }
+            });
+
+            return { box, type };
+        },
+    };
+
+    function editorPage(create, options) {
+        const doc = formDocument(`<main><form method="post" action="/save">
+            <div class="wrapper"><label for="Body">Body</label><div class="end"><textarea id="Body" name="Body">Old text</textarea></div><div class="hint">Shown on the page.</div></div>
+            <div><label for="Title">Title</label><input id="Title" name="Title" value="Offer"></div>
+            <button type="submit">Save</button></form></main>`);
+        const field = doc.getElementById('Body');
+        const saved = [];
+
+        doc.querySelector('form').addEventListener('submit', (event) => event.preventDefault());
+
+        const editor = create(doc, field, options);
+
+        doc.querySelector('form').addEventListener('submit', () => saved.push(field.value));
+
+        return { doc, field, saved, ...editor };
+    }
+
+    Object.entries(editors).forEach(([name, create]) => {
+        it(`saves the text the agent puts into ${name}, and the card shows it`, async () => {
+            const { doc, saved, box } = editorPage(create);
+            const { data } = await run(tools(doc).page_set_form_field, { field: 'Body', value: 'New text' });
+
+            assert.strictEqual(data.previousValue, 'Old text');
+            assert.strictEqual(data.field.value, 'New text');
+            assert.ok(box.hasAttribute('data-webmcp-highlight'), 'the user sees the editor, not the box behind it');
+            assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_submit_form', save).changes, [{ label: 'Body', before: 'Old text', after: 'New text' }]);
+
+            doc.querySelector('button').click();
+
+            assert.deepStrictEqual(saved, ['New text']);
+        });
+
+        it(`lists ${name} as a field the user sees, without the box it types into`, async () => {
+            const { doc } = editorPage(create);
+            const { data } = await run(tools(doc).page_list_form_fields);
+            const body = data.fields.find((field) => field.name === 'Body');
+
+            assert.deepStrictEqual(data.fields.map((field) => field.name), ['Body', 'Title']);
+            assert.ok(!('hidden' in body));
+            assert.strictEqual(body.hint, 'Shown on the page.');
+        });
+
+        it(`shows on the card what the user typed into ${name}`, async () => {
+            const { doc, type } = editorPage(create);
+
+            await run(tools(doc).page_get_info);
+            type('Typed by the user');
+
+            assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_submit_form', save).changes, [{ label: 'Body', before: 'Old text', after: 'Typed by the user' }]);
+        });
+
+        it(`says so when ${name} does not take the text`, async () => {
+            const { doc, saved } = editorPage(create, { isReadOnly: true });
+
+            await assert.rejects(run(tools(doc).page_set_form_field, { field: 'Body', value: 'New text' }), /did not take the text/);
+
+            doc.querySelector('button').click();
+
+            assert.deepStrictEqual(saved, ['Old text']);
+        });
+    });
+
+    it('puts the text back into the editor when the page submits the form because of it', async () => {
+        const { doc, field } = editorPage(editors['CodeMirror, as in EasyMDE']);
+
+        field.addEventListener('change', () => field.form.requestSubmit());
+
+        await assert.rejects(run(tools(doc).page_set_form_field, { field: 'Body', value: 'New text' }), /page_set_live_field/);
+        assert.strictEqual(doc.querySelector('.CodeMirror').CodeMirror.getValue(), 'Old text');
+    });
+
+    it('does not fill in an editor it does not know, such as Monaco, and outlines that editor', async () => {
+        const { doc, field } = editorPage((page, box) => {
+            box.insertAdjacentHTML('beforebegin', '<div class="container"><div class="monaco-editor"><textarea class="inputarea"></textarea></div></div>');
+            box.style.display = 'none';
+        });
+        const { data: list } = await run(tools(doc).page_list_form_fields);
+
+        assert.deepStrictEqual(list.fields.map((listed) => [listed.name, !!listed.hidden]), [['Body', false], ['Title', false]]);
+
+        await assert.rejects(run(tools(doc).page_set_form_field, { field: 'Body', value: 'New text' }), /has an editor of its own/);
+        assert.strictEqual(field.value, 'Old text');
+
+        const { data } = await run(tools(doc).page_highlight_field, { field: 'Body' });
+
+        assert.strictEqual(data.visible, true);
+        assert.ok(doc.querySelector('.monaco-editor').hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('takes a text that differs only in its line endings, which the editor makes its own', async () => {
+        const { doc } = editorPage(editors['CodeMirror, as in EasyMDE']);
+        const { page_set_form_field: set } = tools(doc);
+
+        await run(set, { field: 'Body', value: 'First line\nSecond line' });
+
+        const { data } = await run(set, { field: 'Body', value: 'First line\r\nSecond line' });
+
+        assert.strictEqual(data.field.value, 'First line\nSecond line');
+    });
+
+    it('is not a hidden box that only has a preview or something else to edit next to it', async () => {
+        for (const beside of ['<iframe title="Preview"></iframe>', '<div contenteditable="true">A note</div>']) {
+            const doc = formDocument(`<form><div><label for="Data">Data</label><div><textarea id="Data" name="Data" style="display: none">Old</textarea>${beside}</div></div></form>`);
+            const { data } = await run(tools(doc).page_set_form_field, { field: 'Data', value: 'New' });
+
+            assert.strictEqual(data.field.value, 'New');
+            assert.strictEqual(data.field.hidden, true);
+            assert.strictEqual(doc.getElementById('Data').value, 'New');
+        }
+    });
+
+    it('is not offered for approval when the tools cannot fill in its editor', async () => {
+        const doc = formDocument('<main><div><label for="Script">Script</label><div><textarea id="Script" name="Script" style="display: none">Old</textarea><div class="monaco-editor"><textarea class="inputarea"></textarea></div></div></div></main>');
+        const input = { field: 'Script', value: 'New', page };
+
+        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_set_live_field', input), { problem: 'cannotFill', changes: [], inForm: false, submitsTo: '' });
+        await assert.rejects(run(tools(doc).page_set_live_field, input), /has an editor of its own/);
+        assert.strictEqual(doc.getElementById('Script').value, 'Old');
+    });
+
+    it('is looked for once when the fields are listed', async () => {
+        const { doc, field } = editorPage(editors['CodeMirror, as in EasyMDE']);
+        const holder = field.parentElement;
+        const search = holder.querySelectorAll.bind(holder);
+        let searches = 0;
+
+        // The first call also remembers what each field held when the page loaded.
+        await run(tools(doc).page_list_form_fields);
+
+        holder.querySelectorAll = (selector) => {
+            searches += selector === '.CodeMirror' ? 1 : 0;
+
+            return search(selector);
+        };
+
+        await run(tools(doc).page_list_form_fields);
+
+        assert.strictEqual(searches, 1);
+    });
+});
