@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
 
 namespace CrestApps.Core.AI.Chat.Hubs;
@@ -277,7 +278,7 @@ internal static partial class ChatConversationHistoryBuilder
             .Select(call => (AIContent)new FunctionCallContent(call.CallId, call.Name, AgentRunHistory.ParseArguments(call.Arguments)))
             .ToList()));
         history.Add(new ChatMessage(ChatRole.Tool, completed
-            .Select(call => (AIContent)new FunctionResultContent(call.CallId, call.Result ?? string.Empty))
+            .Select(call => (AIContent)new FunctionResultContent(call.CallId, ToolApprovalRequests.GetResultForModel(call)))
             .ToList()));
     }
 

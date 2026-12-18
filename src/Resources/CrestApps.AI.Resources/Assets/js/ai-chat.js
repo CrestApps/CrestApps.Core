@@ -75,6 +75,7 @@ window.coreAIChatManager = function () {
         aguiNoChangesLabel: 'No field of this form was changed.',
         aguiNotOnPageLabel: 'This is not on the page you have open, so nothing would change.',
         aguiNoMatchLabel: 'The page has no field or button that clearly fits this, so nothing would change.',
+        aguiCannotFillLabel: 'This field has an editor the chat cannot fill in, so nothing would change.',
         // Shown for a field in a form, which some pages submit as soon as a field changes.
         aguiMaySubmitLabel: 'The page may submit the whole form as soon as this field changes, with everything listed here.',
         // {0} is the address the form goes to, as in "POST /Admin/Bots/Edit/1".
@@ -637,11 +638,12 @@ window.coreAIChatManager = function () {
 
         const { problem, changes, inForm, submitsTo } = pageTools.describeChanges(document, window.location, call.name, parseToolArguments(call.arguments) || {});
         const line = text => '<div>' + escapeHtmlText(text) + '</div>';
+        const problemLabels = { otherPage: defaultConfig.aguiNotOnPageLabel, cannotFill: defaultConfig.aguiCannotFillLabel };
         const show = value => typeof value === 'boolean'
             ? escapeHtmlText(value ? defaultConfig.aguiOnLabel : defaultConfig.aguiOffLabel)
             : value ? escapeHtmlText(value) : '<em>' + escapeHtmlText(defaultConfig.aguiEmptyLabel) + '</em>';
         let content = problem
-            ? line(problem === 'otherPage' ? defaultConfig.aguiNotOnPageLabel : defaultConfig.aguiNoMatchLabel)
+            ? line(problemLabels[problem] || defaultConfig.aguiNoMatchLabel)
             : !changes.length
                 ? line(defaultConfig.aguiNoChangesLabel)
                 : '<table class="ai-chat-agui-tool-fields ai-chat-agui-tool-changes"><tbody>' + changes.map(change =>

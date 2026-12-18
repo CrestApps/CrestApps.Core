@@ -152,7 +152,7 @@ In a chat run that can ask for approvals (an AG-UI run), the tool is wrapped in 
 }
 ```
 
-The resumed run makes the approved calls, tells the model about the rejected ones (which never run), and lets the model carry on. An interrupt the client did not answer counts as rejected.
+The resumed run makes the approved calls, tells the model about the rejected ones (which never run), and lets the model carry on. An interrupt the client did not answer counts as rejected too, and the model is told that the user did not answer, not that they decided against it.
 
 **A batch waits as a whole, and only what needs an approval asks.** When the model calls several tools at once and one of them needs an approval, nothing in the batch runs before the person answers. This is how `Microsoft.Extensions.AI`'s `FunctionInvokingChatClient` handles a batch (see its remarks on approvals), and the Azure OpenAI client's own tool loop does the same. Only the calls that need an approval show **Allow** and **Deny** and have an interrupt. A call that needs none shows as running, and the resumed run makes it whatever the person answered, because alone in its batch it would have run: denying the call that needs an approval does not stop it. `Microsoft.Extensions.AI` suggests `ChatOptions.AllowMultipleToolCalls = false` to avoid the wait; the framework does not set it, because the model would then call one tool at a time in every turn.
 

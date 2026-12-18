@@ -101,8 +101,9 @@ internal static class ChatTurnResume
             }
             else if (call.Status == ChatTurnToolCallStatus.AwaitingApproval)
             {
-                // A call the client did not answer is rejected: the protocol asks the client to answer every interrupt.
-                request.TryGetApproval(call.ApprovalRequestId, out var approved);
+                // A call the client did not answer is rejected too: the protocol asks the client to answer every
+                // interrupt. The model is told that it was not answered, not that a person decided against it.
+                var wasAnswered = request.TryGetApproval(call.ApprovalRequestId, out var approved);
 
                 call.Status = approved
                     ? ChatTurnToolCallStatus.Approved
@@ -122,7 +123,7 @@ internal static class ChatTurnResume
                 }
 
                 approvalRequests.Add(approvalRequest);
-                approvalResponses.Add(approvalRequest.CreateResponse(approved, reason: null));
+                approvalResponses.Add(approvalRequest.CreateResponse(approved, ToolApprovalRequests.GetRejectionReason(approved, wasAnswered)));
             }
             else if (call.Status == ChatTurnToolCallStatus.Requested && call.NeedsNoApproval)
             {
@@ -153,8 +154,11 @@ internal static class ChatTurnResume
 
                     var interruptId = AgentToolApprovals.ComposeId(run.CallId, waiting.ApprovalRequestId ?? waiting.CallId);
 
-                    request.TryGetApproval(interruptId, out var approved);
-                    decisions[interruptId] = approved;
+                    // A call without a decision was not answered; the agent is told so.
+                    if (request.TryGetApproval(interruptId, out var approved))
+                    {
+                        decisions[interruptId] = approved;
+                    }
                 }
 
                 AgentToolApprovals.GetOrAdd(invocation).AddResumption(run, decisions);

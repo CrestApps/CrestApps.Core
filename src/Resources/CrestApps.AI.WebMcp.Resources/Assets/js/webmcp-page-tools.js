@@ -67,6 +67,11 @@
     // A menu of actions on a record, whose items are no records themselves.
     actionMenu: '[role="menu"], .dropdown-menu',
     fields: 'input, select, textarea',
+    // A code editor. The box it types into is part of the editor, and no field of the page.
+    codeEditor: '.CodeMirror, .monaco-editor',
+    // What a page shows in place of a text box it hides: an editor the tools do not know how to fill in. Known editors
+    // only: a preview in an iframe, or a note the user can edit, next to a hidden text box is not its editor.
+    editor: '.cm-editor, .CodeMirror, .monaco-editor, .trumbowyg-box, .tox-tinymce, .mce-tinymce, .ck-editor, .cke, .ql-container, .ProseMirror, .note-editor, .jodit-container, .fr-box, .toastui-editor-defaultUI, [data-lexical-editor], trix-editor',
     // The chat itself, and what a page keeps from the tools: its fields are not listed and nothing in it is outlined.
     excluded: '[data-webmcp-ignore], [class*="ai-chat-widget"]',
     highlighted: '[' + HIGHLIGHT_ATTRIBUTE + ']',
@@ -396,10 +401,14 @@
     return (field.type || 'text').toLowerCase();
   }
 
+  function isEditorInput(field) {
+    return fieldType(field) === 'textarea' && typeof field.closest === 'function' && !!field.closest(selectors.codeEditor);
+  }
+
   // The fields a person sees in an element, also the ones the tools never read, such as a password.
   function countFields(element) {
     return Array.prototype.filter.call(element.querySelectorAll(selectors.fields), function (field) {
-      return UNSEEN_TYPES.indexOf(fieldType(field)) < 0;
+      return UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !isEditorInput(field);
     }).length;
   }
 
@@ -490,8 +499,78 @@
   function isListed(field) {
     return !field.disabled &&
       SKIPPED_TYPES.indexOf(fieldType(field)) < 0 &&
-      SKIPPED_NAMES.indexOf(field.name) < 0 &&
+      SKIPPED_NAMES.indexOf(field.name) < 0 && !isEditorInput(field) &&
       !(typeof field.closest === 'function' && field.closest(selectors.excluded));
+  }
+
+  /**
+   * The editor a page shows in place of a text box, such as a Markdown or rich text editor. The user sees the editor, and it
+   * puts its own text into the box when the form is submitted, so a value the tools put only into the box is lost.
+   *
+   * @returns {{ element: Element, read?: () => string, write?: (value: string) => void } | null} What the user sees, and how to
+   *   read and write its text; without write, the tools cannot fill it in. Null for a text box without an editor.
+   */
+  function fieldEditor(field) {
+    var doc = field.ownerDocument;
+    var view = doc && doc.defaultView;
+
+    if (!view || fieldType(field) !== 'textarea' || typeof field.closest !== 'function') {
+      return null;
+    }
+
+    // Trumbowyg is a jQuery plugin. It keeps the box up to date while the user types, but not the other way around.
+    var rich = view.jQuery && view.jQuery.fn && view.jQuery.fn.trumbowyg ? view.jQuery(field) : null;
+
+    if (rich && rich.data('trumbowyg')) {
+      return {
+        element: field.closest('.trumbowyg-box') || field,
+        read: function () { return field.value; },
+        write: function (value) { rich.trumbowyg('html', value); },
+      };
+    }
+
+    // CodeMirror 5, which EasyMDE and SimpleMDE are built on. It puts itself right after its box, and knows which one it is.
+    var mirror = Array.prototype.find.call(field.parentElement ? field.parentElement.querySelectorAll('.CodeMirror') : [], function (element) {
+      return element.CodeMirror && element.CodeMirror.getTextArea && element.CodeMirror.getTextArea() === field;
+    });
+
+    if (mirror) {
+      return {
+        element: mirror.closest('.EasyMDEContainer') || mirror,
+        read: function () { return mirror.CodeMirror.getValue(); },
+        write: function (value) {
+          mirror.CodeMirror.setValue(value);
+          mirror.CodeMirror.save();
+        },
+      };
+    }
+
+    // Any other editor, such as Monaco, is next to its box: in the closest element around the box that has one and no other
+    // field. A text box the user sees, next to something else that can be edited, has no editor.
+    var wrapper = ownWrapper(field, selectors.editor);
+    var unknown = wrapper && isHidden(field, wrapper) ? Array.prototype.find.call(wrapper.querySelectorAll(selectors.editor), function (element) {
+      return !isHidden(element, wrapper);
+    }) : null;
+
+    return unknown ? { element: unknown } : null;
+  }
+
+  // What the user sees of a field: its editor, when it has one. Finding the editor reads the elements around the field, so
+  // these take the one fieldEditor found instead of looking for it again.
+  function shownField(field, editor) {
+    return editor ? editor.element : field;
+  }
+
+  function fieldValue(field, editor) {
+    return editor && editor.read ? editor.read() : field.value;
+  }
+
+  function writeValue(field, editor, value) {
+    if (editor) {
+      editor.write(value);
+    } else {
+      field.value = value;
+    }
   }
 
   function listFields(doc) {
@@ -717,6 +796,8 @@
 
   function describeField(field, keys) {
     var type = fieldType(field);
+    var editor = fieldEditor(field);
+    var value = fieldValue(field, editor);
     var description = {
       key: keys ? keys.get(field) : fieldKey(field),
       name: field.name,
@@ -725,15 +806,15 @@
       type: type,
       value: type === 'checkbox' || type === 'radio'
         ? !!field.checked
-        : String(field.value == null ? '' : field.value).substring(0, MAX_VALUE_LENGTH),
+        : String(value == null ? '' : value).substring(0, MAX_VALUE_LENGTH),
       required: isRequired(field),
     };
 
     Object.keys(FIELD_LIMITS).forEach(function (limit) {
-      var value = field.getAttribute(FIELD_LIMITS[limit]);
+      var limitValue = field.getAttribute(FIELD_LIMITS[limit]);
 
-      if (value) {
-        description[limit] = value;
+      if (limitValue) {
+        description[limit] = limitValue;
       }
     });
 
@@ -755,7 +836,7 @@
       description.tab = tab;
     }
 
-    if (isHidden(field)) {
+    if (isHidden(shownField(field, editor))) {
       description.hidden = true;
     }
 
@@ -1039,20 +1120,25 @@
       };
     }
 
-    var value = field.value;
+    var editor = fieldEditor(field);
+    var value = fieldValue(field, editor);
 
     return function () {
-      field.value = value;
+      writeValue(field, editor, value);
 
       return field;
     };
   }
 
   /**
-   * Tells the page a field changed, without letting it submit a form in answer, and says whether it tried to. Some pages
+   * Changes a field and tells the page, without letting it submit a form in answer, and says whether it tried to. Some pages
    * submit a form as soon as a field changes, such as a filter. What a page saves in another way cannot be seen here.
+   *
+   * @param {any} field The field.
+   * @param {() => any} apply Changes the field, and answers the one the page must hear from. An editor tells the page itself
+   *   as soon as its text changes.
    */
-  function raiseWithoutSubmit(field) {
+  function changeWithoutSubmit(field, apply) {
     var view = field.ownerDocument && field.ownerDocument.defaultView;
     var forms = view && view.HTMLFormElement && view.HTMLFormElement.prototype;
     var submit = forms && forms.submit;
@@ -1071,8 +1157,10 @@
     }
 
     try {
-      raise(field, 'input');
-      raise(field, 'change');
+      var changed = apply();
+
+      raise(changed, 'input');
+      raise(changed, 'change');
     } finally {
       if (forms) {
         view.removeEventListener('submit', stop, true);
@@ -1096,42 +1184,74 @@
     });
   }
 
+  // An error that also tells the approval card why the call would change nothing.
+  function refusal(problem, message) {
+    return Object.assign(new Error(message), { problem: problem });
+  }
+
+  function requireFillable(field, editor) {
+    if (editor && !editor.write) {
+      throw refusal('cannotFill', 'The field "' + (fieldLabel(field) || fieldKey(field)) + '" has an editor of its own, which cannot be filled in for the user. Outline it with page_highlight_field, and give the user the text to put in it.');
+    }
+  }
+
+  // Whether two texts are the same but for their line endings, which an editor such as CodeMirror makes its own.
+  function isSameText(text, other) {
+    return String(text).replace(/\r\n?/g, '\n') === String(other).replace(/\r\n?/g, '\n');
+  }
+
   /**
    * Puts a value into a field as the user would, outlines it, and answers what it holds now and held before. Takes the
    * value back and throws when the page would submit the form because of it, unless the user allowed the change. Throws
-   * too when the field is read-only.
+   * too when the field is read-only or its editor does not take the text, so nothing is reported that the page would not
+   * save.
    */
   function setField(field, value, isAllowed) {
     requireEditable(field);
 
     var type = fieldType(field);
+    var name = fieldLabel(field) || fieldKey(field);
+    var editor = fieldEditor(field);
+
+    requireFillable(field, editor);
+
+    var before = fieldValue(field, editor);
     var previousValue = describeField(field).value;
     var putBack = rememberField(field);
+    var option = type === 'select' ? findOption(field, value) : null;
+    var text = value == null ? '' : String(value);
 
-    if (type === 'checkbox' || type === 'radio') {
-      field.checked = isTrue(value);
-    } else if (type === 'select') {
-      var option = findOption(field, value);
+    if (type === 'select' && !option) {
+      throw new Error('The list "' + fieldLabel(field) + '" has no choice "' + cleanText(value) + '".');
+    }
 
-      if (!option) {
-        throw new Error('The list "' + fieldLabel(field) + '" has no choice "' + cleanText(value) + '".');
+    function apply() {
+      if (type === 'checkbox' || type === 'radio') {
+        field.checked = isTrue(value);
+      } else if (option) {
+        field.value = option.value;
+      } else {
+        writeValue(field, editor, text);
       }
 
-      field.value = option.value;
-    } else {
-      field.value = value == null ? '' : String(value);
+      return field;
     }
 
     if (isAllowed) {
-      raise(field, 'input');
+      raise(apply(), 'input');
       raise(field, 'change');
-    } else if (raiseWithoutSubmit(field)) {
-      raiseWithoutSubmit(putBack());
+    } else if (changeWithoutSubmit(field, apply)) {
+      changeWithoutSubmit(field, putBack);
 
-      throw new Error('The page submits this form as soon as "' + (fieldLabel(field) || fieldKey(field)) + '" changes, so the value was put back. Use page_set_live_field, which asks the user first.');
+      throw new Error('The page submits this form as soon as "' + name + '" changes, so the value was put back. Use page_set_live_field, which asks the user first.');
     }
 
-    outline(field);
+    // An editor may tidy up the text it gets, such as its HTML, but one that kept the old text did not take it.
+    if (editor && !isSameText(text, before) && isSameText(fieldValue(field, editor), before)) {
+      throw new Error('The editor of "' + name + '" did not take the text. Outline it with page_highlight_field, and give the user the text to put in it.');
+    }
+
+    outline(shownField(field, editor));
 
     return { field: describeField(field), previousValue: previousValue };
   }
@@ -1206,7 +1326,9 @@
       };
     }
 
-    return { value: field.value, shown: field.value };
+    var text = fieldValue(field, fieldEditor(field));
+
+    return { value: text, shown: text };
   }
 
   // What each field held before the user or an agent changed it. The page's own defaults cannot tell: some libraries
@@ -1253,7 +1375,7 @@
   // The fields of a form a person fills in that changed, whoever changed them, without the one given.
   function changedFields(form, except) {
     var fields = Array.prototype.filter.call(form.elements, function (field) {
-      return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled;
+      return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled && !isEditorInput(field);
     });
 
     return fields.filter(function (field) {
@@ -1302,6 +1424,9 @@
 
     requireEditable(field);
 
+    // The user is not asked to allow a change the page cannot take.
+    requireFillable(field, fieldEditor(field));
+
     var form = field.form || null;
     var before = fieldState(field);
     var option = fieldType(field) === 'select' ? findOption(field, input.value) : null;
@@ -1332,12 +1457,15 @@
    * @param {any} loc Its location.
    * @param {string} toolName The tool the call is for.
    * @param {any} input The input of the call.
-   * @returns {{ problem: 'otherPage' | 'notFound' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
-   *   Why the call would change nothing: it is for another page, or no single button or field fits it. Else each field with
+   * @returns {{ problem: 'otherPage' | 'notFound' | 'cannotFill' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
+   *   Why the call would change nothing: it is for another page, no single button or field fits it, or the field has an
+   *   editor the tools cannot fill in. Else each field with
    *   its label and what it held and would hold, whether they are in a form, and where that form goes, when it says so.
    */
   function describeChanges(doc, loc, toolName, input) {
     var plan = null;
+    /** @type {'otherPage' | 'notFound' | 'cannotFill'} */
+    var problem = 'notFound';
 
     rememberOriginals(doc);
 
@@ -1345,6 +1473,7 @@
       plan = planChanges(doc, loc, toolName, input);
     } catch (error) {
       // The call itself tells the agent why.
+      problem = error.problem || problem;
     }
 
     if (!shownCalls.has(doc)) {
@@ -1355,7 +1484,7 @@
 
     return plan
       ? { problem: null, changes: plan.changes, inForm: !!plan.form, submitsTo: plan.submitsTo }
-      : { problem: isCurrentPage(loc, input.page) ? 'notFound' : 'otherPage', changes: [], inForm: false, submitsTo: '' };
+      : { problem: isCurrentPage(loc, input.page) ? problem : 'otherPage', changes: [], inForm: false, submitsTo: '' };
   }
 
   // Throws when the user was shown something else than what the call would change now. An agent that shows nothing, or that
@@ -1713,7 +1842,7 @@
         annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function (input) {
           var field = requireField(doc, input && input.field);
-          var visible = show(field);
+          var visible = show(shownField(field, fieldEditor(field)));
 
           return ({ field: describeField(field), visible: visible });
         },

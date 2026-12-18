@@ -22,10 +22,6 @@ public sealed partial class HtmlIngestionDocumentReader : IngestionDocumentReade
     // paragraph, a list item or a heading says something, and each becomes one element of the document.
     private const string BlockSelector = "h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, figcaption, td, th, dd, dt";
 
-    // Elements whose text content must never be indexed. Their nodes (and everything inside them) are
-    // removed before any text is read, so executable or presentational payloads cannot leak through.
-    private const string NonContentSelector = "script, style, noscript, template, iframe, object, embed, svg, canvas, head";
-
     /// <summary>
     /// Reads an HTML stream into an <see cref="IngestionDocument"/>.
     /// </summary>
@@ -129,10 +125,9 @@ public sealed partial class HtmlIngestionDocumentReader : IngestionDocumentReade
         var parser = new HtmlParser();
         using var document = parser.ParseDocument(html);
 
-        foreach (var node in document.QuerySelectorAll(NonContentSelector).ToArray())
-        {
-            node.Remove();
-        }
+        // Elements whose text content must never be indexed are removed before any text is read, so
+        // executable or presentational payloads cannot leak through.
+        HtmlContentFilter.RemoveNonContent(document);
 
         var root = document.Body ?? document.DocumentElement;
 
@@ -221,10 +216,9 @@ public sealed partial class HtmlIngestionDocumentReader : IngestionDocumentReade
         var parser = new HtmlParser();
         using var document = parser.ParseDocument(html);
 
-        foreach (var node in document.QuerySelectorAll(NonContentSelector).ToArray())
-        {
-            node.Remove();
-        }
+        // Elements whose text content must never be indexed are removed before any text is read, so
+        // executable or presentational payloads cannot leak through.
+        HtmlContentFilter.RemoveNonContent(document);
 
         var root = (INode)document.Body ?? document.DocumentElement;
         var text = CollapseWhitespace(root?.TextContent);
