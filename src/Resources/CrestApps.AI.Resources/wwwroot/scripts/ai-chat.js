@@ -1177,7 +1177,7 @@
 						this.connection.serverTimeoutInMilliseconds = 6e5;
 						this.connection.keepAliveIntervalInMilliseconds = 15e3;
 						this.connection.on("LoadSession", (data) => {
-							if (this.stream && data && data.sessionId === this.getSessionId()) return;
+							if (this.isAnswering() && data && data.sessionId === this.getSessionId()) return;
 							if (data && "hasEarlierMessages" in data) {
 								this.showRecentMessages(data);
 								return;
@@ -1433,6 +1433,7 @@
 							const result = asked.status === "rejected" ? asked.result : call.result;
 							const detailsOmitted = asked.status === "rejected" ? asked.detailsOmitted : call.detailsOmitted;
 							if (asked.isRunning !== isRunning || asked.result !== result || asked.detailsOmitted !== detailsOmitted) {
+								if (asked.detailsOmitted && !detailsOmitted) asked.arguments = call.arguments || asked.arguments;
 								asked.isRunning = isRunning;
 								asked.result = result;
 								asked.detailsOmitted = detailsOmitted;
@@ -1569,16 +1570,19 @@
 						}
 						if (this.connection && this.connection.state === signalR.HubConnectionState.Connected) this.reloadCurrentSession();
 					},
+					isAnswering() {
+						return !!this.stream || [this.aguiRun, this.streamedAnswer].some((answer) => !!answer && answer.isStarting === true);
+					},
 					async loadRecentMessages(sessionId) {
 						const request = ++this.historyRequest;
 						const isPlaceholderShown = this.isPlaceholderVisible;
 						let page = null;
 						let hasFailed = false;
 						if (!this.isHistoryLoaded) {
-							if (!this.stream) this.messages = [];
+							if (!this.isAnswering()) this.messages = [];
 							this.hidePlaceholder();
 							this.setHistoryStatus("loading");
-						}
+						} else this.setHistoryStatus("");
 						try {
 							page = await this.connection.invoke("LoadRecentMessages", sessionId, config.initialMessageCount);
 						} catch (err) {
@@ -1586,13 +1590,15 @@
 							hasFailed = true;
 						}
 						if (request !== this.historyRequest) return;
-						const isAnswering = !!this.stream && sessionId === this.getSessionId();
+						const isAnswering = this.isAnswering() && sessionId === this.getSessionId();
 						if (page && !this.isHistoryLoaded && (isAnswering || this.isConversationMode)) {
 							this.isHistoryLoaded = true;
 							this.documents = page.documents || [];
 							this.addEarlierMessages(page);
-						} else if (page && isAnswering) this.setHistoryStatus("");
-						else if (page) this.showRecentMessages(page);
+						} else if (page && isAnswering) {
+							this.setHistoryStatus("");
+							this.watchForEarlierMessages();
+						} else if (page) this.showRecentMessages(page);
 						else this.setHistoryStatus(hasFailed && !this.isHistoryLoaded ? "failed" : "");
 						if (isPlaceholderShown && this.messages.length === 0 && !hasFailed) this.showPlaceholder();
 					},
@@ -1947,9 +1953,13 @@
 						var content = "";
 						var references = {};
 						var lastResponseId = null;
-						const answer = this.streamedAnswer = { index: this.messages.length };
+						const answer = this.streamedAnswer = {
+							index: this.messages.length,
+							isStarting: true
+						};
 						var currentSessionId = this.getSessionId();
 						var openStream = () => {
+							answer.isStarting = false;
 							this.stream = this.connection.stream("SendMessage", profileId, trimmedPrompt, currentSessionId, sessionProfileId).subscribe({
 								next: (chunk) => {
 									let message = this.messages[answer.index];
@@ -2303,10 +2313,12 @@
 							rejectedCallIds: /* @__PURE__ */ new Set(),
 							pagesInARow: 0,
 							finished: false,
-							error: null
+							error: null,
+							isStarting: true
 						};
 						this.aguiRun = run;
 						const openStream = () => {
+							run.isStarting = false;
 							run.threadId = this.getSessionId() || "";
 							const input = {
 								threadId: run.threadId,
@@ -3051,6 +3063,7 @@
 						document.addEventListener("selectionchange", () => this.trackPageSelection());
 						const sessionId = this.getSessionId();
 						if (!hasWidgetConfig && sessionId) this.loadSession(sessionId);
+						else if (!hasWidgetConfig) this.isHistoryLoaded = true;
 						if (config.sessionDocumentsEnabled && config.documentBarSelector) {
 							this.documentBar = document.querySelector(config.documentBarSelector);
 							if (this.documentBar) {

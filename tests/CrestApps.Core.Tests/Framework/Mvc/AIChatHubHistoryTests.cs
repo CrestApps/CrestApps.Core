@@ -178,6 +178,23 @@ public sealed class AIChatHubHistoryTests
         Assert.Null(messages[3].ToolCallsWithoutDetails);
     }
 
+    [Fact]
+    public async Task CreateSessionMessage_OverriddenToHideToolCalls_HidesThemEverywhere()
+    {
+        AddTurns(2);
+        AddToolCall("assistant-1", "call-1", "{}", "secret");
+        object payload = null;
+        _client.Setup(client => client.LoadSession(It.IsAny<object>())).Callback<object>(data => payload = data).Returns(Task.CompletedTask);
+        var hub = CreateHub("owner");
+        hub.HidesToolCalls = true;
+
+        await hub.LoadSession(SessionId);
+
+        Assert.All((IEnumerable<AIChatResponseMessageDetailed>)payload.GetType().GetProperty("Messages").GetValue(payload), message => Assert.Null(message.ToolCalls));
+        Assert.All((await hub.LoadRecentMessages(SessionId, 10)).Messages, message => Assert.Null(message.ToolCalls));
+        Assert.Null(await hub.GetToolCallDetails(SessionId, "assistant-1", "call-1"));
+    }
+
     private void AddTurns(int count)
     {
         for (var i = 0; i < count; i++)
@@ -251,6 +268,20 @@ public sealed class AIChatHubHistoryTests
         public TestHub(IServiceProvider services)
             : base(services, TimeProvider.System, NullLogger.Instance)
         {
+        }
+
+        public bool HidesToolCalls { get; set; }
+
+        protected override AIChatResponseMessageDetailed CreateSessionMessage(AIChatSessionPrompt prompt)
+        {
+            var message = base.CreateSessionMessage(prompt);
+
+            if (HidesToolCalls)
+            {
+                message.ToolCalls = null;
+            }
+
+            return message;
         }
     }
 }

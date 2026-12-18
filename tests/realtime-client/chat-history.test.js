@@ -365,6 +365,80 @@ test('a message sent before the older ones arrived stays below them', async () =
     assert.deepStrictEqual(Array.from(chat.app.messages, message => message.content), ['u28', 'a28', 'u29', 'a29', 'sent early']);
 });
 
+test('a message sent before its answer has begun is not lost when the older ones arrive', async () => {
+    let answer = null;
+    const hub = sessionHub(turns(30));
+    const loadRecentMessages = hub.LoadRecentMessages;
+    hub.LoadRecentMessages = async (...parameters) => {
+        await new Promise(resolve => { answer = resolve; });
+
+        return loadRecentMessages(...parameters);
+    };
+    const chat = await startChat({ hub });
+
+    // The page tools are still being sent, so there is no stream yet.
+    chat.app.messages.push({ role: 'user', content: 'sent early' });
+    chat.app.aguiRun = { messageIndex: -1, isStarting: true };
+    answer();
+    await settle();
+
+    assert.deepStrictEqual(Array.from(chat.app.messages, message => message.content), ['u28', 'a28', 'u29', 'a29', 'sent early']);
+});
+
+test('older messages can be loaded again after a reload of the session gave up on them', async () => {
+    const hub = sessionHub(turns(60));
+    const loadEarlierMessages = hub.LoadEarlierMessages;
+    const chat = await startChat({ hub });
+
+    chat.scrollToTop();
+    await settle();
+
+    let answer = null;
+    hub.LoadEarlierMessages = async (...parameters) => {
+        await new Promise(resolve => { answer = resolve; });
+
+        return loadEarlierMessages(...parameters);
+    };
+    chat.scrollToTop();
+    await settle();
+
+    // Such as after a document could not be uploaded.
+    chat.app.reloadCurrentSession();
+    answer();
+    await settle();
+
+    assert.match(chat.history.textContent, /Load earlier messages/);
+
+    hub.LoadEarlierMessages = loadEarlierMessages;
+    chat.scrollToTop();
+    await settle();
+    assert.strictEqual(chat.app.messages.length, 44);
+});
+
+test('a session that started on a full page keeps its messages when a late answer arrives', async () => {
+    const all = turns(15);
+    const chat = await startChat({ messageCount: null, sessionId: null });
+
+    chat.app.initializeSession(SESSION);
+    chat.app.messages = JSON.parse(JSON.stringify(all));
+    chat.handlers.LoadSession({ sessionId: SESSION, messages: JSON.parse(JSON.stringify([...all.slice(-2), user('u15'), assistant('a15')])), hasEarlierMessages: true, documents: [] });
+
+    assert.strictEqual(chat.app.messages.length, 32);
+});
+
+test('the card of an allowed call shows its whole input when only the call that was made again has it', async () => {
+    const text = 'the whole text that was allowed';
+    const chat = await startChat({
+        hub: sessionHub([
+            user('u'),
+            assistant('asked', [{ callId: 'call-1', name: 'publish', status: 3, approvalRequestId: 'r1', arguments: '{"field":"Body"}' }], ['call-1']),
+            assistant('answered', [{ callId: 'call-1', name: 'publish', status: 1, arguments: JSON.stringify({ field: 'Body', value: text }), result: 'done' }]),
+        ]),
+    });
+
+    assert.match(chat.app.messages[1].htmlContent, new RegExp(text));
+});
+
 test('messages of a session the user has left are not shown', async () => {
     let answer = null;
     const hub = sessionHub(turns(30));

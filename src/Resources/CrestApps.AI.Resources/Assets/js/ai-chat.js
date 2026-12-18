@@ -1869,7 +1869,7 @@ window.coreAIChatManager = function () {
                     this.connection.on("LoadSession", (data) => {
                         // The hub also sends the session when a run that outlived its page ends. A message the user
                         // sent since then is streaming, and its answer must not be wiped by the older session.
-                        if (this.stream && data && data.sessionId === this.getSessionId()) {
+                        if (this.isAnswering() && data && data.sessionId === this.getSessionId()) {
                             return;
                         }
 
@@ -2267,6 +2267,11 @@ window.coreAIChatManager = function () {
                         const detailsOmitted = asked.status === 'rejected' ? asked.detailsOmitted : call.detailsOmitted;
 
                         if (asked.isRunning !== isRunning || asked.result !== result || asked.detailsOmitted !== detailsOmitted) {
+                            // The card's own input can have been left out while the call that was made again has it.
+                            if (asked.detailsOmitted && !detailsOmitted) {
+                                asked.arguments = call.arguments || asked.arguments;
+                            }
+
                             asked.isRunning = isRunning;
                             asked.result = result;
                             asked.detailsOmitted = detailsOmitted;
@@ -2482,6 +2487,10 @@ window.coreAIChatManager = function () {
                         this.reloadCurrentSession();
                     }
                 },
+                // Whether an answer is being written, or was asked for: its stream opens only after the page tools were sent.
+                isAnswering() {
+                    return !!this.stream || [this.aguiRun, this.streamedAnswer].some(answer => !!answer && answer.isStarting === true);
+                },
                 async loadRecentMessages(sessionId) {
                     const request = ++this.historyRequest;
                     const isPlaceholderShown = this.isPlaceholderVisible;
@@ -2490,12 +2499,15 @@ window.coreAIChatManager = function () {
 
                     if (!this.isHistoryLoaded) {
                         // All there can be yet is the initial prompt, which is for a session without messages.
-                        if (!this.stream) {
+                        if (!this.isAnswering()) {
                             this.messages = [];
                         }
 
                         this.hidePlaceholder();
                         this.setHistoryStatus('loading');
+                    } else {
+                        // Older messages that are on their way are no longer wanted: they are asked for again.
+                        this.setHistoryStatus('');
                     }
 
                     try {
@@ -2509,7 +2521,7 @@ window.coreAIChatManager = function () {
                         return;
                     }
 
-                    const isAnswering = !!this.stream && sessionId === this.getSessionId();
+                    const isAnswering = this.isAnswering() && sessionId === this.getSessionId();
 
                     if (page && !this.isHistoryLoaded && (isAnswering || this.isConversationMode)) {
                         // The user sent a message before the older ones arrived. They go above it.
@@ -2519,6 +2531,7 @@ window.coreAIChatManager = function () {
                     } else if (page && isAnswering) {
                         // The answer that is being written must not be wiped by the older messages.
                         this.setHistoryStatus('');
+                        this.watchForEarlierMessages();
                     } else if (page) {
                         this.showRecentMessages(page);
                     } else {
@@ -3016,10 +3029,11 @@ window.coreAIChatManager = function () {
                     var lastResponseId = null;
 
                     // Get the index after showing typing indicator.
-                    const answer = this.streamedAnswer = { index: this.messages.length };
+                    const answer = this.streamedAnswer = { index: this.messages.length, isStarting: true };
                     var currentSessionId = this.getSessionId();
 
                     var openStream = () => {
+                        answer.isStarting = false;
                         this.stream = this.connection.stream("SendMessage", profileId, trimmedPrompt, currentSessionId, sessionProfileId)
                             .subscribe({
                                 next: (chunk) => {
@@ -3583,11 +3597,13 @@ window.coreAIChatManager = function () {
                         pagesInARow: 0,
                         finished: false,
                         error: null,
+                        isStarting: true,
                     };
 
                     this.aguiRun = run;
 
                     const openStream = () => {
+                        run.isStarting = false;
                         run.threadId = this.getSessionId() || '';
 
                         const input = {
@@ -4709,6 +4725,9 @@ window.coreAIChatManager = function () {
                     const sessionId = this.getSessionId();
                     if (!hasWidgetConfig && sessionId) {
                         this.loadSession(sessionId);
+                    } else if (!hasWidgetConfig) {
+                        // A session that starts on this page has nothing to load.
+                        this.isHistoryLoaded = true;
                     }
 
                     // Initialize document bar if enabled.

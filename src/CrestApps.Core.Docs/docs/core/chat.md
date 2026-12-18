@@ -1104,7 +1104,7 @@ A client of your own can call the same methods of `AIChatHubCore`:
 | `GetToolCallDetails(sessionId, messageId, callId)` | The input and the result of a tool call that is listed in the message's `toolCallsWithoutDetails`. |
 | `JoinSession(sessionId)` | `true` when the caller joined the session, without loading any message. |
 
-`LoadSession(sessionId)` still sends the whole session. All of them check the caller in `FindAccessibleSessionAsync`, which a hub can override.
+`LoadSession(sessionId)` still sends the whole session. All of them check the caller in `FindAccessibleSessionAsync` and make what they send of a message in `CreateSessionMessage`. A hub can override both, for example to send no tool calls to visitors.
 
 ### Keep the widget's state across page loads
 

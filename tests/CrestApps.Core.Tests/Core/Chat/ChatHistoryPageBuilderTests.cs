@@ -166,7 +166,7 @@ public sealed class ChatHistoryPageBuilderTests
     {
         AIChatSessionPrompt[] prompts = [User("q1"), Assistant("a1", calls: Call("old", ChatTurnToolCallStatus.Completed, "{}", _longText))];
 
-        var page = ChatHistoryPageBuilder.Build(prompts, 10, isNewest: false);
+        var page = ChatHistoryPageBuilder.Build(prompts, 10, isNewest: false, ChatHistoryPageBuilder.CreateMessage);
 
         Assert.Equal(["old"], page.Messages[^1].ToolCallsWithoutDetails);
     }
@@ -242,7 +242,7 @@ public sealed class ChatHistoryPageBuilderTests
         // What the hub passes: the last prompts of the session, as many as a page needs.
         var read = prompts.Skip(prompts.Length - ChatHistoryPageBuilder.GetReadCount(messageCount)).ToArray();
 
-        return ChatHistoryPageBuilder.Build(read, messageCount, isNewest: true);
+        return ChatHistoryPageBuilder.Build(read, messageCount, isNewest: true, ChatHistoryPageBuilder.CreateMessage);
     }
 
     private static AIChatSessionPrompt[] Turns(int count)

@@ -1406,12 +1406,12 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             var prompt = await services.GetRequiredService<IAIChatSessionPromptStore>().FindByIdAsync(messageId, Context.ConnectionAborted);
 
             // Being allowed to read this session says nothing about a message of another one.
-            if (prompt is null || prompt.SessionId != accessibleSession.Value.ChatSession.SessionId || !prompt.TryGet<ChatTurnToolActivity>(out var activity))
+            if (prompt is null || prompt.SessionId != accessibleSession.Value.ChatSession.SessionId)
             {
                 return;
             }
 
-            var toolCall = activity.ToolCalls.FirstOrDefault(call => call.CallId == callId);
+            var toolCall = CreateSessionMessage(prompt).ToolCalls?.FirstOrDefault(call => call.CallId == callId);
 
             if (toolCall is null)
             {
@@ -1489,7 +1489,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     /// <param name="chatSession">The session.</param>
     /// <param name="messageCount">The number of messages to load.</param>
     /// <returns>The page.</returns>
-    private static async Task<AIChatSessionMessagePage> GetRecentMessagesAsync(IServiceProvider services, AIChatSession chatSession, int messageCount)
+    private async Task<AIChatSessionMessagePage> GetRecentMessagesAsync(IServiceProvider services, AIChatSession chatSession, int messageCount)
     {
         var page = await GetMessagePageAsync(services, chatSession, beforeMessageId: null, messageCount);
 
@@ -1506,7 +1506,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     /// <param name="beforeMessageId">The id of the message the page ends before, or <see langword="null"/> for the newest messages.</param>
     /// <param name="messageCount">The number of messages to load. A number out of range is brought into it.</param>
     /// <returns>The page.</returns>
-    private static async Task<AIChatSessionMessagePage> GetMessagePageAsync(
+    private async Task<AIChatSessionMessagePage> GetMessagePageAsync(
         IServiceProvider services,
         AIChatSession chatSession,
         string beforeMessageId,
@@ -1516,7 +1516,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         var prompts = await services.GetRequiredService<IAIChatSessionPromptStore>()
             .GetPromptsBeforeAsync(chatSession.SessionId, beforeMessageId, ChatHistoryPageBuilder.GetReadCount(messageCount));
-        var page = ChatHistoryPageBuilder.Build(prompts, messageCount, isNewest: beforeMessageId is null);
+        var page = ChatHistoryPageBuilder.Build(prompts, messageCount, isNewest: beforeMessageId is null, CreateSessionMessage);
 
         page.SessionId = chatSession.SessionId;
 
@@ -3958,7 +3958,8 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     }
 
     /// <summary>
-    /// Creates the payload object sent to clients when a session is loaded.
+    /// Creates the payload object sent to clients when a whole session is loaded. To change what is sent of a message,
+    /// override <see cref="CreateSessionMessage"/>, which the pages of messages use as well.
     /// </summary>
     /// <param name="chatSession">The chat session.</param>
     /// <param name="profile">The profile.</param>
@@ -3974,8 +3975,22 @@ public class AIChatHubCore<TClient> : Hub<TClient>
                 Type = profile.Type.ToString(),
             },
             chatSession.Documents,
-            Messages = prompts.Select(ChatHistoryPageBuilder.CreateMessage),
+            Messages = prompts.Select(CreateSessionMessage),
         };
+    }
+
+    /// <summary>
+    /// Creates the message a client is sent for a prompt of a session. A whole session, a page of messages and the details
+    /// of a tool call are all made from it, so an override that leaves something out, such as the tool calls, leaves it
+    /// out of each of them.
+    /// </summary>
+    /// <param name="prompt">The prompt.</param>
+    /// <returns>The message.</returns>
+    protected virtual AIChatResponseMessageDetailed CreateSessionMessage(AIChatSessionPrompt prompt)
+    {
+        ArgumentNullException.ThrowIfNull(prompt);
+
+        return ChatHistoryPageBuilder.CreateMessage(prompt);
     }
 
     /// <summary>

@@ -45,11 +45,16 @@ internal static class ChatHistoryPageBuilder
     /// <param name="prompts">The prompts that were read for the page, oldest first; see <see cref="GetReadCount"/>.</param>
     /// <param name="messageCount">The number of messages the page is to hold.</param>
     /// <param name="isNewest">Whether the page ends with the session's newest message.</param>
+    /// <param name="createMessage">Creates the message a client is sent for a prompt.</param>
     /// <returns>The page, without its session.</returns>
-    public static AIChatSessionMessagePage Build(IReadOnlyList<AIChatSessionPrompt> prompts, int messageCount, bool isNewest)
+    public static AIChatSessionMessagePage Build(
+        IReadOnlyList<AIChatSessionPrompt> prompts,
+        int messageCount,
+        bool isNewest,
+        Func<AIChatSessionPrompt, AIChatResponseMessageDetailed> createMessage)
     {
         var start = FindStart(prompts, messageCount);
-        var messages = prompts.Skip(start).Select(CreateMessage).ToArray();
+        var messages = prompts.Skip(start).Select(createMessage).ToArray();
 
         LeaveOutDetails(messages, isNewest);
 
