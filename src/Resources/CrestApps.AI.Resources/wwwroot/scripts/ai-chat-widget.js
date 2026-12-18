@@ -3,7 +3,7 @@
 ** Edit its sources under Assets/ and rebuild; see Assets.json for the files it is built from.
 */
 (function() {
-	//#region src/Resources/CrestApps.AI.Resources/Assets/js/ai-chat-widget.js
+	// src/Resources/CrestApps.AI.Resources/Assets/js/ai-chat-widget.js
 	function clampWidgetValue(value, min, max) {
 		return Math.min(Math.max(value, min), max);
 	}
@@ -1027,6 +1027,5 @@
 			restoreWidgetState
 		};
 	}();
-	//#endregion
 })();
 //# sourceMappingURL=ai-chat-widget.js.map
