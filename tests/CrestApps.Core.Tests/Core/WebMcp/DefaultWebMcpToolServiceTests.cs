@@ -160,6 +160,27 @@ public sealed class DefaultWebMcpToolServiceTests
         Assert.Equal("services", result.Text);
     }
 
+    [Fact]
+    public async Task GetToolsAsync_LeavesOutAToolWithoutAnAccessRule_WhenRulesAreRequired()
+    {
+        var service = CreateService(
+            new WebMcpOptions
+            {
+                Tools = [EchoTestTool.TheName, AccessRuleTestTool.TheName],
+            },
+            services =>
+            {
+                services.Configure<AIToolDefinitionOptions>(definitions => definitions.RequireAccessRules = true);
+                services.AddAccessRuleTestTool(signedIn: true).Selectable();
+            });
+
+        var tools = await service.GetToolsAsync(_user, TestContext.Current.CancellationToken);
+        var result = await service.InvokeAsync(_user, EchoTestTool.TheName, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal([AccessRuleTestTool.TheName], tools.Select(tool => tool.Name));
+        Assert.Equal(WebMcpToolInvocationResult.NotFound().Status, result.Status);
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 1)]
@@ -405,6 +426,8 @@ public sealed class DefaultWebMcpToolServiceTests
     {
         var services = new ServiceCollection();
 
+        // The test tools declare no rule. A test of the rule itself turns this back on in its configure delegate.
+        services.Configure<AIToolDefinitionOptions>(definitions => definitions.RequireAccessRules = false);
         services.AddCoreAITool<EchoTestTool>(EchoTestTool.TheName)
             .WithTitle("Echo")
             .Selectable();

@@ -317,13 +317,15 @@ How the check behaves:
 
 #### Tools that declare no rule
 
-There is no default rule. A tool that declares nothing runs without a check until the host asks for rules:
+There is no default rule, and every tool needs one: `AIToolDefinitionOptions.RequireAccessRules` is `true` by default. A tool that declares nothing is not offered to a model (`DefaultToolMaterializer`), is not listed or callable over the [MCP server](../mcp/server.md) or [WebMCP](../mcp/webmcp.md), and a call that still reaches it is refused and logs an error with the name of the tool.
+
+`AIToolDefinitionOptions.GetToolsWithoutAccessRule()` names the tools that still need one; assert in a test that it is empty. Every tool the framework ships declares a rule, and a rule that is declared is always checked.
+
+A host that has tools without a rule can turn the requirement off while it declares them. Those tools then run without a check:
 
 ```csharp
-builder.Services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
+builder.Services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
 ```
-
-Every such tool is then refused, and each refused call logs an error with the name of the tool. The setting is off by default, so upgrading does not stop the tools of a host that has not declared rules yet. `AIToolDefinitionOptions.GetToolsWithoutAccessRule()` names the tools that still need one; assert in a test that it is empty. Every tool the framework ships declares a rule, and a rule that is declared is always checked.
 
 #### Changing a rule or the decision
 

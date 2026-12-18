@@ -266,22 +266,22 @@ public sealed class AIToolAccessRuleTests
     [InlineData(Caller.Nobody)]
     [InlineData(Caller.Visitor)]
     [InlineData(Caller.Editor)]
-    public async Task AToolWithoutARule_RunsAsBefore_UntilTheHostRequiresRules(Caller caller)
+    public async Task AToolWithoutARule_IsRefusedByDefault_AndRunsOnlyWhenTheHostStopsRequiringRules(Caller caller)
     {
-        var before = await InvokeAsync(services => services.AddCoreAITool<RecordingTool>(ToolName), caller);
+        var byDefault = await InvokeAsync(services => services.AddCoreAITool<RecordingTool>(ToolName), caller);
 
-        Assert.True(before.ToolRan);
+        Assert.False(byDefault.ToolRan);
+        Assert.Contains("was not run", Assert.IsType<string>(byDefault.Result), StringComparison.Ordinal);
 
-        var after = await InvokeAsync(
+        var optedOut = await InvokeAsync(
             services =>
             {
                 services.AddCoreAITool<RecordingTool>(ToolName);
-                services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
+                services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
             },
             caller);
 
-        Assert.False(after.ToolRan);
-        Assert.Contains("was not run", Assert.IsType<string>(after.Result), StringComparison.Ordinal);
+        Assert.True(optedOut.ToolRan);
     }
 
     [Fact]
@@ -424,16 +424,16 @@ public sealed class AIToolAccessRuleTests
         });
 
         Assert.IsType<HostedTool>(provider.GetKeyedService<AITool>("safe"));
-        Assert.IsType<HostedTool>(provider.GetKeyedService<AITool>("none"));
+        Assert.Null(provider.GetKeyedService<AITool>("none"));
         Assert.Null(provider.GetKeyedService<AITool>("permission"));
 
-        using var strict = CreateProvider(services =>
+        using var lenient = CreateProvider(services =>
         {
             services.AddCoreAITool<HostedTool>("none");
-            services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
+            services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
         });
 
-        Assert.Null(strict.GetKeyedService<AITool>("none"));
+        Assert.IsType<HostedTool>(lenient.GetKeyedService<AITool>("none"));
     }
 
     private static AIToolDefinitionOptions CreateOptions(Action<IServiceCollection> configure)

@@ -330,6 +330,9 @@ public sealed class ToolApprovalWithoutAskingTests
             var services = new ServiceCollection();
 
             services.AddOptions();
+
+            // These tests are about approvals; the access rules of tools are covered by their own tests.
+            services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
             services.AddCoreAITool<AskingTool>(AskingTool.TheName).RequireApproval().Selectable();
             services.AddCoreAITool<DeleteTool>(DeleteTool.TheName).AsDestructive().Selectable();
             services.AddCoreAITool<OptedOutDeleteTool>(OptedOutDeleteTool.TheName).AsDestructive().RequireApproval(false).Selectable();

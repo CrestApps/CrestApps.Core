@@ -55,6 +55,9 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
 
+        // These tests are about approvals; the access rules of tools are covered by their own tests.
+        services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
+
         var listTool = services.AddCoreAITool<ListItemsTool>(ListItemsTool.TheName).Selectable();
 
         if (listRequiresApproval)

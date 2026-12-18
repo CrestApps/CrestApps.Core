@@ -126,7 +126,9 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
 
         foreach (var (key, definition) in _toolDefinitions.Tools)
         {
+            // A tool that declares no rule while rules are required would refuse every call, so it is not given.
             if (!definition.IsSelectable() ||
+                _toolDefinitions.IsLeftOutForMissingRule(definition) ||
                 !IsToolGiven(options.ExposeAllTools, namedTools, key, definition) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, key, definition))
             {

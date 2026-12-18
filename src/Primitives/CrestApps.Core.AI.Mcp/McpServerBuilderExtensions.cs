@@ -79,7 +79,7 @@ public static class McpServerBuilderExtensions
 
                 foreach (var (name, definition) in toolDefinitions.Tools)
                 {
-                    if (!definition.IsSelectable() || !IsToolExposed(exposeAll, allowList, name, definition))
+                    if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition))
                     {
                         continue;
                     }
@@ -395,6 +395,29 @@ public static class McpServerBuilderExtensions
     }
 
     /// <summary>
+    /// Determines whether a code-registered tool is listed and callable: it is selectable, it declares who may call it
+    /// when <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is on (a tool without a rule would refuse every
+    /// call), and the settings expose it (see <see cref="IsToolExposed"/>).
+    /// </summary>
+    /// <param name="toolDefinitions">The registered tools.</param>
+    /// <param name="exposeAll">Whether the server exposes every tool.</param>
+    /// <param name="allowList">The names the server's settings list.</param>
+    /// <param name="name">The name the tool is registered under.</param>
+    /// <param name="definition">The definition of the tool.</param>
+    /// <returns><see langword="true"/> when the tool is listed and callable.</returns>
+    private static bool IsCodeToolExposed(
+        AIToolDefinitionOptions toolDefinitions,
+        bool exposeAll,
+        HashSet<string> allowList,
+        string name,
+        AIToolDefinitionEntry definition)
+    {
+        return definition.IsSelectable() &&
+            !toolDefinitions.IsLeftOutForMissingRule(definition) &&
+            IsToolExposed(exposeAll, allowList, name, definition);
+    }
+
+    /// <summary>
     /// Creates the MCP annotations that tell a client what a tool of the given kind does. Each hint is set
     /// explicitly, because the MCP defaults are <c>openWorldHint: true</c> and, for a tool that is not read-only,
     /// <c>destructiveHint: true</c>: a hint left out would tell a client that every tool reaches the outside world
@@ -424,8 +447,7 @@ public static class McpServerBuilderExtensions
         ILogger logger)
     {
         if (toolDefinitions.Tools.TryGetValue(protocolName, out var direct) &&
-            direct.IsSelectable() &&
-            IsToolExposed(exposeAll, allowList, protocolName, direct) &&
+            IsCodeToolExposed(toolDefinitions, exposeAll, allowList, protocolName, direct) &&
             TryCreateFunction(services, protocolName, logger) is { } directFunction &&
             string.Equals(directFunction.Name, protocolName, StringComparison.Ordinal))
         {
@@ -434,7 +456,7 @@ public static class McpServerBuilderExtensions
 
         foreach (var (name, definition) in toolDefinitions.Tools)
         {
-            if (!definition.IsSelectable() || !IsToolExposed(exposeAll, allowList, name, definition))
+            if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition))
             {
                 continue;
             }

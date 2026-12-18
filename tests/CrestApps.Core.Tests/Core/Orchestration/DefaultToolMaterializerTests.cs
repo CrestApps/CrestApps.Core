@@ -38,6 +38,42 @@ public sealed class DefaultToolMaterializerTests
     }
 
     [Fact]
+    public async Task MaterializeAsync_LeavesOutARegisteredToolWithoutAnAccessRule()
+    {
+        var bare = new TestAIFunction("bare");
+        var declared = new TestAIFunction("declared");
+        var instance = new TestAIFunction("tool_instance_docs");
+        IReadOnlyList<ToolRegistryEntry> entries =
+        [
+            CreateEntry("bare", "bare", ToolRegistryEntrySource.Local, bare),
+            CreateEntry("declared", "declared", ToolRegistryEntrySource.System, declared),
+            CreateEntry("instance", "tool_instance_docs", ToolRegistryEntrySource.Local, instance),
+        ];
+
+        var toolDefinitions = CreateToolDefinitions(
+            services =>
+            {
+                services.AddCoreAITool<RegistrationTestTool>("bare").Selectable();
+                services.AddCoreAITool<RegistrationTestTool>("declared").AnonymousSafe();
+            },
+            requireAccessRules: true);
+
+        var result = await CreateMaterializer(toolDefinitions: toolDefinitions)
+            .MaterializeAsync(entries, ToolMaterializationOptions.Default, TestContext.Current.CancellationToken);
+
+        // The bare tool would refuse every call, so it is not offered. A tool that is not registered in code, such as
+        // a tool instance, is left to its own source.
+        Assert.Equal([declared, instance], result.Tools);
+        Assert.True(toolDefinitions.Value.RequireAccessRules);
+    }
+
+    [Fact]
+    public void RequireAccessRules_IsOnByDefault()
+    {
+        Assert.True(new AIToolDefinitionOptions().RequireAccessRules);
+    }
+
+    [Fact]
     public async Task MaterializeAsync_WithoutEnforcement_DoesNotConsultEvaluator()
     {
         var evaluator = new RecordingToolAccessEvaluator { DenyAll = true };
@@ -179,10 +215,13 @@ public sealed class DefaultToolMaterializerTests
     private static ClaimsPrincipal TestUser()
         => new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "test-user")], "Test"));
 
-    private static IOptions<AIToolDefinitionOptions> CreateToolDefinitions(Action<IServiceCollection> configure)
+    private static IOptions<AIToolDefinitionOptions> CreateToolDefinitions(Action<IServiceCollection> configure, bool requireAccessRules = false)
     {
         var services = new ServiceCollection();
         services.AddOptions();
+
+        // Most tests register bare test tools without a rule; the tests of the rule itself keep it required.
+        services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = requireAccessRules);
         configure(services);
 
         using var serviceProvider = services.BuildServiceProvider();

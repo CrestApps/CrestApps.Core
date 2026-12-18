@@ -220,6 +220,9 @@ public sealed class FunctionInvocationAICompletionServiceHandlerTests
         var services = new ServiceCollection();
 
         services.AddOptions();
+
+        // These tests are about the listable access check; tools without a rule are covered by the materializer tests.
+        services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
         configure(services);
 
         using var serviceProvider = services.BuildServiceProvider();

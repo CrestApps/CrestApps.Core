@@ -174,8 +174,8 @@ public sealed class AIToolAliasTests
     {
         var options = CreateOptions(services =>
         {
-            services.AddCoreAITool<TestFunction>("listUsers").WithAlias("searchForUsers", grantsAccess: true).Selectable();
-            services.AddCoreAITool<TestFunction>("getUser").Selectable();
+            services.AddCoreAITool<TestFunction>("listUsers").WithAlias("searchForUsers", grantsAccess: true).Selectable().AnonymousSafe();
+            services.AddCoreAITool<TestFunction>("getUser").Selectable().AnonymousSafe();
         });
         var evaluator = new NamedToolAccessEvaluator("searchForUsers");
         var listUsers = new TestFunction();

@@ -81,6 +81,18 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
 
         foreach (var entry in orderedEntries)
         {
+            if (IsLeftOutForMissingRule(entry))
+            {
+                // The tool would refuse every call, so it is not offered either.
+                AITelemetry.ToolDenials.Add(1, new KeyValuePair<string, object>(AITelemetry.ReasonTag, "no_rule"));
+
+                _logger.LogWarning(
+                    "Tool '{ToolName}' is not offered because its registration does not say who may call it. Declare AnonymousSafe(), RequirePermission(...) or RequirePolicy<T>() on it.",
+                    entry.Name);
+
+                continue;
+            }
+
             if (enforceAccess &&
                 TryGetListableDefinition(entry, out var definition) &&
                 !await _toolAccessEvaluator.IsAuthorizedAsync(options.User, entry.Name, definition))
@@ -239,6 +251,27 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
     /// <param name="entry">The registry entry.</param>
     /// <param name="definition">The definition of the listable tool.</param>
     /// <returns><see langword="true"/> when the entry is a listable tool.</returns>
+    /// <summary>
+    /// Determines whether an entry is a tool registered in code that declares no rule while
+    /// <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is on. Such a tool refuses every call, so it is not
+    /// offered.
+    /// </summary>
+    /// <param name="entry">The registry entry.</param>
+    /// <returns><see langword="true"/> when the entry is left out.</returns>
+    private bool IsLeftOutForMissingRule(ToolRegistryEntry entry)
+    {
+        // Only the tools registered in code have a rule. Tool instances, MCP, A2A, agent, client and page tools come
+        // from other sources and are left to them.
+        if (entry.Source is not (ToolRegistryEntrySource.Local or ToolRegistryEntrySource.System))
+        {
+            return false;
+        }
+
+        var options = _toolDefinitions.Value;
+
+        return options.TryGetTool(entry.Name, out var definition) && options.IsLeftOutForMissingRule(definition);
+    }
+
     private bool TryGetListableDefinition(ToolRegistryEntry entry, out AIToolDefinitionEntry definition)
     {
         return _toolDefinitions.Value.TryGetTool(entry.Name, out definition) && definition.IsSelectable();

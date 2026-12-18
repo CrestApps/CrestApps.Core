@@ -518,6 +518,35 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
+    /// Verifies that, with the default that requires access rules, a tool that declares no rule is neither listed nor
+    /// called, even when the allow-list names it, while a tool that declares one is.
+    /// </summary>
+    [Fact]
+    public async Task ATool_WithoutAnAccessRule_IsNotExposedByDefault()
+    {
+        var services = CreateServices(
+            configureOptions: options => options.Tools = ["bare", "ruled"],
+            requireAccessRules: true);
+        var bare = new CountingAIFunction("bare");
+
+        AddLocalTool(services, "bare", bare);
+        AddLocalTool(
+            services,
+            "ruled",
+            new CountingAIFunction("ruled"),
+            configure: entry => entry.AccessRule = AIToolAccessRule.AnonymousSafe);
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var listed = await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(["ruled"], listed.Tools.Select(tool => tool.Name));
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "bare", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(0, bare.CallCount);
+    }
+
+    /// <summary>
     /// Verifies that a tool not on the allow-list cannot be invoked through the call handler.
     /// </summary>
     [Fact]
@@ -1089,15 +1118,21 @@ public sealed class McpServerBuilderExtensionsTests
     /// Creates the MCP service collection and registers the CrestApps handlers.
     /// </summary>
     /// <param name="configureOptions">An optional delegate that configures the exposure settings.</param>
+    /// <param name="requireAccessRules">
+    /// Whether tools must declare who may call them. Most tests register bare test tools without a rule, so they turn
+    /// it off; the tests of the rule itself keep the default.
+    /// </param>
     /// <returns>The configured service collection.</returns>
     private static ServiceCollection CreateServices(
-        Action<ServerToolOptions> configureOptions = null)
+        Action<ServerToolOptions> configureOptions = null,
+        bool requireAccessRules = false)
     {
         var services = new ServiceCollection();
         var builder = services.AddMcpServer();
 
         services.AddLogging();
         services.AddOptions<AIToolDefinitionOptions>();
+        services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = requireAccessRules);
         services.AddOptions<ServerToolOptions>();
 
         if (configureOptions is not null)
@@ -1412,6 +1447,8 @@ public sealed class McpServerBuilderExtensionsTests
         public override string Name => _name;
 
         public override string Description => "Counts its calls.";
+
+        public override JsonElement JsonSchema { get; } = JsonSerializer.Deserialize<JsonElement>("""{"type":"object"}""");
 
         protected override ValueTask<object> InvokeCoreAsync(
             AIFunctionArguments arguments,

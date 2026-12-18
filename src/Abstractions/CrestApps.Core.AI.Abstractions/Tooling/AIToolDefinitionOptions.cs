@@ -21,15 +21,31 @@ public sealed class AIToolDefinitionOptions
     public IReadOnlyDictionary<string, string> Aliases => _aliases;
 
     /// <summary>
-    /// Gets or sets a value indicating whether a registered tool that does not declare who may call it is refused.
-    /// Each refused call logs the name of the tool as an error.
+    /// Gets or sets a value indicating whether a registered tool that does not declare who may call it is left out and
+    /// refused. Such a tool is not offered to a model, an MCP client or a browser agent, and each call that still
+    /// reaches it is refused and logs the name of the tool as an error.
     /// </summary>
     /// <remarks>
-    /// The default is <see langword="false"/>, so a host whose tools do not declare a rule yet keeps working: such a
-    /// tool runs without a check. Turn it on once <see cref="GetToolsWithoutAccessRule"/> is empty. A rule that is
-    /// declared is always checked, whatever this is set to.
+    /// The default is <see langword="true"/>: every tool says who may call it, with <c>AnonymousSafe()</c>,
+    /// <c>RequirePermission(...)</c> or <c>RequirePolicy&lt;T&gt;()</c>. <see cref="GetToolsWithoutAccessRule"/> lists
+    /// the tools that do not. A host that still has such tools can turn this off while it declares their rules; they
+    /// then run without a check. A rule that is declared is always checked, whatever this is set to.
     /// </remarks>
-    public bool RequireAccessRules { get; set; }
+    public bool RequireAccessRules { get; set; } = true;
+
+    /// <summary>
+    /// Determines whether a registered tool is left out because it declares no rule while
+    /// <see cref="RequireAccessRules"/> is on. Code that lists tools for a caller skips such a tool, so what is offered
+    /// matches what may be called.
+    /// </summary>
+    /// <param name="definition">The definition of the tool.</param>
+    /// <returns><see langword="true"/> when the tool must not be offered.</returns>
+    public bool IsLeftOutForMissingRule(AIToolDefinitionEntry definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+
+        return RequireAccessRules && definition.AccessRule is null;
+    }
 
     /// <summary>
     /// Gets the definition of the tool registered under the given name, or under an alias equal to it.
