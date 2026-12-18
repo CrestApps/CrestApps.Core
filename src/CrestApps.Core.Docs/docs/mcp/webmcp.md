@@ -198,7 +198,7 @@ registration.abort();
 
 ### Fields behind an editor
 
-Some pages show an editor in place of a text box, such as a Markdown or rich text editor, and put the editor's text into the box when the form is submitted. The tools read, fill in and outline the editor itself for CodeMirror 5 (also EasyMDE and SimpleMDE) and Trumbowyg, so the text the agent fills in is the text that is saved, and the approval card also shows what the user typed there. Any other editor, such as Monaco, is outlined but not filled in: `page_set_form_field` then tells the agent to give the user the text. The same happens when an editor does not take the text, for example because it is read-only.
+Some pages show an editor in place of a text box, such as a Markdown or rich text editor, and put the editor's text into the box when the form is submitted. The tools read, fill in and outline the editor itself for CodeMirror 5 (also EasyMDE and SimpleMDE) and Trumbowyg, so the text the agent fills in is the text that is saved, and the approval card also shows what the user typed there. The other editors the tools know, such as Monaco, CodeMirror 6, TinyMCE, CKEditor, Quill and ProseMirror, are outlined but not filled in: the tools then tell the agent to give the user the text, and the approval card of `page_set_live_field` says that nothing would change. The same happens when an editor does not take the text, for example because it is read-only.
 
 ### What a field expects
 

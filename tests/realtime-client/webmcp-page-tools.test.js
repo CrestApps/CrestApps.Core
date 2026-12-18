@@ -1832,7 +1832,8 @@ describe('a field behind an editor', () => {
 
             element.CodeMirror = {
                 getTextArea: () => field,
-                getValue: () => text,
+                // The library answers every line ending as \n.
+                getValue: () => text.replace(/\r\n?/g, '\n'),
                 setValue: (value) => { text = isReadOnly ? text : value; },
                 save: () => { field.value = text; },
             };
@@ -1959,5 +1960,56 @@ describe('a field behind an editor', () => {
 
         assert.strictEqual(data.visible, true);
         assert.ok(doc.querySelector('.monaco-editor').hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('takes a text that differs only in its line endings, which the editor makes its own', async () => {
+        const { doc } = editorPage(editors['CodeMirror, as in EasyMDE']);
+        const { page_set_form_field: set } = tools(doc);
+
+        await run(set, { field: 'Body', value: 'First line\nSecond line' });
+
+        const { data } = await run(set, { field: 'Body', value: 'First line\r\nSecond line' });
+
+        assert.strictEqual(data.field.value, 'First line\nSecond line');
+    });
+
+    it('is not a hidden box that only has a preview or something else to edit next to it', async () => {
+        for (const beside of ['<iframe title="Preview"></iframe>', '<div contenteditable="true">A note</div>']) {
+            const doc = formDocument(`<form><div><label for="Data">Data</label><div><textarea id="Data" name="Data" style="display: none">Old</textarea>${beside}</div></div></form>`);
+            const { data } = await run(tools(doc).page_set_form_field, { field: 'Data', value: 'New' });
+
+            assert.strictEqual(data.field.value, 'New');
+            assert.strictEqual(data.field.hidden, true);
+            assert.strictEqual(doc.getElementById('Data').value, 'New');
+        }
+    });
+
+    it('is not offered for approval when the tools cannot fill in its editor', async () => {
+        const doc = formDocument('<main><div><label for="Script">Script</label><div><textarea id="Script" name="Script" style="display: none">Old</textarea><div class="monaco-editor"><textarea class="inputarea"></textarea></div></div></div></main>');
+        const input = { field: 'Script', value: 'New', page };
+
+        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_set_live_field', input), { problem: 'cannotFill', changes: [], inForm: false, submitsTo: '' });
+        await assert.rejects(run(tools(doc).page_set_live_field, input), /has an editor of its own/);
+        assert.strictEqual(doc.getElementById('Script').value, 'Old');
+    });
+
+    it('is looked for once when the fields are listed', async () => {
+        const { doc, field } = editorPage(editors['CodeMirror, as in EasyMDE']);
+        const holder = field.parentElement;
+        const search = holder.querySelectorAll.bind(holder);
+        let searches = 0;
+
+        // The first call also remembers what each field held when the page loaded.
+        await run(tools(doc).page_list_form_fields);
+
+        holder.querySelectorAll = (selector) => {
+            searches += selector === '.CodeMirror' ? 1 : 0;
+
+            return search(selector);
+        };
+
+        await run(tools(doc).page_list_form_fields);
+
+        assert.strictEqual(searches, 1);
     });
 });

@@ -40,7 +40,7 @@
 			actionMenu: "[role=\"menu\"], .dropdown-menu",
 			fields: "input, select, textarea",
 			codeEditor: ".CodeMirror, .monaco-editor",
-			editor: "[contenteditable=\"true\"], iframe, .cm-editor, .CodeMirror, .monaco-editor",
+			editor: ".cm-editor, .CodeMirror, .monaco-editor, .trumbowyg-box, .tox-tinymce, .mce-tinymce, .ck-editor, .cke, .ql-container, .ProseMirror, .note-editor, .jodit-container, .fr-box, .toastui-editor-defaultUI, [data-lexical-editor], trix-editor",
 			excluded: "[data-webmcp-ignore], [class*=\"ai-chat-widget\"]",
 			highlighted: "[" + HIGHLIGHT_ATTRIBUTE + "]",
 			hint: ".form-text, .hint",
@@ -401,16 +401,13 @@
 			}) : null;
 			return unknown ? { element: unknown } : null;
 		}
-		function shownField(field) {
-			var editor = fieldEditor(field);
+		function shownField(field, editor) {
 			return editor ? editor.element : field;
 		}
-		function fieldValue(field) {
-			var editor = fieldEditor(field);
+		function fieldValue(field, editor) {
 			return editor && editor.read ? editor.read() : field.value;
 		}
-		function writeValue(field, value) {
-			var editor = fieldEditor(field);
+		function writeValue(field, editor, value) {
 			if (editor) editor.write(value);
 			else field.value = value;
 		}
@@ -556,18 +553,20 @@
 		}
 		function describeField(field, keys) {
 			var type = fieldType(field);
+			var editor = fieldEditor(field);
+			var value = fieldValue(field, editor);
 			var description = {
 				key: keys ? keys.get(field) : fieldKey(field),
 				name: field.name,
 				id: field.id,
 				label: fieldLabel(field),
 				type,
-				value: type === "checkbox" || type === "radio" ? !!field.checked : String(fieldValue(field) == null ? "" : fieldValue(field)).substring(0, MAX_VALUE_LENGTH),
+				value: type === "checkbox" || type === "radio" ? !!field.checked : String(value == null ? "" : value).substring(0, MAX_VALUE_LENGTH),
 				required: isRequired(field)
 			};
 			Object.keys(FIELD_LIMITS).forEach(function(limit) {
-				var value = field.getAttribute(FIELD_LIMITS[limit]);
-				if (value) description[limit] = value;
+				var limitValue = field.getAttribute(FIELD_LIMITS[limit]);
+				if (limitValue) description[limit] = limitValue;
 			});
 			var hint = cleanText(fieldHint(field) + " " + fieldTooltip(field)).substring(0, MAX_HINT_LENGTH);
 			if (hint) description.hint = hint;
@@ -575,7 +574,7 @@
 			if (error) description.error = error;
 			var tab = elementTab(field);
 			if (tab) description.tab = tab;
-			if (isHidden(shownField(field))) description.hidden = true;
+			if (isHidden(shownField(field, editor))) description.hidden = true;
 			if (isOutsideForm(field)) description.outsideForm = true;
 			if (type === "select" && field.multiple) description.multiple = true;
 			if (type === "select") {
@@ -770,9 +769,10 @@
 					return group[checked.indexOf(true)] || field;
 				};
 			}
-			var value = fieldValue(field);
+			var editor = fieldEditor(field);
+			var value = fieldValue(field, editor);
 			return function() {
-				writeValue(field, value);
+				writeValue(field, editor, value);
 				return field;
 			};
 		}
@@ -821,6 +821,15 @@
 				return String(candidate.value).toLowerCase() === wanted || cleanText(candidate.text).toLowerCase() === wanted;
 			});
 		}
+		function refusal(problem, message) {
+			return Object.assign(new Error(message), { problem });
+		}
+		function requireFillable(field, editor) {
+			if (editor && !editor.write) throw refusal("cannotFill", "The field \"" + (fieldLabel(field) || fieldKey(field)) + "\" has an editor of its own, which cannot be filled in for the user. Outline it with page_highlight_field, and give the user the text to put in it.");
+		}
+		function isSameText(text, other) {
+			return String(text).replace(/\r\n?/g, "\n") === String(other).replace(/\r\n?/g, "\n");
+		}
 		/**
 		* Puts a value into a field as the user would, outlines it, and answers what it holds now and held before. Takes the
 		* value back and throws when the page would submit the form because of it, unless the user allowed the change. Throws
@@ -830,8 +839,8 @@
 			var type = fieldType(field);
 			var name = fieldLabel(field) || fieldKey(field);
 			var editor = fieldEditor(field);
-			if (editor && !editor.write) throw new Error("The field \"" + name + "\" has an editor of its own, which cannot be filled in for the user. Outline it with page_highlight_field, and give the user the text to put in it.");
-			var before = fieldValue(field);
+			requireFillable(field, editor);
+			var before = fieldValue(field, editor);
 			var previousValue = describeField(field).value;
 			var putBack = rememberField(field);
 			var option = type === "select" ? findOption(field, value) : null;
@@ -840,7 +849,7 @@
 			function apply() {
 				if (type === "checkbox" || type === "radio") field.checked = isTrue(value);
 				else if (option) field.value = option.value;
-				else writeValue(field, text);
+				else writeValue(field, editor, text);
 				return field;
 			}
 			if (isAllowed) {
@@ -850,8 +859,8 @@
 				changeWithoutSubmit(field, putBack);
 				throw new Error("The page submits this form as soon as \"" + name + "\" changes, so the value was put back. Use page_set_live_field, which asks the user first.");
 			}
-			if (editor && text !== before && fieldValue(field) === before) throw new Error("The editor of \"" + name + "\" did not take the text. Outline it with page_highlight_field, and give the user the text to put in it.");
-			outline(shownField(field));
+			if (editor && !isSameText(text, before) && isSameText(fieldValue(field, editor), before)) throw new Error("The editor of \"" + name + "\" did not take the text. Outline it with page_highlight_field, and give the user the text to put in it.");
+			outline(shownField(field, editor));
 			return {
 				field: describeField(field),
 				previousValue
@@ -925,7 +934,7 @@
 					}).join(", ")
 				};
 			}
-			var text = fieldValue(field);
+			var text = fieldValue(field, fieldEditor(field));
 			return {
 				value: text,
 				shown: text
@@ -1002,6 +1011,7 @@
 				};
 			}
 			var field = requireField(doc, input.field);
+			requireFillable(field, fieldEditor(field));
 			var form = field.form || null;
 			var before = fieldState(field);
 			var option = fieldType(field) === "select" ? findOption(field, input.value) : null;
@@ -1040,16 +1050,21 @@
 		* @param {any} loc Its location.
 		* @param {string} toolName The tool the call is for.
 		* @param {any} input The input of the call.
-		* @returns {{ problem: 'otherPage' | 'notFound' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
-		*   Why the call would change nothing: it is for another page, or no single button or field fits it. Else each field with
+		* @returns {{ problem: 'otherPage' | 'notFound' | 'cannotFill' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
+		*   Why the call would change nothing: it is for another page, no single button or field fits it, or the field has an
+		*   editor the tools cannot fill in. Else each field with
 		*   its label and what it held and would hold, whether they are in a form, and where that form goes, when it says so.
 		*/
 		function describeChanges(doc, loc, toolName, input) {
 			var plan = null;
+			/** @type {'otherPage' | 'notFound' | 'cannotFill'} */
+			var problem = "notFound";
 			rememberOriginals(doc);
 			try {
 				plan = planChanges(doc, loc, toolName, input);
-			} catch (error) {}
+			} catch (error) {
+				problem = error.problem || problem;
+			}
 			if (!shownCalls.has(doc)) shownCalls.set(doc, /* @__PURE__ */ new Map());
 			shownCalls.get(doc).set(callKey(toolName, input), plan && planState(doc, plan));
 			return plan ? {
@@ -1058,7 +1073,7 @@
 				inForm: !!plan.form,
 				submitsTo: plan.submitsTo
 			} : {
-				problem: isCurrentPage(loc, input.page) ? "notFound" : "otherPage",
+				problem: isCurrentPage(loc, input.page) ? problem : "otherPage",
 				changes: [],
 				inForm: false,
 				submitsTo: ""
@@ -1393,7 +1408,7 @@
 					},
 					execute: function(input) {
 						var field = requireField(doc, input && input.field);
-						var visible = show(shownField(field));
+						var visible = show(shownField(field, fieldEditor(field)));
 						return {
 							field: describeField(field),
 							visible
