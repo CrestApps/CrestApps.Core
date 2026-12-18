@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Models;
 using Microsoft.Extensions.AI;
 
 namespace CrestApps.Core.AI.Tooling;
@@ -43,6 +44,57 @@ public static class ToolApprovalRequests
     /// asks for it later.
     /// </summary>
     public const string NotAllowedReason = "The user was asked and chose not to allow this call, so it was not run. That is their decision, not an error. Do not make this call again in this reply, and do not try the same in another way: tell the user that it was not done. If the user asks for it in a later message, make the call again: they are then asked to allow it.";
+
+    /// <summary>
+    /// The reason given to the model for a call a person was asked about and did not answer, such as when a client resumes
+    /// the run with only some of the answers. The call is not run, but nobody decided against it.
+    /// </summary>
+    public const string NotAnsweredReason = "The user was asked to allow this call and did not answer, so it was not run. They did not decide against it. Do not make this call again in this reply: tell the user that it was not done because it was not answered. If the user asks for it in a later message, make the call again: they are then asked to allow it.";
+
+    /// <summary>
+    /// Gets the reason to give to the model for the answer to an approval request.
+    /// </summary>
+    /// <param name="approved">Whether the call was approved.</param>
+    /// <param name="wasAnswered">Whether the person answered the request.</param>
+    /// <returns>The reason, or <see langword="null"/> when the call was approved.</returns>
+    public static string GetRejectionReason(bool approved, bool wasAnswered)
+    {
+        if (approved)
+        {
+            return null;
+        }
+
+        return wasAnswered
+            ? NotAllowedReason
+            : NotAnsweredReason;
+    }
+
+    /// <summary>
+    /// Gets the result of a tool call as a later request tells it to the model. A call that a person did not allow, or
+    /// that was not run for another reason given here, gets that reason alone, whatever Microsoft.Extensions.AI answered
+    /// for it: some versions put before the reason that the call must never be retried, and the model would then refuse a
+    /// person who changed their mind and asks for it again.
+    /// </summary>
+    /// <param name="call">The tool call, which has a result.</param>
+    /// <returns>The result for the model.</returns>
+    public static string GetResultForModel(ChatTurnToolCall call)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+
+        if (call.Status != ChatTurnToolCallStatus.Rejected)
+        {
+            return call.Result ?? string.Empty;
+        }
+
+        if (HasReason(call, NowRequiresApprovalReason))
+        {
+            return NowRequiresApprovalReason;
+        }
+
+        return HasReason(call, NotAnsweredReason)
+            ? NotAnsweredReason
+            : NotAllowedReason;
+    }
 
     /// <summary>
     /// Marks each tool approval request among the contents whose call is to a function of <paramref name="tools"/>
@@ -159,6 +211,17 @@ public static class ToolApprovalRequests
         return request?.AdditionalProperties is not null &&
             request.AdditionalProperties.TryGetValue(NeedsNoApprovalProperty, out var value) &&
             value is true;
+    }
+
+    /// <summary>
+    /// Determines whether the result of a tool call that was not run holds a reason.
+    /// </summary>
+    /// <param name="call">The tool call.</param>
+    /// <param name="reason">The reason.</param>
+    /// <returns><see langword="true"/> when the result holds the reason.</returns>
+    private static bool HasReason(ChatTurnToolCall call, string reason)
+    {
+        return call.Result?.Contains(reason, StringComparison.Ordinal) == true;
     }
 
     /// <summary>

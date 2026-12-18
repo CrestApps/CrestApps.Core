@@ -103,7 +103,7 @@ internal static class AgentRunHistory
                 .Select(call => (AIContent)new FunctionCallContent(call.CallId, call.Name, ParseArguments(call.Arguments)))
                 .ToList()));
             history.Add(new ChatMessage(ChatRole.Tool, answered
-                .Select(call => (AIContent)new FunctionResultContent(call.CallId, call.Result))
+                .Select(call => (AIContent)new FunctionResultContent(call.CallId, ToolApprovalRequests.GetResultForModel(call)))
                 .ToList()));
         }
 
@@ -122,8 +122,8 @@ internal static class AgentRunHistory
             }
 
             var requestId = call.ApprovalRequestId ?? call.CallId;
-            var approved = waitedForItsRound ||
-                (resumption.Decisions.TryGetValue(AgentToolApprovals.ComposeId(run.CallId, requestId), out var decision) && decision);
+            var wasAnswered = resumption.Decisions.TryGetValue(AgentToolApprovals.ComposeId(run.CallId, requestId), out var decision);
+            var approved = waitedForItsRound || (wasAnswered && decision);
             var toolCall = new FunctionCallContent(call.CallId, call.Name, ParseArguments(call.Arguments));
 
             // The request of a call that needed no approval is marked, so the agent's completion client rejects it
@@ -137,7 +137,7 @@ internal static class AgentRunHistory
                 : ChatTurnToolCallStatus.Rejected;
 
             requests.Add(request);
-            responses.Add(request.CreateResponse(approved, approved ? null : ToolApprovalRequests.NotAllowedReason));
+            responses.Add(request.CreateResponse(approved, ToolApprovalRequests.GetRejectionReason(approved, wasAnswered)));
         }
 
         if (requests.Count > 0)
