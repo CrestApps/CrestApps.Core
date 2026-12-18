@@ -1815,6 +1815,130 @@ describe('finding the right field or element', () => {
     });
 });
 
+// A page shows a value it never lets the user change, such as a name that is fixed after creation, in a read-only box. A
+// script can write into it all the same.
+describe('a read-only field', () => {
+    const page = location.href;
+    const readOnlyPage = () => formDocument(`<form method="post" action="/save">
+        <label for="Name">Name</label><input id="Name" name="Name" value="docs-search" readonly>
+        <label for="Notes">Notes</label><textarea id="Notes" name="Notes" readonly>Fixed</textarea>
+        <label for="Rating">Rating</label><input id="Rating" name="Rating" value="4" aria-readonly="true">
+        <label for="Title">Title</label><input id="Title" name="Title" value="Docs">
+        <label for="Active">Active</label><input id="Active" name="Active" type="checkbox" readonly>
+        <label for="Kind">Kind</label><select id="Kind" name="Kind" readonly><option>A</option><option>B</option></select>
+        <button>Save</button></form>
+        <label for="Link">Link</label><input id="Link" value="https://example.com/hook" readonly>`);
+
+    it('is listed as such, with its value, but not a check box or a list', async () => {
+        const { data } = await run(tools(readOnlyPage()).page_list_form_fields);
+
+        assert.deepStrictEqual(data.fields.filter((field) => field.readOnly).map((field) => [field.label, field.value]), [
+            ['Name', 'docs-search'],
+            ['Notes', 'Fixed'],
+            ['Rating', '4'],
+            ['Link', 'https://example.com/hook'],
+        ]);
+        assert.ok(data.fields.filter((field) => !field.readOnly).every((field) => !('readOnly' in field)));
+    });
+
+    it('is not set, and the agent is told why', async () => {
+        const doc = readOnlyPage();
+        const heard = [];
+
+        doc.addEventListener('input', (event) => heard.push(event.target.id));
+        doc.addEventListener('change', (event) => heard.push(event.target.id));
+
+        for (const field of ['Name', 'Notes', 'Rating']) {
+            const before = doc.getElementById(field).value;
+
+            await assert.rejects(run(tools(doc).page_set_form_field, { field, value: 'changed' }), /is read-only/);
+
+            assert.strictEqual(doc.getElementById(field).value, before);
+            assert.ok(!doc.getElementById(field).hasAttribute('data-webmcp-highlight'));
+        }
+
+        assert.deepStrictEqual(heard, []);
+    });
+
+    it('is not set outside a form either, and the user is not asked to allow it', async () => {
+        const doc = readOnlyPage();
+        const input = { field: 'Link', value: 'https://example.com/other', page };
+
+        assert.deepStrictEqual(pageTools.describeChanges(doc, location, 'page_set_live_field', input), { problem: 'readOnly', changes: [], inForm: false, submitsTo: '' });
+        await assert.rejects(run(tools(doc).page_set_live_field, input), /is read-only/);
+        assert.strictEqual(doc.getElementById('Link').value, 'https://example.com/hook');
+    });
+
+    it('is still outlined, and the other fields are still set', async () => {
+        const doc = readOnlyPage();
+
+        await run(tools(doc).page_highlight_field, { field: 'Name' });
+        await run(tools(doc).page_set_form_field, { field: 'Title', value: 'Docs search' });
+        await run(tools(doc).page_set_form_field, { field: 'Active', value: true });
+        await run(tools(doc).page_set_form_field, { field: 'Kind', value: 'B' });
+
+        assert.ok(doc.getElementById('Name').hasAttribute('data-webmcp-highlight'));
+        assert.strictEqual(doc.getElementById('Title').value, 'Docs search');
+        assert.strictEqual(doc.getElementById('Active').checked, true);
+        assert.strictEqual(doc.getElementById('Kind').value, 'B');
+    });
+
+    it('is no check box, radio button, list, slider or color, whichever attribute the page gives it', async () => {
+        for (const attribute of ['readonly', 'aria-readonly="true"']) {
+            const doc = formDocument(`<form>
+                <label for="Active">Active</label><input id="Active" type="checkbox" ${attribute}>
+                <label for="Plan">Plan</label><input id="Plan" type="radio" ${attribute}>
+                <label for="Kind">Kind</label><select id="Kind" ${attribute}><option>A</option><option>B</option></select>
+                <label for="Volume">Volume</label><input id="Volume" type="range" min="0" max="10" value="5" ${attribute}>
+                <label for="Color">Color</label><input id="Color" type="color" value="#000000" ${attribute}></form>`);
+            const list = tools(doc);
+            const { data } = await run(list.page_list_form_fields);
+
+            assert.deepStrictEqual(data.fields.filter((field) => field.readOnly), [], attribute);
+
+            for (const [field, value] of [['Active', true], ['Plan', true], ['Kind', 'B'], ['Volume', '7'], ['Color', '#ff0000']]) {
+                const { data: set } = await run(list.page_set_form_field, { field, value });
+
+                assert.strictEqual(set.field.value, value, `${field} with ${attribute}`);
+            }
+        }
+    });
+
+    it('may be a date the user picks, which the agent then outlines for them', async () => {
+        const doc = formDocument('<form><label for="Due">Due date</label><input id="Due" name="Due" class="flatpickr-input" data-date-picker value="2026-12-18" readonly></form>');
+        const list = tools(doc);
+
+        await assert.rejects(run(list.page_set_form_field, { field: 'Due date', value: '2026-12-25' }), /outline it with page_highlight_field when the page has another way to change it, such as a date to pick/);
+        assert.strictEqual(doc.getElementById('Due').value, '2026-12-18');
+
+        const { data } = await run(list.page_highlight_field, { field: 'Due date' });
+
+        assert.strictEqual(data.field.readOnly, true);
+        assert.ok(doc.getElementById('Due').hasAttribute('data-webmcp-highlight'));
+    });
+
+    it('is refused by the card and by the tool alike, in a form or not', async () => {
+        for (const [field, value, problem] of [['Name', 'changed', 'readOnly'], ['Notes', 'changed', 'readOnly'], ['Rating', '5', 'readOnly'], ['Link', 'https://example.com/other', 'readOnly'], ['Title', 'Docs search', null], ['Kind', 'B', null]]) {
+            const doc = readOnlyPage();
+            const input = { field, value, page };
+            const before = doc.getElementById(field).value;
+            const card = pageTools.describeChanges(doc, location, 'page_set_live_field', input);
+            const call = run(tools(doc).page_set_live_field, input);
+
+            assert.strictEqual(card.problem, problem, field);
+            assert.strictEqual(card.changes.length, problem ? 0 : 1, field);
+
+            if (problem) {
+                await assert.rejects(call, /is read-only/, field);
+            } else {
+                await call;
+            }
+
+            assert.strictEqual(doc.getElementById(field).value, problem ? before : value, field);
+        }
+    });
+});
+
 // A page that shows an editor in place of a text box. The editor puts its own text into the box when the form is submitted,
 // so what the tools put only into the box is lost.
 describe('a field behind an editor', () => {

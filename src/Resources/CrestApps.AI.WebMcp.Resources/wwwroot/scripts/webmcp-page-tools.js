@@ -67,6 +67,13 @@
 			"image"
 		];
 		var SKIPPED_NAMES = ["__RequestVerificationToken"];
+		var ALWAYS_EDITABLE_TYPES = [
+			"checkbox",
+			"radio",
+			"select",
+			"range",
+			"color"
+		];
 		var UNSEEN_TYPES = [
 			"hidden",
 			"submit",
@@ -358,6 +365,12 @@
 			var label = labelElement(field);
 			return !!field.required || field.getAttribute("aria-required") === "true" || !!label && /\*(\s|$)/.test(cleanText(label.textContent));
 		}
+		function isReadOnly(field) {
+			return ALWAYS_EDITABLE_TYPES.indexOf(fieldType(field)) < 0 && (!!field.readOnly || field.getAttribute("aria-readonly") === "true");
+		}
+		function requireEditable(field) {
+			if (isReadOnly(field)) throw refusal("readOnly", "The field \"" + (fieldLabel(field) || fieldKey(field)) + "\" is read-only, so nothing was set: the page does not let the user type in it either. Tell the user, or outline it with page_highlight_field when the page has another way to change it, such as a date to pick.");
+		}
 		function isListed(field) {
 			return !field.disabled && SKIPPED_TYPES.indexOf(fieldType(field)) < 0 && SKIPPED_NAMES.indexOf(field.name) < 0 && !isEditorInput(field) && !(typeof field.closest === "function" && field.closest(selectors.excluded));
 		}
@@ -575,6 +588,7 @@
 			var tab = elementTab(field);
 			if (tab) description.tab = tab;
 			if (isHidden(shownField(field, editor))) description.hidden = true;
+			if (isReadOnly(field)) description.readOnly = true;
 			if (isOutsideForm(field)) description.outsideForm = true;
 			if (type === "select" && field.multiple) description.multiple = true;
 			if (type === "select") {
@@ -833,9 +847,11 @@
 		/**
 		* Puts a value into a field as the user would, outlines it, and answers what it holds now and held before. Takes the
 		* value back and throws when the page would submit the form because of it, unless the user allowed the change. Throws
-		* too when the field's editor does not take the text, so nothing is reported that the page would not save.
+		* too when the field is read-only or its editor does not take the text, so nothing is reported that the page would not
+		* save.
 		*/
 		function setField(field, value, isAllowed) {
+			requireEditable(field);
 			var type = fieldType(field);
 			var name = fieldLabel(field) || fieldKey(field);
 			var editor = fieldEditor(field);
@@ -1011,6 +1027,7 @@
 				};
 			}
 			var field = requireField(doc, input.field);
+			requireEditable(field);
 			requireFillable(field, fieldEditor(field));
 			var form = field.form || null;
 			var before = fieldState(field);
@@ -1050,14 +1067,14 @@
 		* @param {any} loc Its location.
 		* @param {string} toolName The tool the call is for.
 		* @param {any} input The input of the call.
-		* @returns {{ problem: 'otherPage' | 'notFound' | 'cannotFill' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
-		*   Why the call would change nothing: it is for another page, no single button or field fits it, or the field has an
-		*   editor the tools cannot fill in. Else each field with
+		* @returns {{ problem: 'otherPage' | 'notFound' | 'readOnly' | 'cannotFill' | null, changes: { label: string, before: string | boolean, after: string | boolean }[], inForm: boolean, submitsTo: string }}
+		*   Why the call would change nothing: it is for another page, no single button or field fits it, the field is
+		*   read-only, or it has an editor the tools cannot fill in. Else each field with
 		*   its label and what it held and would hold, whether they are in a form, and where that form goes, when it says so.
 		*/
 		function describeChanges(doc, loc, toolName, input) {
 			var plan = null;
-			/** @type {'otherPage' | 'notFound' | 'cannotFill'} */
+			/** @type {'otherPage' | 'notFound' | 'readOnly' | 'cannotFill'} */
 			var problem = "notFound";
 			rememberOriginals(doc);
 			try {
@@ -1271,7 +1288,7 @@
 				{
 					name: "page_list_form_fields",
 					title: "List form fields",
-					description: "Lists the fields on the page: key (what the other tools call the field), name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. When the page has more than 200 fields, truncated is true and fieldCount says how many it has; the others are still found by name, id or label. Hint, limits, error, tab, hidden and outsideForm are present only when they apply; use them to say what a field expects. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field's limits, ask the user before you set it. Password and file fields are not listed.",
+					description: "Lists the fields on the page: key (what the other tools call the field), name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it shows a value nobody can type over (readOnly), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. When the page has more than 200 fields, truncated is true and fieldCount says how many it has; the others are still found by name, id or label. Hint, limits, error, tab, hidden, readOnly and outsideForm are present only when they apply; use them to say what a field expects. A readOnly field cannot be set: tell the user so when they ask to change it. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field's limits, ask the user before you set it. Password and file fields are not listed.",
 					inputSchema: {
 						type: "object",
 						properties: {}
