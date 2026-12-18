@@ -71,6 +71,24 @@ public static class AIToolInvocation
     /// <returns>The tool's result, unchanged.</returns>
     public static async ValueTask<object> InvokeAsync(AIFunction function, AIFunctionArguments arguments, string toolSource, CancellationToken cancellationToken = default)
     {
+        var outcome = await InvokeWithOutcomeAsync(function, arguments, toolSource, cancellationToken);
+
+        return outcome.Result;
+    }
+
+    /// <summary>
+    /// Invokes a tool the same way as <see cref="InvokeAsync(AIFunction, AIFunctionArguments, string, CancellationToken)"/>,
+    /// and also says whether the tool reported a failure with <see cref="ReportFailure"/>, as a tool does when it
+    /// refuses a call or hands its error back as its result. A caller that answers a client directly, such as the MCP
+    /// server, uses it to mark that answer as an error.
+    /// </summary>
+    /// <param name="function">The tool to invoke.</param>
+    /// <param name="arguments">The arguments the caller passed to it.</param>
+    /// <param name="toolSource">The bounded <see cref="AITelemetry.ToolSourceTag"/> value, such as <c>mcp_server</c>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The tool's result, unchanged, and whether the tool reported a failure.</returns>
+    public static async ValueTask<AIToolInvocationOutcome> InvokeWithOutcomeAsync(AIFunction function, AIFunctionArguments arguments, string toolSource, CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(function);
         ArgumentException.ThrowIfNullOrEmpty(toolSource);
 
@@ -94,7 +112,7 @@ public static class AIToolInvocation
                 activity?.SetStatus(ActivityStatusCode.Error);
             }
 
-            return result;
+            return new AIToolInvocationOutcome(result, failure.Value);
         }
         catch (Exception ex)
         {

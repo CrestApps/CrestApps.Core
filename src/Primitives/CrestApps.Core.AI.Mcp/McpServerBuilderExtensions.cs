@@ -54,7 +54,9 @@ public static class McpServerBuilderExtensions
     /// Only selectable tools (those that are neither system tools nor hidden) are ever exposed, so
     /// system tools that the orchestrator auto-includes are never listed or callable over MCP.
     /// Which of those selectable tools and tool instances are actually listed and callable is further
-    /// controlled by the <see cref="McpServerOptions"/> site settings allow-list.
+    /// controlled by the <see cref="McpServerOptions"/> site settings allow-list. A tool that requires an approval is
+    /// never exposed, because nobody can approve a call an MCP client makes. A call a tool refuses, or any failure the
+    /// tool reports, is answered with <see cref="CallToolResult.IsError"/> set.
     /// Agent profiles named in <see cref="McpServerOptions.Agents"/> are exposed as tools too, under their
     /// own switch so enabling every tool never silently enables every agent. Invoking one runs that agent
     /// with the tools its own profile configures, which the tool allow-list neither grants nor restricts.
@@ -194,34 +196,36 @@ public static class McpServerBuilderExtensions
 
                 if (codeTool is not null)
                 {
-                    var result = await AIToolInvocation.InvokeAsync(codeTool, BuildArguments(request), McpServerToolSource, cancellationToken);
+                    var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(codeTool, BuildArguments(request), McpServerToolSource, cancellationToken);
 
-                    return McpToolResultMapper.ToCallToolResult(result);
+                    return McpToolResultMapper.ToCallToolResult(outcome.Result, outcome.Failed);
                 }
 
                 var instanceCatalog = request.Services.GetService<INamedCatalog<AIToolInstance>>();
 
                 if (instanceCatalog is not null)
                 {
-                    var instance = await ResolveInstanceAsync(instanceCatalog, request.Params.Name, cancellationToken);
+                    var instanceFunction = await ResolveAllowedInstanceFunctionAsync(
+                        request.Services,
+                        instanceCatalog,
+                        exposeAll,
+                        allowList,
+                        request.Params.Name,
+                        logger,
+                        cancellationToken);
 
-                    if (instance is not null &&
-                        !string.IsNullOrEmpty(instance.Source) &&
-                        IsAllowed(exposeAll, allowList, instance.GetFunctionName(), instance.Name))
+                    if (instanceFunction is not null)
                     {
-                        var source = request.Services.GetKeyedService<IAIToolInstanceSource>(instance.Source);
+                        var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(instanceFunction, BuildArguments(request), McpServerToolSource, cancellationToken);
 
-                        if (source is not null && source.CreateTool(instance) is AIFunction instanceFunction)
-                        {
-                            var result = await AIToolInvocation.InvokeAsync(instanceFunction, BuildArguments(request), McpServerToolSource, cancellationToken);
-
-                            return McpToolResultMapper.ToCallToolResult(result);
-                        }
+                        return McpToolResultMapper.ToCallToolResult(outcome.Result, outcome.Failed);
                     }
                 }
 
+                // The name must be the one tools/list gives, exactly: an agent is matched by its name, not by a name
+                // that differs only in case.
                 var agent = (await GetAllowedAgentsAsync(request.Services, serverOptions, cancellationToken))
-                    .FirstOrDefault(candidate => string.Equals(candidate.Name, request.Params.Name, StringComparison.OrdinalIgnoreCase));
+                    .FirstOrDefault(candidate => string.Equals(candidate.Name, request.Params.Name, StringComparison.Ordinal));
 
                 if (agent is not null)
                 {
@@ -229,9 +233,9 @@ public static class McpServerBuilderExtensions
                     // may invoke, never what an agent uses internally to do its job — filtering those would
                     // force an operator to expose each of them directly, which is the opposite of the point.
                     var agentTool = new AgentProxyTool(agent.Name, agent.Description);
-                    var agentResult = await AIToolInvocation.InvokeAsync(agentTool, BuildArguments(request), McpServerToolSource, cancellationToken);
+                    var agentOutcome = await AIToolInvocation.InvokeWithOutcomeAsync(agentTool, BuildArguments(request), McpServerToolSource, cancellationToken);
 
-                    return McpToolResultMapper.ToCallToolResult(agentResult);
+                    return McpToolResultMapper.ToCallToolResult(agentOutcome.Result, agentOutcome.Failed);
                 }
 
                 throw new McpException($"Tool '{request.Params.Name}' not found.");
@@ -362,10 +366,11 @@ public static class McpServerBuilderExtensions
     }
 
     /// <summary>
-    /// Determines whether a code-registered tool is exposed: when the allow-list names it (by its name or by one
-    /// of its aliases), or when every tool is exposed and the tool is not a destructive or security tool and does not
-    /// require an approval. An MCP client calls the tool directly and cannot be asked for an approval, so a tool that
-    /// requires one is exposed only when the settings name it.
+    /// Determines whether a code-registered tool is exposed. A tool that requires an approval never is, even when the
+    /// allow-list names it: an MCP client calls the tool directly and nobody can be asked to approve the call. Any other
+    /// tool is exposed when the allow-list names it (by its name or by one of its aliases), or when every tool is
+    /// exposed and the tool declares a kind that is not destructive or security. A tool that declares no kind is
+    /// exposed only when the allow-list names it, because nothing says what it does.
     /// </summary>
     /// <param name="exposeAll">Whether the server exposes every tool.</param>
     /// <param name="allowList">The names the server's settings list.</param>
@@ -374,14 +379,19 @@ public static class McpServerBuilderExtensions
     /// <returns><see langword="true"/> when the tool is listed and callable.</returns>
     internal static bool IsToolExposed(bool exposeAll, HashSet<string> allowList, string name, AIToolDefinitionEntry definition)
     {
+        if (definition.RequiresApproval)
+        {
+            return false;
+        }
+
         if (allowList.Contains(name) || definition.IsNamedIn(allowList))
         {
             return true;
         }
 
         return exposeAll &&
-            definition.Kind.IsExposedWithAllTools() &&
-            !definition.RequiresApproval;
+            definition.Kind != AIToolKind.Unspecified &&
+            definition.Kind.IsExposedWithAllTools();
     }
 
     /// <summary>
@@ -453,19 +463,56 @@ public static class McpServerBuilderExtensions
         }
     }
 
-    private static async Task<AIToolInstance> ResolveInstanceAsync(
+    /// <summary>
+    /// Finds the tool instance a call names, the way <c>tools/list</c> lists it: an instance the settings expose, whose
+    /// function has exactly the name of the call. An instance is never matched by its own name or by a name that
+    /// differs only in case, so a call cannot reach an instance under a name that was not listed.
+    /// </summary>
+    /// <param name="services">The request services.</param>
+    /// <param name="catalog">The tool instance catalog.</param>
+    /// <param name="exposeAll">Whether the server exposes every tool.</param>
+    /// <param name="allowList">The names the server's settings list.</param>
+    /// <param name="protocolName">The tool name of the call.</param>
+    /// <param name="logger">The logger, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The function of the instance, or <see langword="null"/> when no exposed instance has the name.</returns>
+    private static async Task<AIFunction> ResolveAllowedInstanceFunctionAsync(
+        IServiceProvider services,
         INamedCatalog<AIToolInstance> catalog,
-        string name,
+        bool exposeAll,
+        HashSet<string> allowList,
+        string protocolName,
+        ILogger logger,
         CancellationToken cancellationToken)
     {
         var instances = await catalog.GetAllAsync(cancellationToken);
 
         foreach (var instance in instances)
         {
-            if (string.Equals(instance.GetFunctionName(), name, StringComparison.Ordinal) ||
-                (instance.Name is not null && string.Equals(instance.Name, name, StringComparison.OrdinalIgnoreCase)))
+            if (string.IsNullOrEmpty(instance.Source) ||
+                !IsAllowed(exposeAll, allowList, instance.GetFunctionName(), instance.Name))
             {
-                return instance;
+                continue;
+            }
+
+            var source = services.GetKeyedService<IAIToolInstanceSource>(instance.Source);
+
+            if (source is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (source.CreateTool(instance) is AIFunction function &&
+                    string.Equals(function.Name, protocolName, StringComparison.Ordinal))
+                {
+                    return function;
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError(ex, "Error creating tool for instance '{InstanceName}'.", instance.Name);
             }
         }
 

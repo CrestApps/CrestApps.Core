@@ -297,16 +297,16 @@ services.Configure<McpServerOptions>(options =>
     options.Tools = ["crestapps-docs", "weather"];
 
     // Or expose every tool and tool instance.
-    // The Tools list above then only decides which destructive and security tools, and which tools that
-    // require an approval, are exposed.
+    // The Tools list above then only decides which destructive and security tools, and which tools
+    // without a kind, are exposed.
     options.ExposeAllTools = true;
 });
 ```
 
 | Property | Effect |
 |----------|--------|
-| `Tools` | An allow-list of tool and tool instance names to expose. Matching is case-insensitive, and a tool is also matched by one of its [aliases](../core/tools.md#renaming-a-tool). |
-| `ExposeAllTools` | When `true`, every **selectable** tool and tool instance is exposed, except the tools registered as destructive or security tools and the tools that require an approval. Those are exposed only when `Tools` names them. |
+| `Tools` | An allow-list of tool and tool instance names to expose. Matching is case-insensitive, and a tool is also matched by one of its [aliases](../core/tools.md#renaming-a-tool). A tool that requires an approval is never exposed, even when it is named here. |
+| `ExposeAllTools` | When `true`, every **selectable** tool and tool instance is exposed, except the tools registered as destructive or security tools, the tools registered without a kind, and the tools that require an approval. Destructive and security tools and tools without a kind are exposed only when `Tools` names them; tools that require an approval never are. |
 
 Only selectable tools are ever exposed over MCP. System tools (those marked `IsSystemTool`, which agents auto-include based on context) and hidden tools are never listed or callable — not even when `ExposeAllTools` is `true`.
 
@@ -324,11 +324,19 @@ services.Configure<McpServerOptions>(options =>
 });
 ```
 
-An MCP client calls a tool directly and cannot be asked to approve the call. `ExposeAllTools` therefore also leaves out every tool that requires an approval: one registered with `.RequireApproval()`, and an external tool (`.AsExternal()`) unless it calls `.RequireApproval(false)`. Naming such a tool in `Tools` exposes it, and a client then runs it without an approval, so name it only for clients you trust with it. Tools registered without a kind and without `.RequireApproval()`, and tool instances, are exposed by `ExposeAllTools` as before.
+A destructive or security tool still requires an approval unless it calls `.RequireApproval(false)`, so it is exposed only when it opts out of the approval and `Tools` names it.
+
+An MCP client calls a tool directly and nobody can be asked to approve the call. A tool that requires an approval is therefore **never** listed or callable over MCP, whether `Tools` names it or not: one registered with `.RequireApproval()`, a destructive, security or external tool (`.AsDestructive()`, `.AsSecurity()`, `.AsExternal()`) unless it calls `.RequireApproval(false)`. Expose such a tool to an AI chat instead, where a person approves each call.
+
+A tool registered without a kind says nothing about what it does, so `ExposeAllTools` leaves it out too; name it in `Tools` to expose it, or register it with a kind. Tool instances are exposed by `ExposeAllTools` as before.
 
 The server tells its clients the kind of each tool through the MCP tool annotations: `readOnlyHint` for a read tool, `destructiveHint` for a destructive tool, and `openWorldHint` for an external tool. A tool without a kind has no annotations.
 
 Because `McpServerOptions` is backed by site settings, an operator can choose which tools to expose from the admin **Settings → MCP server** page without redeploying. The allow-list is enforced by **both** the list and call handlers, so a tool that is not exposed can neither be discovered nor invoked.
+
+A call names a tool exactly as `tools/list` lists it. Names are compared case-sensitively, and a tool instance is reached only by its listed function name, not by the instance's own name. A call to any other name is answered with a "tool not found" protocol error.
+
+A call that the tool refuses, such as one its [access rule](../core/tools.md#access-rules-who-may-call-a-tool) does not allow, and any other failure a tool reports with `AIToolInvocation.ReportFailure()`, comes back as a `CallToolResult` with `IsError` set to `true`, so a client can tell it apart from a result.
 
 Both code-registered tools (from `AddCoreAITool<T>()`, see [Custom Tools](../core/tools.md)) and stored tool instances (from any registered [tool instance source](../core/tool-instances.md), such as the [documentation search sources](#exposing-a-documentation-knowledge-base)) participate in the same allow-list.
 

@@ -225,25 +225,33 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
-    /// Verifies that exposing every tool leaves out the destructive and security tools and every tool that requires an
-    /// approval, and that naming one in the allow-list still exposes it.
+    /// Verifies that exposing every tool leaves out the tools without a kind, the destructive and security tools and
+    /// every tool that requires an approval; that naming a tool without a kind, or a destructive tool that requires no
+    /// approval, in the allow-list exposes it; and that naming a tool that requires an approval never does.
     /// </summary>
     [Fact]
-    public async Task ListToolsHandler_ExposeAllTools_LeavesOutDestructiveSecurityAndApprovalToolsUnlessNamed()
+    public async Task ListToolsHandler_ExposeAllTools_LeavesOutUnspecifiedDestructiveSecurityAndApprovalTools()
     {
         var services = CreateServices(configureOptions: options =>
         {
             options.ExposeAllTools = true;
-            options.Tools = ["purge-key"];
+            options.Tools = ["purge-key", "named-plain-key", "named-send-key", "named-asks-key"];
         });
 
-        AddLocalTool(services, "plain-key", new TestAIFunction("plain"));
+        AddLocalTool(services, "plain-key", new TestAIFunction("plain"), configure: entry => entry.Kind = AIToolKind.Unspecified);
+        AddLocalTool(services, "named-plain-key", new TestAIFunction("named-plain"), configure: entry => entry.Kind = AIToolKind.Unspecified);
+        AddLocalTool(services, "named-send-key", new TestAIFunction("named-send"), configure: entry => entry.Kind = AIToolKind.External);
+        AddLocalTool(services, "named-asks-key", new TestAIFunction("named-asks"), configure: entry => entry.RequiresApproval = true);
         AddLocalTool(services, "list-key", new TestAIFunction("list"), configure: entry => entry.Kind = AIToolKind.Read);
         AddLocalTool(services, "save-key", new TestAIFunction("save"), configure: entry => entry.Kind = AIToolKind.Write);
         AddLocalTool(services, "send-key", new TestAIFunction("send"), configure: entry => entry.Kind = AIToolKind.External);
         AddLocalTool(services, "delete-key", new TestAIFunction("delete"), configure: entry => entry.Kind = AIToolKind.Destructive);
         AddLocalTool(services, "grant-key", new TestAIFunction("grant"), configure: entry => entry.Kind = AIToolKind.Security);
-        AddLocalTool(services, "purge-key", new TestAIFunction("purge"), configure: entry => entry.Kind = AIToolKind.Destructive);
+        AddLocalTool(services, "purge-key", new TestAIFunction("purge"), configure: entry =>
+        {
+            entry.Kind = AIToolKind.Destructive;
+            entry.RequiresApproval = false;
+        });
         AddLocalTool(services, "asks-key", new TestAIFunction("asks"), configure: entry => entry.RequiresApproval = true);
         AddLocalTool(services, "notify-key", new TestAIFunction("notify"), configure: entry =>
         {
@@ -257,9 +265,10 @@ public sealed class McpServerBuilderExtensionsTests
             serviceProvider,
             cancellationToken: TestContext.Current.CancellationToken);
 
-        // An MCP client cannot be asked for an approval: "send" (external) and "asks" require one, so only naming them
-        // exposes them. "notify" is external but opted out of the approval, so it is exposed with every tool.
-        Assert.Equal(["plain", "list", "save", "purge", "notify"], result.Tools.Select(tool => tool.Name));
+        // An MCP client cannot be asked for an approval: "send", "named-send" (external) and "asks", "named-asks" require
+        // one, so they are never exposed, named or not. "notify" is external but opted out of the approval, so it is
+        // exposed with every tool. "plain" says nothing about what it does, so only naming it exposes it.
+        Assert.Equal(["named-plain", "list", "save", "purge", "notify"], result.Tools.Select(tool => tool.Name));
     }
 
     /// <summary>
@@ -278,7 +287,11 @@ public sealed class McpServerBuilderExtensionsTests
             options.Tools = named ? ["delete"] : [];
         });
 
-        AddLocalTool(services, "delete", new TestAIFunction("delete"), configure: entry => entry.Kind = AIToolKind.Destructive);
+        AddLocalTool(services, "delete", new TestAIFunction("delete"), configure: entry =>
+        {
+            entry.Kind = AIToolKind.Destructive;
+            entry.RequiresApproval = false;
+        });
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -302,10 +315,19 @@ public sealed class McpServerBuilderExtensionsTests
     {
         var services = CreateServices(configureOptions: options => options.Tools = ["plain", "list", "delete", "send"]);
 
-        AddLocalTool(services, "plain", new TestAIFunction("plain"));
+        // A tool that requires an approval is never exposed, so the destructive and external tools opt out of it here.
+        AddLocalTool(services, "plain", new TestAIFunction("plain"), configure: entry => entry.Kind = AIToolKind.Unspecified);
         AddLocalTool(services, "list", new TestAIFunction("list"), configure: entry => entry.Kind = AIToolKind.Read);
-        AddLocalTool(services, "delete", new TestAIFunction("delete"), configure: entry => entry.Kind = AIToolKind.Destructive);
-        AddLocalTool(services, "send", new TestAIFunction("send"), configure: entry => entry.Kind = AIToolKind.External);
+        AddLocalTool(services, "delete", new TestAIFunction("delete"), configure: entry =>
+        {
+            entry.Kind = AIToolKind.Destructive;
+            entry.RequiresApproval = false;
+        });
+        AddLocalTool(services, "send", new TestAIFunction("send"), configure: entry =>
+        {
+            entry.Kind = AIToolKind.External;
+            entry.RequiresApproval = false;
+        });
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -380,6 +402,119 @@ public sealed class McpServerBuilderExtensionsTests
         await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(runs, serviceProvider.GetRequiredService<AccessRuleTestTool>().CallCount);
+    }
+
+    /// <summary>
+    /// Verifies that a call the tool refuses reaches the client as an error, and an allowed call does not.
+    /// </summary>
+    /// <param name="signedIn">Whether the caller is signed in.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CallToolHandler_ARefusedCall_IsAnError(bool signedIn)
+    {
+        var services = CreateServices(configureOptions: options => options.Tools = [AccessRuleTestTool.TheName]);
+
+        services.AddAccessRuleTestTool(signedIn).Selectable();
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var result = await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(!signedIn, result.IsError == true);
+    }
+
+    /// <summary>
+    /// Verifies that a tool that requires an approval is neither listed nor called over MCP, even when the allow-list
+    /// names it, because nobody can approve the call there.
+    /// </summary>
+    [Fact]
+    public async Task ATool_ThatRequiresAnApproval_IsNeverExposed_EvenWhenNamed()
+    {
+        var services = CreateServices(configureOptions: options => options.Tools = ["send", "approve"]);
+        var send = new CountingAIFunction("send");
+        var approve = new CountingAIFunction("approve");
+
+        AddLocalTool(services, "send", send, configure: entry => entry.Kind = AIToolKind.External);
+        AddLocalTool(services, "approve", approve, configure: entry => entry.RequiresApproval = true);
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var listed = await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Empty(listed.Tools);
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "send", cancellationToken: TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "approve", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(0, send.CallCount);
+        Assert.Equal(0, approve.CallCount);
+    }
+
+    /// <summary>
+    /// Verifies that exposing every tool leaves out a tool that declares no kind, for the call as for the list.
+    /// </summary>
+    [Fact]
+    public async Task CallToolHandler_ExposeAllTools_DoesNotCallAToolWithoutAKind()
+    {
+        var services = CreateServices(configureOptions: options => options.ExposeAllTools = true);
+        var plain = new CountingAIFunction("plain");
+
+        AddLocalTool(services, "plain", plain, configure: entry => entry.Kind = AIToolKind.Unspecified);
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "plain", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(0, plain.CallCount);
+    }
+
+    /// <summary>
+    /// Verifies that a tool instance is called only by the exact name tools/list gives it: not by the instance's own
+    /// name, and not by a name that differs only in case.
+    /// </summary>
+    /// <param name="calledName">The name of the call.</param>
+    [Theory]
+    [InlineData("crestapps-docs")]
+    [InlineData("TOOL_INSTANCE_CRESTAPPS-DOCS")]
+    public async Task CallToolHandler_ToolInstance_IsCalledOnlyByItsListedName(string calledName)
+    {
+        var instance = new AIToolInstance
+        {
+            ItemId = "instance-1",
+            Source = "named-source",
+            Name = "crestapps-docs",
+        };
+
+        var services = CreateServices(configureOptions: options => options.ExposeAllTools = true);
+
+        AddToolInstances(services, instance);
+        services.AddKeyedSingleton<IAIToolInstanceSource>("named-source", (_, _) => new FunctionNameToolInstanceSource());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var listed = await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal([instance.GetFunctionName()], listed.Tools.Select(tool => tool.Name));
+        Assert.NotNull(await InvokeCallToolHandlerAsync(serviceProvider, instance.GetFunctionName(), cancellationToken: TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, calledName, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// Verifies that an exposed agent is called only by its exact name.
+    /// </summary>
+    [Fact]
+    public async Task CallToolHandler_Agent_IsNotCalledByANameThatDiffersInCase()
+    {
+        var services = CreateServices(configureOptions: options => options.Agents = ["researcher"]);
+
+        AddAgents(services, CreateAgent("researcher"));
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "RESEARCHER", AgentPrompt("Hello"), cancellationToken: TestContext.Current.CancellationToken));
     }
 
     /// <summary>
@@ -1028,7 +1163,11 @@ public sealed class McpServerBuilderExtensionsTests
     /// <param name="registrationName">The keyed registration name.</param>
     /// <param name="hidden">Whether the tool is hidden.</param>
     /// <param name="isSystemTool">Whether the tool is a system tool.</param>
-    /// <param name="configure">An optional delegate that sets more of the definition, such as its kind or aliases.</param>
+    /// <param name="configure">
+    /// An optional delegate that sets more of the definition, such as its kind or aliases. The kind is
+    /// <see cref="AIToolKind.Read"/> unless it sets another one, because a tool without a kind is exposed only when
+    /// the allow-list names it.
+    /// </param>
     private static void AddLocalToolDefinition(
         IServiceCollection services,
         string registrationName,
@@ -1042,6 +1181,7 @@ public sealed class McpServerBuilderExtensionsTests
             {
                 Hidden = hidden,
                 IsSystemTool = isSystemTool,
+                Kind = AIToolKind.Read,
             };
 
             configure?.Invoke(entry);
@@ -1241,6 +1381,45 @@ public sealed class McpServerBuilderExtensionsTests
         public AITool CreateTool(AIToolInstance instance)
         {
             return new TestAIFunction(instance.Name);
+        }
+    }
+
+    private sealed class FunctionNameToolInstanceSource : IAIToolInstanceSource
+    {
+        /// <summary>
+        /// Creates a function named the way the real sources name it, from the instance's function name.
+        /// </summary>
+        /// <param name="instance">The configured instance.</param>
+        /// <returns>The produced function.</returns>
+        public AITool CreateTool(AIToolInstance instance)
+        {
+            return new TestAIFunction(instance.GetFunctionName());
+        }
+    }
+
+    private sealed class CountingAIFunction : AIFunction
+    {
+        private readonly string _name;
+        private int _callCount;
+
+        public CountingAIFunction(string name)
+        {
+            _name = name;
+        }
+
+        public int CallCount => _callCount;
+
+        public override string Name => _name;
+
+        public override string Description => "Counts its calls.";
+
+        protected override ValueTask<object> InvokeCoreAsync(
+            AIFunctionArguments arguments,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _callCount);
+
+            return ValueTask.FromResult<object>("ran");
         }
     }
 
