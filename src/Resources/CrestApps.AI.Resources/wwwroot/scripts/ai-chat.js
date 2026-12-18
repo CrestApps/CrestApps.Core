@@ -796,6 +796,8 @@
 						oldestMessageId: null,
 						historyStatus: "",
 						historyRequest: 0,
+						hasScrolledUp: false,
+						lastScrollTop: 0,
 						notifications: [],
 						prompt: "",
 						documents: config.existingDocuments || [],
@@ -1535,18 +1537,28 @@
 						}
 						if (!this.hasEarlierMessages || !this.historyElement || typeof IntersectionObserver === "undefined") return;
 						this.historyObserver = new IntersectionObserver((entries) => {
-							if (entries.some((entry) => entry.isIntersecting)) this.loadEarlierMessages();
+							const canScroll = this.chatContainer.scrollHeight > this.chatContainer.clientHeight;
+							if (entries.some((entry) => entry.isIntersecting) && (this.hasScrolledUp || !canScroll)) this.loadEarlierMessages();
 						}, {
 							root: this.chatContainer,
 							rootMargin: EARLIER_MESSAGES_MARGIN
 						});
 						this.historyObserver.observe(this.historyElement);
 					},
+					onHistoryScrolled() {
+						const scrollTop = this.chatContainer.scrollTop;
+						if (scrollTop < this.lastScrollTop && !this.hasScrolledUp) {
+							this.hasScrolledUp = true;
+							this.watchForEarlierMessages();
+						}
+						this.lastScrollTop = scrollTop;
+					},
 					resetHistory(isLoaded) {
 						this.historyRequest++;
 						this.isHistoryLoaded = isLoaded;
 						this.hasEarlierMessages = false;
 						this.oldestMessageId = null;
+						this.hasScrolledUp = false;
 						this.setHistoryStatus("");
 						this.watchForEarlierMessages();
 					},
@@ -3060,6 +3072,7 @@
 						});
 						this.chatContainer.addEventListener("toggle", (event) => this.onToolCardToggled(event.target), true);
 						this.addHistoryElement();
+						this.chatContainer.addEventListener("scroll", () => this.onHistoryScrolled());
 						document.addEventListener("selectionchange", () => this.trackPageSelection());
 						const sessionId = this.getSessionId();
 						if (!hasWidgetConfig && sessionId) this.loadSession(sessionId);

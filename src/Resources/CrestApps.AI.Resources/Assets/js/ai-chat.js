@@ -1363,6 +1363,8 @@ window.coreAIChatManager = function () {
                     oldestMessageId: null,
                     historyStatus: '',
                     historyRequest: 0,
+                    hasScrolledUp: false,
+                    lastScrollTop: 0,
                     notifications: [],
                     prompt: '',
                     documents: config.existingDocuments || [],
@@ -2431,11 +2433,26 @@ window.coreAIChatManager = function () {
                     }
 
                     this.historyObserver = new IntersectionObserver(entries => {
-                        if (entries.some(entry => entry.isIntersecting)) {
+                        // Short messages leave the top close by before the user scrolled at all. They are loaded then only
+                        // when the messages do not fill the chat, so there is nothing to scroll.
+                        const canScroll = this.chatContainer.scrollHeight > this.chatContainer.clientHeight;
+
+                        if (entries.some(entry => entry.isIntersecting) && (this.hasScrolledUp || !canScroll)) {
                             this.loadEarlierMessages();
                         }
                     }, { root: this.chatContainer, rootMargin: EARLIER_MESSAGES_MARGIN });
                     this.historyObserver.observe(this.historyElement);
+                },
+                onHistoryScrolled() {
+                    const scrollTop = this.chatContainer.scrollTop;
+
+                    if (scrollTop < this.lastScrollTop && !this.hasScrolledUp) {
+                        this.hasScrolledUp = true;
+                        // The top can have been close all along, which is not reported again.
+                        this.watchForEarlierMessages();
+                    }
+
+                    this.lastScrollTop = scrollTop;
                 },
                 // Forgets which part of a session is loaded. What is still being loaded is no longer wanted.
                 resetHistory(isLoaded) {
@@ -2443,6 +2460,7 @@ window.coreAIChatManager = function () {
                     this.isHistoryLoaded = isLoaded;
                     this.hasEarlierMessages = false;
                     this.oldestMessageId = null;
+                    this.hasScrolledUp = false;
                     this.setHistoryStatus('');
                     this.watchForEarlierMessages();
                 },
@@ -4719,6 +4737,7 @@ window.coreAIChatManager = function () {
                     // A card's toggle event does not bubble, so it is caught on its way down.
                     this.chatContainer.addEventListener('toggle', event => this.onToolCardToggled(event.target), true);
                     this.addHistoryElement();
+                    this.chatContainer.addEventListener('scroll', () => this.onHistoryScrolled());
 
                     document.addEventListener('selectionchange', () => this.trackPageSelection());
 

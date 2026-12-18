@@ -63,7 +63,8 @@ They all find and authorize the session in one place, `FindAccessibleSessionAsyn
 
 ### 3.3 Older messages load as the user scrolls up
 
-- A marker at the top of the message list asks for the previous page when it comes into view.
+- A marker at the top of the message list asks for the previous page when the user scrolls near it. Short messages leave
+  it near without any scrolling; nothing is loaded then until the user scrolls up, so the setting is kept.
 - The panel keeps its scroll position when older messages are put above the ones on screen.
 - A "Load earlier messages" button does the same for keyboard users, and where the marker can't be observed.
 - While a page is loading, a line at the top says so. At the start of the session, both go away.

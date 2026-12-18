@@ -205,6 +205,25 @@ test('the chat loads the newest messages, and older ones each time the user reac
     assert.strictEqual(chat.calls.length, callCount);
 });
 
+test('short messages that leave the top close by do not load older ones until the user scrolls up', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(30)) });
+
+    Object.defineProperty(chat.container, 'scrollHeight', { get: () => 600 });
+    Object.defineProperty(chat.container, 'clientHeight', { get: () => 400 });
+    chat.container.scrollTop = 200;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+    chat.scrollToTop();
+    await settle();
+    assert.strictEqual(chat.calls.length, 1);
+
+    chat.container.scrollTop = 150;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+    chat.scrollToTop();
+    await settle();
+    assert.strictEqual(chat.calls.length, 2);
+    assert.strictEqual(chat.calls[1][0], 'LoadEarlierMessages');
+});
+
 test('reaching the top twice before the messages arrive asks for them once', async () => {
     const chat = await startChat({ hub: sessionHub(turns(30)) });
 
@@ -247,6 +266,7 @@ test('older messages are put above the ones on screen, which do not move', async
     let height = 400;
 
     Object.defineProperty(chat.container, 'scrollHeight', { get: () => height });
+    chat.app.hasScrolledUp = true;
     chat.container.scrollTop = 30;
 
     const addEarlierMessages = chat.app.addEarlierMessages;
