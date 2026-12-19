@@ -529,13 +529,14 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(interaction);
 
-        return ApplyCoreSettingsInternalAsync(services, interaction, settings, Context?.ConnectionAborted ?? CancellationToken.None);
+        return ApplyCoreSettingsInternalAsync(services, interaction, settings, Context?.User, Context?.ConnectionAborted ?? CancellationToken.None);
     }
 
     private static async Task ApplyCoreSettingsInternalAsync(
         IServiceProvider services,
         ChatInteraction interaction,
         JsonElement settings,
+        ClaimsPrincipal user,
         CancellationToken cancellationToken)
     {
         interaction.Title = JsonHelper.GetString(settings, "title") ?? "Untitled";
@@ -563,10 +564,31 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         // A name saved before a tool was renamed is one of the tool's aliases; it is stored under the current name.
-        interaction.ToolNames = toolDefinitions
+        var requestedToolNames = toolDefinitions
             .ResolveToolNames(JsonHelper.GetStringArray(settings, "toolNames") ?? [])
             .Where(name => selectableToolNames.Contains(name))
             .ToArray();
+
+        // As in the editors, a user adds only the tools they may pick. A tool already on the interaction stays when the
+        // user keeps it, even one they may not pick: someone with more access chose it, and the access gate still decides
+        // each offer and call when the interaction runs.
+        var savedToolNames = toolDefinitions
+            .ResolveToolNames(interaction.ToolNames ?? [])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var toolAccessEvaluator = services.GetService<IAIToolAccessEvaluator>();
+        var toolNames = new List<string>();
+
+        foreach (var toolName in requestedToolNames)
+        {
+            if (savedToolNames.Contains(toolName) ||
+                toolAccessEvaluator is null ||
+                await toolAccessEvaluator.IsAuthorizedAsync(user, toolName, toolDefinitions.TryGetTool(toolName, out var definition) ? definition : null))
+            {
+                toolNames.Add(toolName);
+            }
+        }
+
+        interaction.ToolNames = [.. toolNames];
 
         var allAgents = await services.GetRequiredService<IAIProfileManager>().GetAsync(AIProfileType.Agent, cancellationToken);
         var userSelectableAgentNames = (allAgents ?? [])

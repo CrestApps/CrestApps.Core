@@ -188,6 +188,76 @@ public sealed class ChatInteractionHubTests
         Assert.Equal(["selectable-agent"], interaction.AgentNames);
     }
 
+    /// <summary>
+    /// Verifies that the settings a user saves add only the tools the user may pick, as the editors do, and keep the
+    /// tools already on the interaction that someone with more access chose.
+    /// </summary>
+    [Fact]
+    public async Task SaveSettings_AddsOnlyToolsTheUserMayPick_AndKeepsTheOnesAlreadyChosen()
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "chat-tool-picks",
+            Title = "Tool picks",
+            ToolNames = ["kept-tool", "removed-tool"],
+        };
+
+        var managerMock = new Mock<ICatalogManager<ChatInteraction>>();
+        managerMock.Setup(manager => manager.FindByIdAsync(interaction.ItemId))
+            .Returns(new ValueTask<ChatInteraction>(interaction));
+        managerMock.Setup(manager => manager.UpdateAsync(interaction, null))
+            .Returns(ValueTask.CompletedTask);
+
+        var toolOptions = new AIToolDefinitionOptions();
+        toolOptions.SetTool("kept-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("removed-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("allowed-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("denied-tool", new AIToolDefinitionEntry(typeof(object)));
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var evaluator = new Mock<IAIToolAccessEvaluator>();
+        evaluator.Setup(e => e.IsAuthorizedAsync(It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<string>()))
+            .ReturnsAsync((System.Security.Claims.ClaimsPrincipal _, string name) => name == "allowed-tool");
+
+        var callerMock = new Mock<IChatInteractionHubClient>();
+        callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, interaction.Title))
+            .Returns(Task.CompletedTask);
+
+        var clientsMock = new Mock<IHubCallerClients<IChatInteractionHubClient>>();
+        clientsMock.SetupGet(clients => clients.Caller).Returns(callerMock.Object);
+
+        var serviceProvider = new ServiceCollection()
+            .AddSingleton(managerMock.Object)
+            .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(evaluator.Object)
+            .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions))
+            .BuildServiceProvider();
+
+        var hub = new ChatInteractionHub(
+            serviceProvider,
+            TimeProvider.System,
+            CreateCitationCollector(),
+            CreateSiteSettingsStore(),
+            NullLogger<ChatInteractionHub>.Instance)
+        {
+            Clients = clientsMock.Object,
+        };
+
+        using var json = JsonDocument.Parse("""
+            {
+              "toolNames":["kept-tool","allowed-tool","denied-tool"]
+            }
+            """);
+
+        await hub.SaveSettings(interaction.ItemId, json.RootElement.Clone());
+
+        Assert.Equal(["kept-tool", "allowed-tool"], interaction.ToolNames);
+    }
+
     [Fact]
     public async Task SaveSettings_KeepsOnlyConnectionsThatExist()
     {

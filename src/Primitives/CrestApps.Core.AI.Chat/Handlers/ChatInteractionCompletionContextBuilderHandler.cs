@@ -44,8 +44,10 @@ internal sealed class ChatInteractionCompletionContextBuilderHandler : IAIComple
         context.Context.PastMessagesCount = interaction.PastMessagesCount;
         context.Context.ToolNames = interaction.ToolNames?.ToArray();
         context.Context.AgentNames = interaction.AgentNames?.ToArray();
-        // The stored ids are checked again: a connection may have been deleted, or the user's access changed, since
-        // the interaction was saved.
+        // The stored ids go through the connection selection filters again, so a connection deleted since the interaction
+        // was saved is dropped. The built-in filters check only that a connection exists; a host that limits who may
+        // select a connection adds a filter of its own. Whether the caller may use each connection's tools is decided
+        // when they are offered and called.
         context.Context.McpConnectionIds = await _connectionFilters.FilterConnectionIdsAsync(
             AIConnectionSelectionTypes.Mcp,
             interaction.McpConnectionIds);
