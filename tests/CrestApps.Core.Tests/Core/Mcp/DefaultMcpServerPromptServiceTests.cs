@@ -1,7 +1,9 @@
 using System.Text.Json;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Moq;
@@ -124,10 +126,71 @@ public sealed class DefaultMcpServerPromptServiceTests
             });
     }
 
+    [Fact]
+    public async Task NothingIsExposed_UntilTheSettingsExposeIt()
+    {
+        var service = CreateService([CreateCatalogPrompt("catalog")], [CreateServerPrompt("provider")], [CreateServerPrompt("sdk")], McpExposureTestServices.Create(_ => { }));
+
+        Assert.Empty(await service.ListAsync());
+
+        var refused = await Assert.ThrowsAsync<McpException>(async () =>
+            await service.GetAsync(CreateRequest("catalog", arguments: null), TestContext.Current.CancellationToken));
+
+        Assert.Equal("Prompt 'catalog' not found.", refused.Message);
+    }
+
+    [Fact]
+    public async Task TheSettings_ExposeOnlyTheNamedPrompts()
+    {
+        var service = CreateService(
+            [CreateCatalogPrompt("catalog"), CreateCatalogPrompt("hidden")],
+            [CreateServerPrompt("provider")],
+            [],
+            McpExposureTestServices.Create(options => options.Prompts = ["catalog", "PROVIDER"]));
+
+        Assert.Equal(["catalog", "provider"], (await service.ListAsync()).Select(prompt => prompt.Name));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACatalogPrompt_IsListedAndGottenOnlyForTheCallersItsRuleLetsIn(bool signedIn)
+    {
+        var prompt = CreateCatalogPrompt("catalog");
+        prompt.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.SignedInUsers });
+
+        var service = CreateService([prompt], [CreateServerPrompt("catalog")], [], McpExposureTestServices.Create(signedIn: signedIn));
+
+        Assert.Equal(signedIn, (await service.ListAsync()).Any(listed => listed.Name == "catalog"));
+
+        if (signedIn)
+        {
+            Assert.NotNull(await service.GetAsync(CreateRequest("catalog", arguments: null), TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            // A provider prompt of the same name never stands in for the catalog prompt the caller may not use.
+            await Assert.ThrowsAsync<McpException>(async () =>
+                await service.GetAsync(CreateRequest("catalog", arguments: null), TestContext.Current.CancellationToken));
+        }
+    }
+
+    [Fact]
+    public async Task ACatalogPromptWithoutRules_NeedsItsDefaultPermission()
+    {
+        var prompt = CreateCatalogPrompt("catalog");
+        prompt.Remove<McpCapabilityAccessMetadata>();
+
+        var service = CreateService([prompt], [], [], McpExposureTestServices.Create(signedIn: true));
+
+        Assert.Empty(await service.ListAsync());
+    }
+
     private static DefaultMcpServerPromptService CreateService(
         IReadOnlyCollection<McpPrompt> catalogPrompts,
         IReadOnlyList<McpServerPrompt> providerPrompts,
-        IReadOnlyList<McpServerPrompt> sdkPrompts)
+        IReadOnlyList<McpServerPrompt> sdkPrompts,
+        IServiceProvider services = null)
     {
         var catalog = new Mock<INamedCatalog<McpPrompt>>();
         catalog
@@ -139,12 +202,12 @@ public sealed class DefaultMcpServerPromptServiceTests
             .Setup(instance => instance.GetPromptsAsync())
             .ReturnsAsync(providerPrompts);
 
-        return new DefaultMcpServerPromptService(catalog.Object, [provider.Object], sdkPrompts);
+        return new DefaultMcpServerPromptService(catalog.Object, [provider.Object], sdkPrompts, services ?? McpExposureTestServices.Create());
     }
 
     private static McpPrompt CreateCatalogPrompt(string name)
     {
-        return new McpPrompt
+        var prompt = new McpPrompt
         {
             ItemId = name,
             Name = name,
@@ -153,6 +216,11 @@ public sealed class DefaultMcpServerPromptServiceTests
                 Name = name,
             },
         };
+
+        // Unless a test says otherwise, anyone may use the prompt, so the tests are about the merge and the settings.
+        prompt.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.Anyone });
+
+        return prompt;
     }
 
     private static McpServerPrompt CreateServerPrompt(string name)

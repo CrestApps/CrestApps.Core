@@ -1,9 +1,12 @@
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using McpServerOptions = CrestApps.Core.AI.Mcp.Models.McpServerOptions;
 
 namespace CrestApps.Core.AI.Mcp.Services;
 
@@ -15,6 +18,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
     private readonly ISourceCatalog<McpResource> _catalog;
     private readonly IEnumerable<IMcpResourceProvider> _resourceProviders;
     private readonly IEnumerable<McpServerResource> _sdkResources;
+    private readonly IServiceProvider _services;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultMcpServerResourceService"/> class.
@@ -22,11 +26,14 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
     /// <param name="catalog">The catalog.</param>
     /// <param name="resourceProviders">The resource providers.</param>
     /// <param name="sdkResources">The sdk resources.</param>
+    /// <param name="services">The services of the request, which hold the server's settings and the access gate. Without them nothing is exposed.</param>
     public DefaultMcpServerResourceService(
         ISourceCatalog<McpResource> catalog,
         IEnumerable<IMcpResourceProvider> resourceProviders,
-        IEnumerable<McpServerResource> sdkResources)
+        IEnumerable<McpServerResource> sdkResources,
+        IServiceProvider services = null)
     {
+        _services = services;
         _catalog = catalog;
         _resourceProviders = resourceProviders;
         _sdkResources = sdkResources;
@@ -66,7 +73,10 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // Try resources from registered providers first.
+        var services = request.Services ?? _services;
+        var options = GetServerOptions(services);
+
+        // Try resources from registered providers first. One the settings do not expose is not found.
         foreach (var provider in _resourceProviders)
         {
             var skillResource = (await provider.GetResourcesAsync())
@@ -74,7 +84,9 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
 
             if (skillResource is not null)
             {
-                return await skillResource.ReadAsync(request, cancellationToken);
+                return McpServerCapabilityAccess.IsResourceExposed(options, skillResource)
+                    ? await skillResource.ReadAsync(request, cancellationToken)
+                    : throw new McpException($"Resource '{request.Params.Uri}' not found.");
             }
         }
 
@@ -82,7 +94,9 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         var sdkResource = _sdkResources.FirstOrDefault(resource => resource.IsMatch(request.Params.Uri));
         if (sdkResource is not null)
         {
-            return await sdkResource.ReadAsync(request, cancellationToken);
+            return McpServerCapabilityAccess.IsResourceExposed(options, sdkResource)
+                ? await sdkResource.ReadAsync(request, cancellationToken)
+                : throw new McpException($"Resource '{request.Params.Uri}' not found.");
         }
 
         // Try catalog-managed resources.
@@ -97,7 +111,8 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         var slashIndex = afterScheme.IndexOf('/');
         var itemId = slashIndex >= 0 ? afterScheme[..slashIndex] : afterScheme;
         var entry = (await _catalog.GetAllAsync(cancellationToken)).FirstOrDefault(resource => string.Equals(resource.ItemId, itemId, StringComparison.OrdinalIgnoreCase));
-        if (entry?.Resource?.Uri is null)
+        // A resource the settings do not expose, or that the client may not read, is not found.
+        if (entry?.Resource?.Uri is null || !await IsCatalogResourceAvailableAsync(services, options, entry, cancellationToken))
         {
             throw new McpException($"Resource '{uri}' not found.");
         }
@@ -126,6 +141,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         var catalogEntries = await _catalog.GetAllAsync();
         var resources = new List<Resource>(catalogEntries.Count);
         var resourceUris = new HashSet<string>(StringComparer.Ordinal);
+        var options = GetServerOptions(_services);
 
         foreach (var entry in catalogEntries)
         {
@@ -134,8 +150,10 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
                 continue;
             }
 
-            resources.Add(entry.Resource);
-            resourceUris.Add(entry.Resource.Uri);
+            if (resourceUris.Add(entry.Resource.Uri) && await IsCatalogResourceAvailableAsync(_services, options, entry, CancellationToken.None))
+            {
+                resources.Add(entry.Resource);
+            }
         }
 
         // Include resources from registered providers (e.g., agent skill files).
@@ -144,7 +162,8 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
             foreach (var skillResource in await provider.GetResourcesAsync())
             {
                 if (skillResource.ProtocolResource is not null &&
-                    resourceUris.Add(skillResource.ProtocolResource.Uri))
+                    resourceUris.Add(skillResource.ProtocolResource.Uri) &&
+                    McpServerCapabilityAccess.IsResourceExposed(options, skillResource.ProtocolResource))
                 {
                     resources.Add(skillResource.ProtocolResource);
                 }
@@ -155,12 +174,24 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         foreach (var sdkResource in _sdkResources)
         {
             if (sdkResource.ProtocolResource is not null &&
-                resourceUris.Add(sdkResource.ProtocolResource.Uri))
+                resourceUris.Add(sdkResource.ProtocolResource.Uri) &&
+                McpServerCapabilityAccess.IsResourceExposed(options, sdkResource.ProtocolResource))
             {
                 resources.Add(sdkResource.ProtocolResource);
             }
         }
 
         return resources;
+    }
+
+    private static McpServerOptions GetServerOptions(IServiceProvider services)
+    {
+        return services?.GetService<IOptionsMonitor<McpServerOptions>>()?.CurrentValue;
+    }
+
+    private static async ValueTask<bool> IsCatalogResourceAvailableAsync(IServiceProvider services, McpServerOptions options, McpResource entry, CancellationToken cancellationToken)
+    {
+        return McpServerCapabilityAccess.IsResourceExposed(options, entry.Resource, entry.ItemId) &&
+            await services.IsAIToolOfferedAsync(entry.CreateAccessSubject(), cancellationToken);
     }
 }

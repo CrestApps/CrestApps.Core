@@ -71,4 +71,36 @@ public sealed class McpServerOptions
     /// <see cref="Tools"/>, nor made directly callable by being listed here.
     /// </remarks>
     public IList<string> Agents { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets a value indicating whether every prompt is exposed. Off by default: a prompt is exposed only when
+    /// it is named in <see cref="Prompts"/> or this is on. A prompt stored in the catalog must also let the client in
+    /// (its <see cref="McpCapabilityAccessMetadata"/>).
+    /// </summary>
+    public bool ExposeAllPrompts { get; set; }
+
+    /// <summary>
+    /// Gets or sets the names of the prompts exposed when <see cref="ExposeAllPrompts"/> is off.
+    /// </summary>
+    public IList<string> Prompts { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets a value indicating whether every resource and resource template is exposed. Off by default: a
+    /// resource is exposed only when its name, URI or catalog id is named in <see cref="Resources"/> or this is on. A
+    /// resource stored in the catalog must also let the client in (its <see cref="McpCapabilityAccessMetadata"/>).
+    /// </summary>
+    public bool ExposeAllResources { get; set; }
+
+    /// <summary>
+    /// Gets or sets the names, URIs or catalog ids of the resources exposed when <see cref="ExposeAllResources"/> is off.
+    /// </summary>
+    public IList<string> Resources { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the origins (such as <c>https://app.example.com</c>) a browser may call the MCP server from, besides
+    /// the server's own. A request without an <c>Origin</c> header (a client that is not a browser) is let through; a
+    /// request from any other origin is refused, which stops a web page from reaching a server on the visitor's machine
+    /// or network (DNS rebinding).
+    /// </summary>
+    public IList<string> AllowedOrigins { get; set; } = [];
 }

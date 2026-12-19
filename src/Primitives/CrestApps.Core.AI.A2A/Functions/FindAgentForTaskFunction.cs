@@ -116,7 +116,7 @@ internal sealed class FindAgentForTaskFunction : AIFunction
                 {
                     // Only the agents the request offers and the caller may call, matching AgentToolRegistryProvider.
                     if (!offeredContext.OffersAgent(profile) ||
-                        !await arguments.Services.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(profile), cancellationToken))
+                        !await arguments.Services.IsAIAgentOfferedAsync(profile, cancellationToken))
                     {
                         continue;
                     }

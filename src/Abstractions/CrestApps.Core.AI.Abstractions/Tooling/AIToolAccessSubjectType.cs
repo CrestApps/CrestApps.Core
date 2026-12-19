@@ -40,4 +40,14 @@ public enum AIToolAccessSubjectType
     /// the state an AG-UI client shares with the model.
     /// </summary>
     SessionFunction,
+
+    /// <summary>
+    /// A prompt the MCP server exposes.
+    /// </summary>
+    McpPrompt,
+
+    /// <summary>
+    /// A resource or resource template the MCP server exposes.
+    /// </summary>
+    McpResource,
 }

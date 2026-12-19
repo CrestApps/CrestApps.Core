@@ -556,6 +556,163 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
+    /// Verifies that a tool instance the settings name is still neither listed nor callable until the instance itself is
+    /// exposed to MCP.
+    /// </summary>
+    [Fact]
+    public async Task AToolInstance_IsNotExposed_UntilItIsExposedToMcp()
+    {
+        var instance = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "crestapps-docs" };
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = false });
+
+        var services = CreateServices(configureOptions: options => options.Tools = ["crestapps-docs"]);
+        AddToolInstances(services, instance);
+        AddToolInstanceSource(services, "docs-source");
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        Assert.Empty((await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken)).Tools);
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "crestapps-docs", cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// Verifies that a caller without an instance's access gets no trace of it, in the list or in a call, and that a
+    /// caller with it gets the instance, described by its effective kind.
+    /// </summary>
+    /// <param name="signedIn">Whether the caller is signed in.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AToolInstance_IsListedAndCalledOnlyForTheCallersItsRuleLetsIn(bool signedIn)
+    {
+        var instance = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "crestapps-docs" };
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToMcp = true });
+
+        var services = CreateServices(configureOptions: options => options.ExposeAllTools = true);
+        services.AddTestCaller(signedIn);
+        AddToolInstances(services, instance);
+        AddToolInstanceSource(services, "docs-source");
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var listed = await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken);
+
+        if (signedIn)
+        {
+            var tool = Assert.Single(listed.Tools);
+            Assert.True(tool.Annotations.ReadOnlyHint);
+            Assert.NotNull(await InvokeCallToolHandlerAsync(serviceProvider, "crestapps-docs", cancellationToken: TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            Assert.Empty(listed.Tools);
+            var refused = await Assert.ThrowsAsync<McpException>(async () =>
+                await InvokeCallToolHandlerAsync(serviceProvider, "crestapps-docs", cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal("Tool 'crestapps-docs' not found.", refused.Message);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that an instance saved before instances had rules needs its default permission, which Core cannot grant
+    /// on its own, and that an instance that needs an approval is never exposed, even when named.
+    /// </summary>
+    [Fact]
+    public async Task AnInstanceWithoutRules_OrThatNeedsAnApproval_IsNotExposed()
+    {
+        var withoutRules = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "old-docs" };
+        withoutRules.Put(new AIToolInstanceAccessMetadata { ExposeToMcp = true });
+
+        var needsApproval = new AIToolInstance { ItemId = "instance-2", Source = "docs-source", Name = "careful-docs" };
+        needsApproval.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = true, RequiresApproval = true });
+
+        var services = CreateServices(configureOptions: options => options.Tools = ["old-docs", "careful-docs"]);
+        services.AddTestCaller(true);
+        AddToolInstances(services, withoutRules, needsApproval);
+        AddToolInstanceSource(services, "docs-source");
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        Assert.Empty((await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken)).Tools);
+    }
+
+    /// <summary>
+    /// Verifies that an exposed agent is described as reaching the outside world.
+    /// </summary>
+    [Fact]
+    public async Task AnExposedAgent_IsAnnotatedAsExternal()
+    {
+        var services = CreateServices(configureOptions: options => options.ExposeAllAgents = true);
+        AddAgents(services, CreateAgent("researcher"));
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var tool = Assert.Single((await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken)).Tools);
+
+        Assert.True(tool.Annotations.OpenWorldHint);
+        Assert.False(tool.Annotations.ReadOnlyHint);
+    }
+
+    /// <summary>
+    /// Verifies that an agent whose rule does not let the caller in is neither listed nor callable.
+    /// </summary>
+    [Fact]
+    public async Task AnAgent_ThatOnlySignedInPeopleMayCall_IsNotExposedToAVisitor()
+    {
+        var agent = CreateAgent("researcher");
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.SignedInUsers });
+
+        var services = CreateServices(configureOptions: options => options.ExposeAllAgents = true);
+        services.AddTestCaller(false);
+        AddAgents(services, agent);
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        Assert.Empty((await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken)).Tools);
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "researcher", new Dictionary<string, JsonElement> { ["prompt"] = JsonSerializer.SerializeToElement("hi") }, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// Verifies that the handlers refuse to start on a transport that runs a session on its first request's identity.
+    /// </summary>
+    [Fact]
+    public void TheHandlers_RefuseAPerSessionExecutionContext()
+    {
+        var services = CreateServices();
+        services.Configure<ModelContextProtocol.AspNetCore.HttpServerTransportOptions>(options => options.PerSessionExecutionContext = true);
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => serviceProvider.GetRequiredService<IOptions<ModelContextProtocol.AspNetCore.HttpServerTransportOptions>>().Value);
+    }
+
+    /// <summary>
+    /// Verifies which origins may reach the server: none named, the server's own, or one the settings list.
+    /// </summary>
+    /// <param name="origin">The origin of the request.</param>
+    /// <param name="allowed">Whether it may reach the server.</param>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("https://app.example.com", true)]
+    [InlineData("https://partner.example.org", true)]
+    [InlineData("https://evil.example.net", false)]
+    [InlineData("null", false)]
+    public void TheOriginCheck_LetsInOnlyTheServersOwnAndListedOrigins(string origin, bool allowed)
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.Scheme = "https";
+        context.Request.Host = new Microsoft.AspNetCore.Http.HostString("app.example.com");
+
+        if (origin is not null)
+        {
+            context.Request.Headers.Origin = origin;
+        }
+
+        Assert.Equal(allowed, McpOriginCheck.IsAllowed(context.Request, ["https://partner.example.org/"]));
+    }
+
+    /// <summary>
     /// Verifies that an exposed agent is called only by its exact name.
     /// </summary>
     [Fact]
@@ -1204,6 +1361,26 @@ public sealed class McpServerBuilderExtensionsTests
     /// <param name="instances">The instances to return.</param>
     private static void AddToolInstances(IServiceCollection services, params AIToolInstance[] instances)
     {
+        foreach (var instance in instances)
+        {
+            // Unless a test says otherwise, an instance is exposed to MCP and open to anyone, so the tests are about
+            // the server's settings.
+            if (!instance.TryGet<AIToolInstanceAccessMetadata>(out _))
+            {
+                instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = true });
+            }
+        }
+
+        // Each source reads data and may be open to anyone.
+        foreach (var source in instances.Select(instance => instance.Source).Where(source => !string.IsNullOrEmpty(source)).Distinct())
+        {
+            services.Configure<AIOptions>(options => options.AddToolInstanceSource(source, entry => entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.Read,
+                AllowsAnyone = true,
+            }));
+        }
+
         var catalog = new Mock<INamedCatalog<AIToolInstance>>();
         catalog
             .Setup(value => value.GetAllAsync(It.IsAny<CancellationToken>()))

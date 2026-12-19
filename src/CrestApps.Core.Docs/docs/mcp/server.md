@@ -138,7 +138,34 @@ A session lives in the memory of the process that created it. When the host runs
 }
 ```
 
+`WithCrestAppsHandlers()` refuses to start when `HttpServerTransportOptions.PerSessionExecutionContext` is on: the handlers authorize each call for the HTTP request that makes it, and that option would run every call of a session with the identity of the request that started it.
+
+### Origins
+
+The MCP SDK does not check the `Origin` header, so the CrestApps handlers do. A request that names an origin other than the server's own, and not listed in `McpServerOptions.AllowedOrigins`, is refused before any tool, prompt or resource is reached. A request without an `Origin` header (a client that is not a browser) is let through. This stops a web page from reaching an MCP server on the visitor's machine or network through DNS rebinding.
+
+```csharp
+services.Configure<McpServerOptions>(options => options.AllowedOrigins = ["https://tools.example.com"]);
+```
+
 See the [MVC Example](../core/mvc-example.md) for a complete working server setup.
+
+## Exposing prompts and resources
+
+Prompts and resources are **opt-in**, like tools. Nothing is listed, gotten or read until the settings expose it:
+
+| Property | Effect |
+|----------|--------|
+| `ExposeAllPrompts` | Every prompt is exposed. |
+| `Prompts` | The names of the prompts exposed when `ExposeAllPrompts` is off. |
+| `ExposeAllResources` | Every resource and resource template is exposed. |
+| `Resources` | The names, URIs or catalog ids of the resources exposed when `ExposeAllResources` is off. |
+
+A prompt or resource stored in the catalog also says who may use it, in `McpCapabilityAccessMetadata` (in `Properties`; the same `Callers` and `Permissions` fields as tools). An entry saved without it needs its **default permission**: the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `McpPrompt` or `McpResource` resource. The rule is checked when the entry is listed and when it is gotten or read; a prompt or resource the client may not use is not found, and no prompt or resource of the same name from a provider stands in for it. Prompts and resources registered in code (providers and the SDK) are exposed by the settings alone.
+
+FTP and SFTP resources read under their connection's `RootPath` (`FtpConnectionMetadata.RootPath`, `SftpConnectionMetadata.RootPath`). A path is relative to it and cannot contain `.` or `..` segments, so a request can never read outside it. Empty is the server's root.
+
+The [data source figure resource](#exposing-a-documentation-knowledge-base) asks `IMcpDataSourceReadAuthorizer` whether the caller may read the data source in the address. Core has no permission per data source, so its default lets no data source be read unless `McpDataSourceFigureOptions` lists it (`DataSourceIds`) or allows all of them (`AllowAllDataSources`). An application with permissions per data source replaces the service. A refused figure reads as a missing one.
 
 ## Prompt Serving
 
@@ -311,6 +338,8 @@ services.Configure<McpServerOptions>(options =>
 Only selectable tools are ever exposed over MCP. System tools (those marked `IsSystemTool`, which agents auto-include based on context) and hidden tools are never listed or callable — not even when `ExposeAllTools` is `true`.
 
 ### Each client gets only the tools it may use
+
+`tools/list` and `tools/call` read one table of exposed tools, built for the client of each request. A tool is in it when, in this order: the settings name it or expose every tool; its kind and approval let a direct client have it (a tool that needs an approval never is); a [tool instance](../core/tool-instances.md#who-may-call-an-instance) is exposed to MCP (`ExposeToMcp`, off by default); and the gate offers it to the client. Instances are annotated from their effective kind, and agents as `External` (open world). A call resolves only the exact name the table lists; anything else is answered `Tool '…' not found.`
 
 The settings decide what the server could expose. The [access gate](../core/tools.md#tool-access-control) then decides, for the client of each request, which of those it gets: a tool, tool instance or agent the gate does not offer to the client is not listed, and a call by its name answers that the tool was not found, the same answer as for a tool that does not exist. A tool that is listed is still checked again when it is called.
 

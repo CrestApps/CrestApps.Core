@@ -256,7 +256,7 @@ internal static class A2AHostExtensions
 
         foreach (var profile in profiles ?? [])
         {
-            if (await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(profile), cancellationToken))
+            if (await services.IsAIAgentOfferedAsync(profile, cancellationToken))
             {
                 callable.Add(profile);
             }
