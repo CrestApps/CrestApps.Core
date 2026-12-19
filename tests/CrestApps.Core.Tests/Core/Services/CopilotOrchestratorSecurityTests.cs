@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Copilot.Handlers;
 using CrestApps.Core.AI.Copilot.Models;
 using CrestApps.Core.AI.Copilot.Services;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using GitHub.Copilot;
@@ -185,6 +186,7 @@ public sealed class CopilotOrchestratorSecurityTests
             Assert.False(sessionConfig.EnableSkills);
             Assert.False(sessionConfig.EnableHostGitOperations);
             Assert.False(sessionConfig.EnableSessionStore);
+            Assert.True(sessionConfig.SkipEmbeddingRetrieval);
             Assert.NotNull(sessionConfig.AvailableTools);
 
             // The client accepts the options: the empty mode requires a base directory.
@@ -341,11 +343,8 @@ public sealed class CopilotOrchestratorSecurityTests
             Assert.False(clientOptions.UseLoggedInUser);
             Assert.Equal(CopilotClientMode.Empty, clientOptions.Mode);
             Assert.Equal(directory, clientOptions.BaseDirectory);
-
-            if (!string.Equals(Environment.GetEnvironmentVariable("COPILOT_SDK_DEFAULT_CONNECTION"), "inprocess", StringComparison.OrdinalIgnoreCase))
-            {
-                Assert.Equal(directory, clientOptions.WorkingDirectory);
-            }
+            Assert.Equal(directory, clientOptions.WorkingDirectory);
+            Assert.NotNull(Assert.IsType<StdioRuntimeConnection>(clientOptions.Connection).Environment);
 
             // The client accepts the options: the empty mode requires a base directory.
             await using var client = new CopilotClient(clientOptions);
@@ -354,6 +353,200 @@ public sealed class CopilotOrchestratorSecurityTests
         {
             CopilotOrchestrator.DeleteSessionDirectory(directory, logger: null);
         }
+    }
+
+    [Fact]
+    public async Task ClientOptions_ForAServiceRunBuiltFromAUser_NeverUseThatUsersToken()
+    {
+        // A service identity that wraps a signed-in administrator keeps the administrator's identities and claims, but
+        // the run is not that person and must not sign in to GitHub with the administrator's token.
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var credentialStore = CreateCredentialStore(dataProtectionProvider, ("user-1", "user-token"));
+        var services = CreateServicesWithHttpUser(out var userAccessor);
+        var administrator = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-1")], "test"));
+
+        using var scope = userAccessor.BeginScope(AIServiceIdentity.EnsureServicePrincipal(administrator, "Workflow"));
+
+        var clientOptions = await CreateOrchestrator(credentialStore.Object, dataProtectionProvider).BuildClientOptionsAsync(
+            new OrchestrationContext { ServiceProvider = services },
+            metadata: null,
+            new CopilotOptions { AuthenticationType = CopilotAuthenticationType.GitHubOAuth });
+
+        Assert.Null(clientOptions.GitHubToken);
+        Assert.False(clientOptions.UseLoggedInUser);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteStreaming_InGitHubOAuthModeWithoutAToken_RefusesTheRun(bool serviceRun)
+    {
+        // No profile token and no token of a person the run acts as: the run is refused, so the runtime never starts and
+        // cannot fall back to a token in the server's environment.
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var credentialStore = CreateCredentialStore(dataProtectionProvider, ("user-1", "user-token"));
+        var services = CreateServicesWithHttpUser(out var userAccessor);
+        var principal = serviceRun
+            ? AIServiceIdentity.EnsureServicePrincipal(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-1")], "test")), "Workflow")
+            : null;
+
+        using var scope = userAccessor.BeginScope(principal);
+
+        var updates = await RunAsync(CreateOrchestrator(credentialStore.Object, dataProtectionProvider, ConfiguredGitHubOAuth()), services);
+
+        var update = Assert.Single(updates);
+        Assert.Contains("not signed in to GitHub", update.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteStreaming_WhenTheCredentialStoreFails_RepliesWithAnErrorInsteadOfThrowing()
+    {
+        var credentialStore = new Mock<ICopilotCredentialStore>();
+
+        credentialStore
+            .Setup(store => store.GetProtectedCredentialAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("The store is down."));
+
+        var services = CreateServicesWithHttpUser(out _);
+
+        var updates = await RunAsync(CreateOrchestrator(credentialStore.Object, new EphemeralDataProtectionProvider(), ConfiguredGitHubOAuth()), services);
+
+        var update = Assert.Single(updates);
+        Assert.False(string.IsNullOrWhiteSpace(update.Text));
+        Assert.DoesNotContain("The store is down.", update.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task IsolateClientFromHost_StartsTheRuntimeOverStdioWithAnAllowListedEnvironment()
+    {
+        var directory = CopilotOrchestrator.CreateSessionDirectory();
+
+        try
+        {
+            var clientOptions = new CopilotClientOptions { GitHubToken = "user-token" };
+
+            CopilotOrchestrator.IsolateClientFromHost(clientOptions, directory);
+
+            // An explicit child-process connection: the COPILOT_SDK_DEFAULT_CONNECTION variable cannot switch the runtime
+            // to the in-process transport, which shares one runtime, COPILOT_HOME and token across users.
+            var connection = Assert.IsType<StdioRuntimeConnection>(clientOptions.Connection);
+            Assert.Null(clientOptions.Environment);
+            Assert.Equal(directory, clientOptions.WorkingDirectory);
+
+            // The runtime gets the allow-listed variables only, never the server's GitHub tokens or other secrets.
+            Assert.NotNull(connection.Environment);
+            Assert.Equal(directory, connection.Environment["HOME"]);
+            Assert.DoesNotContain(connection.Environment.Keys, key => key.Contains("TOKEN", StringComparison.OrdinalIgnoreCase));
+
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Equal(directory, connection.Environment["USERPROFILE"]);
+            }
+
+            // The client accepts the options.
+            await using var client = new CopilotClient(clientOptions);
+        }
+        finally
+        {
+            CopilotOrchestrator.DeleteSessionDirectory(directory, logger: null);
+        }
+    }
+
+    [Fact]
+    public void CreateRuntimeEnvironment_KeepsOnlyTheAllowListedVariables()
+    {
+        var host = new Dictionary<string, string>
+        {
+            ["PATH"] = "/usr/bin",
+            ["SystemRoot"] = @"C:\Windows",
+            ["TEMP"] = "/tmp",
+            ["LANG"] = "en_US.UTF-8",
+            ["LC_ALL"] = "en_US.UTF-8",
+            ["HTTPS_PROXY"] = "http://proxy:8080",
+            ["HOME"] = "/home/site",
+            ["USERPROFILE"] = @"C:\Users\site",
+            ["GITHUB_TOKEN"] = "server-token-1",
+            ["GH_TOKEN"] = "server-token-2",
+            ["COPILOT_GITHUB_TOKEN"] = "server-token-3",
+            ["NODE_OPTIONS"] = "--require /evil.js",
+            ["ConnectionStrings__Default"] = "Server=db;Password=secret",
+            ["AZURE_CLIENT_SECRET"] = "secret",
+        };
+
+        var environment = CopilotOrchestrator.CreateRuntimeEnvironment("/sessions/one", name => host.GetValueOrDefault(name), host.Keys);
+
+        Assert.Equal("/usr/bin", environment["PATH"]);
+        Assert.Equal(@"C:\Windows", environment["SystemRoot"]);
+        Assert.Equal("/tmp", environment["TEMP"]);
+        Assert.Equal("en_US.UTF-8", environment["LANG"]);
+        Assert.Equal("en_US.UTF-8", environment["LC_ALL"]);
+        Assert.Equal("http://proxy:8080", environment["HTTPS_PROXY"]);
+        Assert.Equal("/sessions/one", environment["HOME"]);
+        Assert.Equal("/sessions/one", environment["USERPROFILE"]);
+
+        foreach (var name in new[] { "GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN", "NODE_OPTIONS", "ConnectionStrings__Default", "AZURE_CLIENT_SECRET" })
+        {
+            Assert.False(environment.ContainsKey(name), name);
+        }
+
+        Assert.DoesNotContain(environment.Values, value => value.Contains("secret", StringComparison.OrdinalIgnoreCase) || value.Contains("server-token", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunCopilotSession_DeletesTheSessionFolderWhenTheSessionFails()
+    {
+        var clientOptions = new CopilotClientOptions { GitHubToken = "user-token" };
+        var sessionConfig = CopilotOrchestrator.CreateSessionConfig([], new CopilotSessionMetadata(), logger: null);
+
+        // The SDK refuses this configuration before it starts the runtime.
+#pragma warning disable GHCP001
+        sessionConfig.GitHubToken = "session-token";
+        sessionConfig.GitHubTokenProvider = _ => Task.FromResult<GitHubTokenProviderResult>(null);
+#pragma warning restore GHCP001
+
+        await Assert.ThrowsAsync<ArgumentException>(() => CreateOrchestrator().RunCopilotSessionAsync(
+            clientOptions,
+            sessionConfig,
+            new OrchestrationContext { UserMessage = "hello" },
+            allowAll: false,
+            TestContext.Current.CancellationToken));
+
+        Assert.False(string.IsNullOrEmpty(sessionConfig.WorkingDirectory));
+        Assert.False(Directory.Exists(sessionConfig.WorkingDirectory));
+    }
+
+    private static IOptionsMonitor<CopilotOptions> ConfiguredGitHubOAuth()
+    {
+        return Mock.Of<IOptionsMonitor<CopilotOptions>>(monitor => monitor.CurrentValue == new CopilotOptions
+        {
+            AuthenticationType = CopilotAuthenticationType.GitHubOAuth,
+            ClientId = "client-id",
+            ClientSecret = "client-secret",
+        });
+    }
+
+    private static async Task<List<ChatResponseUpdate>> RunAsync(CopilotOrchestrator orchestrator, IServiceProvider services)
+    {
+        // Bounded, so a run that starts the runtime instead of being refused fails instead of hanging.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+
+        var context = new OrchestrationContext
+        {
+            UserMessage = "hello",
+            CompletionContext = new AICompletionContext(),
+            DisableTools = true,
+            ServiceProvider = services,
+        };
+
+        var updates = new List<ChatResponseUpdate>();
+
+        await foreach (var update in orchestrator.ExecuteStreamingAsync(context, timeout.Token))
+        {
+            updates.Add(update);
+        }
+
+        return updates;
     }
 
     private static Mock<ICopilotCredentialStore> CreateCredentialStore(EphemeralDataProtectionProvider dataProtectionProvider, params (string UserId, string Token)[] credentials)
@@ -389,14 +582,14 @@ public sealed class CopilotOrchestratorSecurityTests
             .BuildServiceProvider();
     }
 
-    private static CopilotOrchestrator CreateOrchestrator(ICopilotCredentialStore credentialStore = null, IDataProtectionProvider dataProtectionProvider = null)
+    private static CopilotOrchestrator CreateOrchestrator(ICopilotCredentialStore credentialStore = null, IDataProtectionProvider dataProtectionProvider = null, IOptionsMonitor<CopilotOptions> options = null)
     {
         return new CopilotOrchestrator(
             toolRegistry: null,
             toolMaterializer: null,
             oauthService: null,
             credentialStore,
-            Mock.Of<IOptionsMonitor<CopilotOptions>>(),
+            options ?? Mock.Of<IOptionsMonitor<CopilotOptions>>(),
             dataProtectionProvider,
             NullLogger<CopilotOrchestrator>.Instance);
     }

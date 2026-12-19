@@ -80,16 +80,23 @@ public sealed class ClaudeOrchestratorToolTests
     }
 
     /// <summary>
-    /// Verifies no tools are sent when the completion context turns tools off.
+    /// Verifies no tools are sent, and none are named on the completion context, when the completion context or the
+    /// orchestration context turns tools off, as the default and Copilot orchestrators do.
     /// </summary>
-    [Fact]
-    public async Task ExecuteStreamingAsync_WithToolsDisabled_SendsNoTools()
+    /// <param name="onOrchestration">Whether tools are turned off on the orchestration context instead.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteStreamingAsync_WithToolsDisabled_SendsAndNamesNoTools(bool onOrchestration)
     {
         var harness = new Harness(["first_tool"]);
+        var completionContext = new AICompletionContext { DisableTools = !onOrchestration };
 
-        await harness.RunAsync(new AICompletionContext { DisableTools = true });
+        await harness.RunAsync(completionContext, disableToolsOnOrchestration: onOrchestration);
 
         Assert.Null(harness.Body["tools"]);
+        Assert.DoesNotContain("first_tool", harness.Body.ToJsonString(), StringComparison.Ordinal);
+        Assert.Empty(completionContext.ToolNames ?? []);
     }
 
     /// <summary>
@@ -145,7 +152,7 @@ public sealed class ClaudeOrchestratorToolTests
 
         public JsonNode Body { get; private set; }
 
-        public async Task RunAsync(AICompletionContext completionContext)
+        public async Task RunAsync(AICompletionContext completionContext, bool disableToolsOnOrchestration = false)
         {
             var entries = _toolNames
                 .Select(name => new ToolRegistryEntry
@@ -177,7 +184,7 @@ public sealed class ClaudeOrchestratorToolTests
             var provider = new Mock<IToolRegistryProvider>();
             provider
                 .Setup(value => value.GetToolsAsync(It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(completionContext.DisableTools ? [] : entries);
+                .ReturnsAsync(entries);
 
             var toolRegistry = new CrestApps.Core.AI.Orchestration.DefaultToolRegistry(
                 [provider.Object],
@@ -212,6 +219,7 @@ public sealed class ClaudeOrchestratorToolTests
                 UserMessage = "hello",
                 CompletionContext = completionContext,
                 ServiceProvider = scope.ServiceProvider,
+                DisableTools = disableToolsOnOrchestration,
             };
 
             await foreach (var _ in orchestrator.ExecuteStreamingAsync(context, TestContext.Current.CancellationToken))

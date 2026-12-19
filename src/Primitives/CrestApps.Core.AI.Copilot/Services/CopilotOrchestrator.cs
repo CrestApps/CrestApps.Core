@@ -41,6 +41,61 @@ public sealed class CopilotOrchestrator : IOrchestrator
 
     private const string TokenProtectorPurpose = "CrestApps.Core.AI.Copilot.GitHubTokens";
 
+    private const string MissingGitHubTokenErrorType = "MissingGitHubToken";
+
+    private const string MissingGitHubTokenMessage = "Copilot is not signed in to GitHub for this request, so it cannot run. Connect your GitHub account to Copilot, or ask an administrator to connect a GitHub account to this AI profile.";
+
+    /// <summary>
+    /// The environment variables the Copilot runtime process gets from the site's process, with their values. Every
+    /// other variable is left out, so no GitHub token (<c>GITHUB_TOKEN</c>, <c>GH_TOKEN</c>,
+    /// <c>COPILOT_GITHUB_TOKEN</c>) or other secret of the server reaches the runtime.
+    /// </summary>
+    private static readonly string[] _inheritedEnvironmentVariables =
+    [
+        "PATH",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+
+        // Windows.
+        "SystemRoot",
+        "windir",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+
+        // A runtime of the host's choice, which the SDK reads from the runtime's environment once one is given.
+        "COPILOT_CLI_PATH",
+
+        // Network access of hosts behind a proxy or with their own certificate authority.
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    ];
+
+    /// <summary>
+    /// The environment variables the Copilot runtime process gets with the session's own directory as their value, so
+    /// the runtime reads and writes nothing in the home folder of the account the site runs as.
+    /// </summary>
+    private static readonly string[] _sessionDirectoryEnvironmentVariables =
+    [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+    ];
+
     private readonly IToolRegistry _toolRegistry;
     private readonly IToolMaterializer _toolMaterializer;
     private readonly GitHubOAuthService _oauthService;
@@ -152,12 +207,26 @@ public sealed class CopilotOrchestrator : IOrchestrator
         // Configure MCP servers so Copilot can manage MCP tools natively.
         await ConfigureMcpServersAsync(context, sessionConfig, allTools);
 
-        // Build client options with authentication settings.
-        var clientOptions = await BuildClientOptionsAsync(context, metadata, settings);
         string responseText;
         try
         {
-            responseText = await RunCopilotSessionAsync(clientOptions, sessionConfig, context, metadata?.IsAllowAll == true, cancellationToken);
+            // Build client options with authentication settings. The credential store is read here, so its failure is
+            // handled like any other.
+            var clientOptions = await BuildClientOptionsAsync(context, metadata, settings);
+
+            if (settings.AuthenticationType == CopilotAuthenticationType.GitHubOAuth && string.IsNullOrEmpty(clientOptions.GitHubToken))
+            {
+                // Without a token of the profile or of the person the run acts as, the runtime is not started at all,
+                // so it can never sign in with a GitHub identity of the server.
+                CountFailure(MissingGitHubTokenErrorType);
+
+                _logger.LogWarning("CopilotOrchestrator: The run was refused because no GitHub access token was found for the AI profile or for the user the run acts as.");
+                responseText = MissingGitHubTokenMessage;
+            }
+            else
+            {
+                responseText = await RunCopilotSessionAsync(clientOptions, sessionConfig, context, metadata?.IsAllowAll == true, cancellationToken);
+            }
         }
         catch (IOException ex)
         {
@@ -189,8 +258,9 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// <para>
     /// The runtime never signs in as the GitHub login of the account the site runs as (stored Copilot tokens or the
     /// <c>gh</c> CLI): <c>UseLoggedInUser</c> is always <see langword="false"/>, because the settings offer no
-    /// authentication choice that means that login. Without a token of the profile or of the user, the session fails
-    /// instead of acting with the server's GitHub identity.
+    /// authentication choice that means that login. In GitHub OAuth mode, without a token of the profile or of the
+    /// person the run acts as, <see cref="CopilotClientOptions.GitHubToken"/> stays empty and the run is refused before
+    /// the runtime starts. A service identity never uses a person's token.
     /// </para>
     /// <para>
     /// When the host registers a <c>CopilotRequestHandler</c>, the Copilot CLI sends its model requests through it
@@ -235,11 +305,13 @@ public sealed class CopilotOrchestrator : IOrchestrator
                 }
             }
 
-            // Fall back to the credentials of the user the run acts as, via ICopilotCredentialStore.
+            // Fall back to the credentials of the user the run acts as, via ICopilotCredentialStore. A service identity
+            // is not a person, even one that wraps a signed-in user's principal and claims, so it never uses a user's
+            // token: a service run signs in only with the profile's token.
             if (string.IsNullOrEmpty(accessToken) && context.ServiceProvider is not null)
             {
                 var user = GetRunUser(context.ServiceProvider);
-                if (user?.Identity?.IsAuthenticated == true)
+                if (user?.Identity?.IsAuthenticated == true && !AIServiceIdentity.IsServicePrincipal(user))
                 {
                     var userId = user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
                     if (!string.IsNullOrEmpty(userId))
@@ -268,10 +340,6 @@ public sealed class CopilotOrchestrator : IOrchestrator
             if (!string.IsNullOrEmpty(accessToken))
             {
                 clientOptions.GitHubToken = accessToken;
-            }
-            else
-            {
-                _logger.LogWarning("CopilotOrchestrator: No valid GitHub access token found. " + "The session may fail without authentication.");
             }
         }
 
@@ -314,10 +382,16 @@ public sealed class CopilotOrchestrator : IOrchestrator
     }
 
     /// <summary>
-    /// Keeps a Copilot client from loading anything from the host's disk or using the host's GitHub login: it runs in the
-    /// SDK's <see cref="CopilotClientMode.Empty"/> mode, with <paramref name="directory"/> as its base and working
-    /// directory, and signs in only with the token it is given.
+    /// Keeps a Copilot client from loading anything from the host's disk, using the host's GitHub login or seeing the
+    /// host's environment: it runs in the SDK's <see cref="CopilotClientMode.Empty"/> mode, with
+    /// <paramref name="directory"/> as its base and working directory, in a runtime process of its own that gets only
+    /// the environment of <see cref="CreateRuntimeEnvironment(string)"/>, and signs in only with the token it is given.
     /// </summary>
+    /// <remarks>
+    /// The runtime always runs as a child process over stdio, whatever the <c>COPILOT_SDK_DEFAULT_CONNECTION</c>
+    /// environment variable says: the in-process transport would share one runtime, one <c>COPILOT_HOME</c>, one token
+    /// and the site's whole environment across the users of the site.
+    /// </remarks>
     /// <param name="clientOptions">The Copilot client options.</param>
     /// <param name="directory">The empty directory of the runtime, from <see cref="CreateSessionDirectory"/>.</param>
     internal static void IsolateClientFromHost(CopilotClientOptions clientOptions, string directory)
@@ -329,13 +403,78 @@ public sealed class CopilotOrchestrator : IOrchestrator
         clientOptions.BaseDirectory = directory;
         clientOptions.UseLoggedInUser = false;
 
-        // The runtime process starts in the runtime's directory, not in the site's. The in-process transport, which a
-        // host can choose with the COPILOT_SDK_DEFAULT_CONNECTION environment variable, cannot take a working directory.
-        if (clientOptions.Connection is null &&
-            !string.Equals(Environment.GetEnvironmentVariable("COPILOT_SDK_DEFAULT_CONNECTION"), "inprocess", StringComparison.OrdinalIgnoreCase))
+        // The runtime process starts in the runtime's directory, not in the site's.
+        clientOptions.WorkingDirectory = directory;
+
+        // The connection's environment replaces the inherited one. The SDK adds the token it is given
+        // (COPILOT_SDK_AUTH_TOKEN) and COPILOT_HOME on top. The client options' own environment must stay empty: the SDK
+        // refuses both together.
+        var connection = RuntimeConnection.ForStdio();
+        connection.Environment = CreateRuntimeEnvironment(directory);
+        clientOptions.Connection = connection;
+        clientOptions.Environment = null;
+    }
+
+    /// <summary>
+    /// Creates the environment of a Copilot runtime process from the environment of the site's process.
+    /// </summary>
+    /// <param name="directory">The directory of the runtime, from <see cref="CreateSessionDirectory"/>.</param>
+    /// <returns>The environment variables of the runtime process.</returns>
+    internal static Dictionary<string, string> CreateRuntimeEnvironment(string directory)
+    {
+        return CreateRuntimeEnvironment(
+            directory,
+            Environment.GetEnvironmentVariable,
+            Environment.GetEnvironmentVariables().Keys.OfType<string>());
+    }
+
+    /// <summary>
+    /// Creates the environment of a Copilot runtime process: the allow-listed variables of the host with their values
+    /// (the search path, the temporary folders, the locale, the variables Windows needs, the proxy and certificate
+    /// settings and <c>COPILOT_CLI_PATH</c>), and the home and application-data folders set to the runtime's own
+    /// directory. No other variable is passed on, so no GitHub token of the server (<c>GITHUB_TOKEN</c>,
+    /// <c>GH_TOKEN</c>, <c>COPILOT_GITHUB_TOKEN</c>), no <c>NODE_OPTIONS</c> and no other secret reaches the runtime.
+    /// </summary>
+    /// <param name="directory">The directory of the runtime, from <see cref="CreateSessionDirectory"/>.</param>
+    /// <param name="getVariable">Gets the value of a variable of the host, or <see langword="null"/>.</param>
+    /// <param name="variableNames">The names of the variables of the host.</param>
+    /// <returns>The environment variables of the runtime process.</returns>
+    internal static Dictionary<string, string> CreateRuntimeEnvironment(string directory, Func<string, string> getVariable, IEnumerable<string> variableNames)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        ArgumentNullException.ThrowIfNull(getVariable);
+
+        var environment = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        foreach (var name in _inheritedEnvironmentVariables)
         {
-            clientOptions.WorkingDirectory = directory;
+            var value = getVariable(name);
+
+            if (!string.IsNullOrEmpty(value))
+            {
+                environment.TryAdd(name, value);
+            }
         }
+
+        foreach (var name in variableNames ?? [])
+        {
+            if (name is not null && name.StartsWith("LC_", StringComparison.Ordinal))
+            {
+                var value = getVariable(name);
+
+                if (!string.IsNullOrEmpty(value))
+                {
+                    environment.TryAdd(name, value);
+                }
+            }
+        }
+
+        foreach (var name in _sessionDirectoryEnvironmentVariables)
+        {
+            environment[name] = directory;
+        }
+
+        return environment;
     }
 
     /// <summary>
@@ -368,6 +507,9 @@ public sealed class CopilotOrchestrator : IOrchestrator
         sessionConfig.EnableSkills = false;
         sessionConfig.EnableHostGitOperations = false;
         sessionConfig.EnableSessionStore = false;
+
+        // The embedding cache of a runtime is shared across its sessions.
+        sessionConfig.SkipEmbeddingRetrieval = true;
     }
 
     /// <summary>
@@ -563,7 +705,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// <param name="context">The orchestration context.</param>
     /// <param name="allowAll">Whether allow-all permissions should be enabled for the session.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    private async Task<string> RunCopilotSessionAsync(CopilotClientOptions clientOptions, SessionConfig sessionConfig, OrchestrationContext context, bool allowAll, CancellationToken cancellationToken)
+    internal async Task<string> RunCopilotSessionAsync(CopilotClientOptions clientOptions, SessionConfig sessionConfig, OrchestrationContext context, bool allowAll, CancellationToken cancellationToken)
     {
         var directory = CreateSessionDirectory();
 

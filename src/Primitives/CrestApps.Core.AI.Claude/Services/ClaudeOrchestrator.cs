@@ -100,7 +100,12 @@ public sealed class ClaudeOrchestrator : IOrchestrator
             yield break;
         }
 
-        var scopedEntries = await _toolRegistry.GetAllAsync(context.CompletionContext, cancellationToken);
+        // A request with its tools disabled, on the orchestration or on the completion context, gives the model none
+        // and names none, as the other orchestrators do.
+        var toolsDisabled = context.DisableTools || context.CompletionContext.DisableTools;
+        var scopedEntries = toolsDisabled
+            ? []
+            : await _toolRegistry.GetAllAsync(context.CompletionContext, cancellationToken);
         context.CompletionContext.ToolNames = scopedEntries.Select(entry => entry.Name).ToArray();
         context.CompletionContext.AdditionalProperties[FunctionInvocationAICompletionServiceHandler.ScopedEntriesKey] = scopedEntries;
 
@@ -135,7 +140,7 @@ public sealed class ClaudeOrchestrator : IOrchestrator
         var chatOptions = BuildChatOptions(context.CompletionContext, modelId, effortLevel);
         var prompts = BuildPrompts(context);
 
-        await AddToolsAsync(context.CompletionContext, scopedEntries, chatOptions, cancellationToken);
+        await AddToolsAsync(context.CompletionContext, toolsDisabled, scopedEntries, chatOptions, cancellationToken);
 
         // Runs after the tools are added so the last tool gets its cache breakpoint.
         if (anthropicOptions.EnablePromptCaching)
@@ -197,16 +202,18 @@ public sealed class ClaudeOrchestrator : IOrchestrator
     /// runs for this orchestrator and the tools are added here the same way.
     /// </summary>
     /// <param name="completionContext">The completion context.</param>
+    /// <param name="toolsDisabled">Whether the orchestration or the completion context turns tools off.</param>
     /// <param name="scopedEntries">The scoped tool entries.</param>
     /// <param name="chatOptions">The chat options to add the tools to.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     private async Task AddToolsAsync(
         AICompletionContext completionContext,
+        bool toolsDisabled,
         IReadOnlyList<ToolRegistryEntry> scopedEntries,
         ChatOptions chatOptions,
         CancellationToken cancellationToken)
     {
-        if (completionContext.DisableTools || scopedEntries.Count == 0)
+        if (toolsDisabled || completionContext.DisableTools || scopedEntries.Count == 0)
         {
             return;
         }
