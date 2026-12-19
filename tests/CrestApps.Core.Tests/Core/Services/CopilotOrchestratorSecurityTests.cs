@@ -5,6 +5,8 @@ using CrestApps.Core.AI.Copilot.Handlers;
 using CrestApps.Core.AI.Copilot.Models;
 using CrestApps.Core.AI.Copilot.Services;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.Security;
+using CrestApps.Core.Services;
 using GitHub.Copilot;
 using GitHub.Copilot.Rpc;
 using Microsoft.AspNetCore.DataProtection;
@@ -240,6 +242,151 @@ public sealed class CopilotOrchestratorSecurityTests
 
         Assert.Equal("user-token", clientOptions.GitHubToken);
         Assert.False(clientOptions.UseLoggedInUser);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClientOptions_InTheScopeOfAnotherPrincipal_NeverUseTheHttpUsersToken(bool serviceIdentity)
+    {
+        // The HTTP user has a stored token, but the run acts as a service identity or as a visitor, which its tools run
+        // as too. The run must not sign in to GitHub as the HTTP user.
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var credentialStore = CreateCredentialStore(dataProtectionProvider, ("user-1", "user-token"));
+        var services = CreateServicesWithHttpUser(out var userAccessor);
+        var principal = serviceIdentity
+            ? new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "service-1")], "service"))
+            : null;
+
+        using var scope = userAccessor.BeginScope(principal);
+
+        var clientOptions = await CreateOrchestrator(credentialStore.Object, dataProtectionProvider).BuildClientOptionsAsync(
+            new OrchestrationContext { ServiceProvider = services },
+            metadata: null,
+            new CopilotOptions { AuthenticationType = CopilotAuthenticationType.GitHubOAuth });
+
+        Assert.Null(clientOptions.GitHubToken);
+        Assert.False(clientOptions.UseLoggedInUser);
+    }
+
+    [Fact]
+    public async Task ClientOptions_InTheScopeOfAnotherUser_UseThatUsersToken()
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var credentialStore = CreateCredentialStore(dataProtectionProvider, ("user-1", "user-token"), ("user-2", "other-token"));
+        var services = CreateServicesWithHttpUser(out var userAccessor);
+
+        using var scope = userAccessor.BeginScope(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-2")], "test")));
+
+        var clientOptions = await CreateOrchestrator(credentialStore.Object, dataProtectionProvider).BuildClientOptionsAsync(
+            new OrchestrationContext { ServiceProvider = services },
+            metadata: null,
+            new CopilotOptions { AuthenticationType = CopilotAuthenticationType.GitHubOAuth });
+
+        Assert.Equal("other-token", clientOptions.GitHubToken);
+    }
+
+    [Fact]
+    public async Task ClientOptions_OutsideAScope_UseTheHttpUsersTokenThroughTheUserAccessor()
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var credentialStore = CreateCredentialStore(dataProtectionProvider, ("user-1", "user-token"));
+        var services = CreateServicesWithHttpUser(out _);
+
+        var clientOptions = await CreateOrchestrator(credentialStore.Object, dataProtectionProvider).BuildClientOptionsAsync(
+            new OrchestrationContext { ServiceProvider = services },
+            metadata: null,
+            new CopilotOptions { AuthenticationType = CopilotAuthenticationType.GitHubOAuth });
+
+        Assert.Equal("user-token", clientOptions.GitHubToken);
+    }
+
+    [Fact]
+    public void CreateSessionDirectory_IsAPrivateFolderOfItsOwnDirectlyUnderTheTempFolder()
+    {
+        var directory = CopilotOrchestrator.CreateSessionDirectory();
+
+        try
+        {
+            // No shared parent folder that another local account could create first or read.
+            Assert.Equal(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())),
+                Path.TrimEndingDirectorySeparator(Directory.GetParent(directory).FullName),
+                StringComparer.OrdinalIgnoreCase);
+            Assert.StartsWith("crestapps-copilot-", Path.GetFileName(directory), StringComparison.Ordinal);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(directory));
+            }
+        }
+        finally
+        {
+            CopilotOrchestrator.DeleteSessionDirectory(directory, logger: null);
+        }
+
+        Assert.False(Directory.Exists(directory));
+    }
+
+    [Fact]
+    public async Task ModelListingClientOptions_KeepTheClientFromTheHost()
+    {
+        var directory = CopilotOrchestrator.CreateSessionDirectory();
+
+        try
+        {
+            var clientOptions = GitHubOAuthService.CreateModelListingClientOptions("user-token", directory, logger: null);
+
+            Assert.Equal("user-token", clientOptions.GitHubToken);
+            Assert.False(clientOptions.UseLoggedInUser);
+            Assert.Equal(CopilotClientMode.Empty, clientOptions.Mode);
+            Assert.Equal(directory, clientOptions.BaseDirectory);
+
+            if (!string.Equals(Environment.GetEnvironmentVariable("COPILOT_SDK_DEFAULT_CONNECTION"), "inprocess", StringComparison.OrdinalIgnoreCase))
+            {
+                Assert.Equal(directory, clientOptions.WorkingDirectory);
+            }
+
+            // The client accepts the options: the empty mode requires a base directory.
+            await using var client = new CopilotClient(clientOptions);
+        }
+        finally
+        {
+            CopilotOrchestrator.DeleteSessionDirectory(directory, logger: null);
+        }
+    }
+
+    private static Mock<ICopilotCredentialStore> CreateCredentialStore(EphemeralDataProtectionProvider dataProtectionProvider, params (string UserId, string Token)[] credentials)
+    {
+        var protector = dataProtectionProvider.CreateProtector("CrestApps.Core.AI.Copilot.GitHubTokens");
+        var credentialStore = new Mock<ICopilotCredentialStore>();
+
+        foreach (var (userId, token) in credentials)
+        {
+            credentialStore
+                .Setup(store => store.GetProtectedCredentialAsync(userId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new CopilotProtectedCredential { ProtectedAccessToken = protector.Protect(token) });
+        }
+
+        return credentialStore;
+    }
+
+    private static ServiceProvider CreateServicesWithHttpUser(out IUserAccessor userAccessor)
+    {
+        var httpContextAccessor = new HttpContextAccessor
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-1")], "test")),
+            },
+        };
+
+        userAccessor = new UserAccessor(httpContextAccessor);
+
+        return new ServiceCollection()
+            .AddSingleton<IHttpContextAccessor>(httpContextAccessor)
+            .AddSingleton(userAccessor)
+            .BuildServiceProvider();
     }
 
     private static CopilotOrchestrator CreateOrchestrator(ICopilotCredentialStore credentialStore = null, IDataProtectionProvider dataProtectionProvider = null)

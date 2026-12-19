@@ -235,11 +235,10 @@ public sealed class CopilotOrchestrator : IOrchestrator
                 }
             }
 
-            // Fall back to the current user's credentials via ICopilotCredentialStore.
+            // Fall back to the credentials of the user the run acts as, via ICopilotCredentialStore.
             if (string.IsNullOrEmpty(accessToken) && context.ServiceProvider is not null)
             {
-                var httpContextAccessor = context.ServiceProvider.GetService<IHttpContextAccessor>();
-                var user = httpContextAccessor?.HttpContext?.User;
+                var user = GetRunUser(context.ServiceProvider);
                 if (user?.Identity?.IsAuthenticated == true)
                 {
                     var userId = user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -280,17 +279,63 @@ public sealed class CopilotOrchestrator : IOrchestrator
     }
 
     /// <summary>
-    /// Creates an empty directory of its own for one Copilot session, which serves as the runtime's base directory
-    /// (<c>COPILOT_HOME</c>) and working directory, so nothing the session discovers on disk comes from the host.
+    /// Gets the user a run acts as: the principal of <see cref="IUserAccessor"/>, the same one its tools run as. Inside a
+    /// scope of a service identity or of a visitor, that is the scope's principal and never the user of the HTTP request,
+    /// so the run cannot use the request user's GitHub token. Only a host that registers no <see cref="IUserAccessor"/>,
+    /// where no such scope can exist, falls back to the user of the HTTP request.
     /// </summary>
+    /// <param name="services">The service provider of the run.</param>
+    /// <returns>The principal, or <see langword="null"/> when the run names nobody.</returns>
+    private static ClaimsPrincipal GetRunUser(IServiceProvider services)
+    {
+        var userAccessor = services.GetService<IUserAccessor>();
+
+        if (userAccessor is not null)
+        {
+            return userAccessor.User;
+        }
+
+        return services.GetService<IHttpContextAccessor>()?.HttpContext?.User;
+    }
+
+    /// <summary>
+    /// Creates an empty directory of its own for one Copilot runtime, which serves as the runtime's base directory
+    /// (<c>COPILOT_HOME</c>) and working directory, so nothing the runtime discovers on disk comes from the host.
+    /// </summary>
+    /// <remarks>
+    /// The directory gets a random name directly under the temporary folder and is created in one step that fails if
+    /// the name exists, readable only by the account the site runs as (mode 700 on Unix). There is no shared parent
+    /// folder another local account could create first, or read.
+    /// </remarks>
     /// <returns>The full path of the new, empty directory.</returns>
     internal static string CreateSessionDirectory()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "crestapps-copilot", Guid.NewGuid().ToString("N"));
+        return Directory.CreateTempSubdirectory("crestapps-copilot-").FullName;
+    }
 
-        Directory.CreateDirectory(directory);
+    /// <summary>
+    /// Keeps a Copilot client from loading anything from the host's disk or using the host's GitHub login: it runs in the
+    /// SDK's <see cref="CopilotClientMode.Empty"/> mode, with <paramref name="directory"/> as its base and working
+    /// directory, and signs in only with the token it is given.
+    /// </summary>
+    /// <param name="clientOptions">The Copilot client options.</param>
+    /// <param name="directory">The empty directory of the runtime, from <see cref="CreateSessionDirectory"/>.</param>
+    internal static void IsolateClientFromHost(CopilotClientOptions clientOptions, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(clientOptions);
+        ArgumentException.ThrowIfNullOrEmpty(directory);
 
-        return directory;
+        clientOptions.Mode = CopilotClientMode.Empty;
+        clientOptions.BaseDirectory = directory;
+        clientOptions.UseLoggedInUser = false;
+
+        // The runtime process starts in the runtime's directory, not in the site's. The in-process transport, which a
+        // host can choose with the COPILOT_SDK_DEFAULT_CONNECTION environment variable, cannot take a working directory.
+        if (clientOptions.Connection is null &&
+            !string.Equals(Environment.GetEnvironmentVariable("COPILOT_SDK_DEFAULT_CONNECTION"), "inprocess", StringComparison.OrdinalIgnoreCase))
+        {
+            clientOptions.WorkingDirectory = directory;
+        }
     }
 
     /// <summary>
@@ -312,16 +357,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
         ArgumentNullException.ThrowIfNull(sessionConfig);
         ArgumentException.ThrowIfNullOrEmpty(directory);
 
-        clientOptions.Mode = CopilotClientMode.Empty;
-        clientOptions.BaseDirectory = directory;
-
-        // The runtime process starts in the session's directory, not in the site's. The in-process transport, which a
-        // host can choose with the COPILOT_SDK_DEFAULT_CONNECTION environment variable, cannot take a working directory.
-        if (clientOptions.Connection is null &&
-            !string.Equals(Environment.GetEnvironmentVariable("COPILOT_SDK_DEFAULT_CONNECTION"), "inprocess", StringComparison.OrdinalIgnoreCase))
-        {
-            clientOptions.WorkingDirectory = directory;
-        }
+        IsolateClientFromHost(clientOptions, directory);
 
         sessionConfig.WorkingDirectory = directory;
         sessionConfig.SkipCustomInstructions = true;
@@ -340,6 +376,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// </summary>
     /// <param name="directory">The directory from <see cref="CreateSessionDirectory"/>.</param>
     /// <param name="logger">The logger, or <see langword="null"/>.</param>
+    /// <remarks>Also deletes the directory of a runtime started only to list models.</remarks>
     internal static void DeleteSessionDirectory(string directory, ILogger logger)
     {
         try
