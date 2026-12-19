@@ -390,7 +390,7 @@ The `CopilotOrchestrator` follows this pipeline when `ExecuteStreamingAsync` is 
 
 ### 1. Build Tools
 
-Tools are loaded from `IToolRegistry`, which merges tools from all registered `IToolRegistryProvider` instances (system tools, profile tools, agent tools). **MCP tools are excluded** because the Copilot SDK handles MCP natively.
+Tools are loaded from `IToolRegistry`, which merges tools from all registered `IToolRegistryProvider` instances (system tools, profile tools, agent tools) and keeps the ones the [access gate](../core/tools.md#tool-access-control) offers to the caller. **MCP tools are excluded** because the Copilot SDK handles MCP natively. The rest go through `IToolMaterializer`, as in the default orchestrator, which wraps each tool in its access check and prepares the tools that require an approval: this orchestrator cannot pause for one, so such a tool does not run unless the profile lets it run without asking.
 
 ### 2. Wrap Tools for DI
 
@@ -459,4 +459,4 @@ The Copilot orchestrator handles MCP differently from the [default orchestrator]
 This means:
 
 - The Copilot orchestrator reaches MCP servers only through `mcp_invoke`, never through MCP servers of its own.
-- Tool access is governed by the AI Profile configuration (the tools and MCP connections its author selected), not by a per-user check at completion time.
+- The AI Profile configuration decides which tools and MCP connections a request could use; the access gate keeps the ones its caller may use, and checks each call again.

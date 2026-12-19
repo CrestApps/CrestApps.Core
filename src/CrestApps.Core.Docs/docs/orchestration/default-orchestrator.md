@@ -50,6 +50,8 @@ builder.Services
 | More, with no MCP tools and up to `PlanningThreshold` (100) | The `InitialToolCount` (20) tools whose names and descriptions best match the task, plus the tools the run must include. |
 | More than `PlanningThreshold`, or any MCP tools | A planning call first, then the `InitialToolCount` tools that best match the plan, plus the tools the run must include. |
 
+Scoping and planning only see the tools the tool registry returns, which are the ones the [access gate](../core/tools.md#tool-access-control) offers to the caller: a tool the caller may not use is never named in a plan or a prompt.
+
 The tools the run must include (`OrchestrationContext.MustIncludeTools`) are always kept, on top of the budget: the
 knowledge base search, the tools other tools depend on, and the tools of an agent while it runs. An agent keeps every
 tool its profile names, however many there are; see

@@ -310,6 +310,12 @@ services.Configure<McpServerOptions>(options =>
 
 Only selectable tools are ever exposed over MCP. System tools (those marked `IsSystemTool`, which agents auto-include based on context) and hidden tools are never listed or callable — not even when `ExposeAllTools` is `true`.
 
+### Each client gets only the tools it may use
+
+The settings decide what the server could expose. The [access gate](../core/tools.md#tool-access-control) then decides, for the client of each request, which of those it gets: a tool, tool instance or agent the gate does not offer to the client is not listed, and a call by its name answers that the tool was not found, the same answer as for a tool that does not exist. A tool that is listed is still checked again when it is called.
+
+The client is the principal of the request: the signed-in user with `OpenId`, a visitor with no authentication. A host that gives an API key its own identity returns it from [`IAIServiceIdentityProvider`](../core/tools.md#callers-visitors-people-and-services) and runs the call in that identity's scope.
+
 ### Destructive and security tools
 
 A tool registered with `.AsDestructive()` or `.AsSecurity()` (see [Tool Kinds](../core/tools.md#tool-kinds)) deletes data, cannot be undone, or changes access, secrets or what the application runs. `ExposeAllTools` leaves these tools out, so turning the switch on never hands them to every MCP client. To expose one, add its name to `Tools`:
@@ -374,7 +380,7 @@ The two lists answer different questions, and they never intersect:
 | `Tools` / `ExposeAllTools` | What may a client **directly name and invoke**? |
 | The agent's own profile | What does the agent use **internally** to do its job? |
 
-An allow-listed agent runs with the tools, tool instances, data sources, and MCP client connections its profile configures — whether or not any of those appear in `Tools`. Nor does using a tool internally make it directly callable: it stays unreachable by name unless separately allow-listed.
+An allow-listed agent runs with the tools, tool instances, data sources, and MCP client connections its profile configures — whether or not any of those appear in `Tools` — that the access gate offers to the client. A tool the client may not use is not given to the agent either. Nor does using a tool internally make it directly callable: it stays unreachable by name unless separately allow-listed.
 
 Intersecting the two would be backwards. An operator wanting a working agent would have to allow-list every tool it uses internally, and each of those would then become directly callable — forcing *more* exposure, and defeating the point of publishing a curated agent instead of raw tools. Think of it as encapsulation: exposing an agent exposes a function signature, not its implementation.
 

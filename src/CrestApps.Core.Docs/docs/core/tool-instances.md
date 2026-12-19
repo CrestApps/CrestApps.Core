@@ -598,7 +598,7 @@ At completion time, `AIToolInstanceCompletionContextBuilderHandler` reads `AIToo
 
 ## Custom Tool Registry Providers
 
-The default `ToolInstanceRegistryProvider` surfaces every referenced instance to the model unconditionally. Real applications often need extra logic — most commonly a **permission check** so an instance is only exposed to users who are allowed to use it.
+Every entry a provider returns carries an `AIToolAccessSubject` (see [Tools that are not registered in code](./tools.md#tools-that-are-not-registered-in-code)), and the registry keeps only the entries the access gate offers to the caller. The default `ToolInstanceRegistryProvider` sets `AIToolAccessSubject.ForToolInstance`, which for now offers every referenced instance to everyone who can use the profile. Real applications often need extra logic — most commonly a **permission check** so an instance is only exposed to users who are allowed to use it.
 
 Tools reach the model through the aggregated `IToolRegistryProvider` abstraction. Any number of providers can be registered; the registry concatenates the tools returned by each.
 
@@ -669,7 +669,15 @@ public sealed class PermissionAwareToolRegistryProvider : IToolRegistryProvider
                 continue;
             }
 
-            entries.Add(/* build a ToolRegistryEntry from the instance's source */);
+            // Build a ToolRegistryEntry from the instance's source, with its access subject.
+            entries.Add(new ToolRegistryEntry
+            {
+                Id = instance.ItemId,
+                Name = name,
+                Source = ToolRegistryEntrySource.Local,
+                AccessSubject = AIToolAccessSubject.ForToolInstance(instance, name),
+                CreateAsync = /* ... */,
+            });
         }
 
         return entries;

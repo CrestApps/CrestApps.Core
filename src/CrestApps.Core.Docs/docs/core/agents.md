@@ -125,7 +125,7 @@ agent.Put(new AgentMetadata
 
 The MVC and Blazor sample hosts set it from the agent profile editor's Capabilities tab: an agent saved with at least one tool, tool instance, MCP connection or A2A connection picked gets `AllowToolInvocation = true`, and one saved with none gets `false`.
 
-When a tool-capable agent is invoked, `AgentProxyTool` runs it through the orchestrator so its configured tools are available. A recursion-depth guard (`AIInvocationContext.AgentInvocationDepth`) suppresses nested agents, so an agent can never invoke another agent — bounding recursion to a single level. This is how the system [Tabular Data Agent](./ai-documents.md#tabular-files) runs its SQL tools, and the system [Presentation Agent](./ai-documents.md#presentations-and-the-presentation-agent) its PowerPoint tools.
+When a tool-capable agent is invoked, `AgentProxyTool` runs it through the orchestrator so its configured tools are available. The agent's run goes through the same tool registry as the request that called it, for the same caller: an agent never gets a tool its caller may not use, and the agent is itself offered only when the [access gate](./tools.md#tool-access-control) offers it. A recursion-depth guard (`AIInvocationContext.AgentInvocationDepth`) suppresses nested agents, so an agent can never invoke another agent — bounding recursion to a single level. This is how the system [Tabular Data Agent](./ai-documents.md#tabular-files) runs its SQL tools, and the system [Presentation Agent](./ai-documents.md#presentations-and-the-presentation-agent) its PowerPoint tools.
 
 ### An agent keeps all its tools while it runs
 
@@ -146,8 +146,9 @@ stored agents made in an editor, [agents defined with `AddAIAgent`](#agents-defi
 - **A name stored before its tool was renamed** is resolved to the tool's current name first, the name the tool
   registry offers it under.
 - **Only names are kept in scope.** A tool the tool registry does not return for the agent, such as one that is not
-  registered, is never added. Keeping a tool in scope grants no access: `DefaultToolMaterializer` still checks access
-  when it turns the scoped tools into tools for the model.
+  registered, is never added. Keeping a tool in scope grants no access: the tool registry only returns the tools the
+  [access gate](./tools.md#tool-access-control) offers to the caller, and the materializer wraps each one in the
+  access check.
 - Tool instances, MCP connections and A2A connections the agent picks are scoped as before.
 
 Keep an agent's tools to what its job needs: each tool's definition is sent with every request the agent makes.
