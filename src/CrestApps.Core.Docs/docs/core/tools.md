@@ -177,13 +177,15 @@ Purpose tags allow the orchestrator to include tools automatically based on cont
 
 | Constant | Value | When Auto-Included |
 |----------|-------|-------------------|
-| `AIToolPurposes.ContentGeneration` | `"ContentGeneration"` | When the model wants to generate images or charts |
-| `AIToolPurposes.DocumentProcessing` | `"DocumentProcessing"` | When documents are attached to the session |
-| `AIToolPurposes.DataSourceSearch` | `"DataSourceSearch"` | When data sources are configured |
+| `AIToolPurposes.ContentGeneration` | `"content_generation"` | When the model wants to generate images or charts |
+| `AIToolPurposes.DocumentProcessing` | `"document_processing"` | When documents are attached to the session |
+| `AIToolPurposes.DataSourceSearch` | `"data_source_search"` | When data sources are configured |
 | `AIToolPurposes.McpInvoke` | `"mcp_invoke"` | When the request has MCP connections (`AICompletionContext.McpConnectionIds`) |
 | `AIToolPurposes.AgentDiscovery` | `"agent_discovery"` | When the request has A2A connections (`AICompletionContext.A2AConnectionIds`) or names agents (`AICompletionContext.AgentNames`) |
 
-A tool with the `McpInvoke` or `AgentDiscovery` purpose is bound to the completion context it is offered for. It reads that context with `AIFunctionArguments.GetOfferedCompletionContext()` and checks each call against its selection, so what it reaches is what decided to offer it.
+Purpose values are snake_case, like every value of `AIToolPurposes`.
+
+A tool with the `McpInvoke` or `AgentDiscovery` purpose is bound to the completion context it is offered for. It reads that context with `AIFunctionArguments.GetOfferedCompletionContext()` and checks each call against its selection, so what it reaches is what decided to offer it. Only these tools are bound, by `SystemToolRegistryProvider`, and only for the length of a call; every other tool reads `null`. There is no way yet for another tool to ask for a binding.
 
 ## Tool Dependencies
 

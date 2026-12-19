@@ -366,26 +366,10 @@ public static class McpServerBuilderExtensions
     }
 
     /// <summary>
-    /// Determines whether a code-registered tool is exposed. A tool that requires an approval never is, even when the
-    /// allow-list names it: an MCP client calls the tool directly and nobody can be asked to approve the call. Any other
-    /// tool is exposed when the allow-list names it (by its name or by one of its aliases), or when every tool is
-    /// exposed and the tool declares a kind that is not destructive or security. A tool that declares no kind is
-    /// exposed only when the allow-list names it, because nothing says what it does.
-    /// </summary>
-    /// <param name="exposeAll">Whether the server exposes every tool.</param>
-    /// <param name="allowList">The names the server's settings list.</param>
-    /// <param name="name">The name the tool is registered under.</param>
-    /// <param name="definition">The definition of the tool.</param>
-    /// <returns><see langword="true"/> when the tool is listed and callable.</returns>
-    internal static bool IsToolExposed(bool exposeAll, HashSet<string> allowList, string name, AIToolDefinitionEntry definition)
-    {
-        return definition.IsExposedToDirectClients(name, exposeAll, allowList);
-    }
-
-    /// <summary>
     /// Determines whether a code-registered tool is listed and callable: it is selectable, it declares who may call it
     /// when <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is on (a tool without a rule would refuse every
-    /// call), and the settings expose it (see <see cref="IsToolExposed"/>).
+    /// call), and the settings expose it (see <see cref="AIToolExposureExtensions.IsExposedToDirectClients"/>, which
+    /// WebMCP shares).
     /// </summary>
     /// <param name="toolDefinitions">The registered tools.</param>
     /// <param name="exposeAll">Whether the server exposes every tool.</param>
@@ -402,7 +386,7 @@ public static class McpServerBuilderExtensions
     {
         return definition.IsSelectable() &&
             !toolDefinitions.IsLeftOutForMissingRule(definition) &&
-            IsToolExposed(exposeAll, allowList, name, definition);
+            definition.IsExposedToDirectClients(name, exposeAll, allowList);
     }
 
     /// <summary>
