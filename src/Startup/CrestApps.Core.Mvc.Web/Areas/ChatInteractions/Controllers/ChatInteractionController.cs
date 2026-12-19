@@ -1008,7 +1008,6 @@ public sealed class ChatInteractionController : Controller
         {
             model.CopilotModel = copilotMeta.CopilotModel;
             model.CopilotReasoningEffort = copilotMeta.ReasoningEffort;
-            model.CopilotIsAllowAll = copilotMeta.IsAllowAll;
         }
     }
 
