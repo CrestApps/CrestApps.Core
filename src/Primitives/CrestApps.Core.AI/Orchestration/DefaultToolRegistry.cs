@@ -1,5 +1,6 @@
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
@@ -14,6 +15,13 @@ namespace CrestApps.Core.AI.Orchestration;
 /// <see cref="ITextTokenizer"/>. Only the entries <see cref="IAIToolAccessGate"/> offers to the caller of the request
 /// are returned: an entry without an <see cref="ToolRegistryEntry.AccessSubject"/> is dropped and logged.
 /// </summary>
+/// <remarks>
+/// A tool from outside the application (a client tool, an MCP server's tool or an A2A agent's skill) never takes the
+/// name of a tool of the application (a tool registered in code or one of its aliases, a tool instance or an agent),
+/// whether or not the caller is offered that tool, and a remote tool is offered only under a name every model provider
+/// accepts (see <see cref="RemoteToolText.IsValidToolName"/>). Remote tools are not renamed, so the selections and pins
+/// that name them keep working.
+/// </remarks>
 internal sealed class DefaultToolRegistry : IToolRegistry
 {
     private readonly IEnumerable<IToolRegistryProvider> _providers;
@@ -23,6 +31,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     private readonly IUserAccessor _userAccessor;
     private readonly IAIToolAuditSink _auditSink;
     private readonly INamedCatalog<AIToolInstance> _instanceCatalog;
+    private readonly IAIProfileManager _profileManager;
     private readonly ILogger<DefaultToolRegistry> _logger;
 
     /// <summary>
@@ -35,7 +44,8 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// <param name="logger">The logger.</param>
     /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
     /// <param name="auditSink">The audit sink, which records the tools a request does not offer, or <see langword="null"/>.</param>
-    /// <param name="instanceCatalog">The tool instances, whose names a client tool may not take, or <see langword="null"/>.</param>
+    /// <param name="instanceCatalog">The tool instances, whose names a client or remote tool may not take, or <see langword="null"/>.</param>
+    /// <param name="profileManager">The profiles, whose agents' names a client or remote tool may not take, or <see langword="null"/>.</param>
     public DefaultToolRegistry(
         IEnumerable<IToolRegistryProvider> providers,
         IOptions<AIToolDefinitionOptions> toolOptions,
@@ -44,9 +54,11 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         ILogger<DefaultToolRegistry> logger,
         IUserAccessor userAccessor = null,
         IAIToolAuditSink auditSink = null,
-        INamedCatalog<AIToolInstance> instanceCatalog = null)
+        INamedCatalog<AIToolInstance> instanceCatalog = null,
+        IAIProfileManager profileManager = null)
     {
         _instanceCatalog = instanceCatalog;
+        _profileManager = profileManager;
         _auditSink = auditSink;
         _providers = providers;
         _toolOptions = toolOptions.Value;
@@ -211,51 +223,73 @@ internal sealed class DefaultToolRegistry : IToolRegistry
             }
         }
 
-        return await OfferedEntriesAsync(await DropShadowingClientToolsAsync(availableEntries, cancellationToken), cancellationToken);
+        return await OfferedEntriesAsync(await DropShadowingToolsAsync(availableEntries, cancellationToken), cancellationToken);
     }
 
     /// <summary>
-    /// Drops the tools a client declares (AG-UI client tools, WebMCP page tools) whose names are those of tools the
-    /// application provides, whether or not the caller is offered them: a client must never stand in for a tool of the
-    /// application, and the model must never have two tools of one name.
+    /// Drops the tools from outside the application whose names are those of tools the application provides, whether
+    /// or not the caller is offered them, and the remote tools whose names a model provider would refuse: a client tool
+    /// (an AG-UI frontend tool, a WebMCP page tool), an MCP server's tool or an A2A agent's skill must never stand in
+    /// for a tool of the application, the model must never have two tools of one name, and one remote tool with a bad
+    /// name must not break every request that offers it.
     /// </summary>
     /// <param name="entries">The entries of every provider.</param>
-    /// <returns>The entries without the client tools that collide.</returns>
-    private async Task<List<ToolRegistryEntry>> DropShadowingClientToolsAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The entries without the tools that collide or have a bad name.</returns>
+    private async Task<List<ToolRegistryEntry>> DropShadowingToolsAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)
     {
-        if (!entries.Any(entry => entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool))
+        if (!entries.Any(entry => IsOutsideTool(entry)))
         {
             return entries;
         }
 
-        // A client tool may not take the name of any tool the application has, offered to this request or not: the
-        // entries of this request, every registered tool and alias, and every tool instance.
-        var serverNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var applicationNames = await GetApplicationToolNamesAsync(entries, cancellationToken);
 
-        foreach (var entry in entries)
-        {
-            if (entry.AccessSubject?.Type != AIToolAccessSubjectType.ClientTool && !string.IsNullOrEmpty(entry.Name))
-            {
-                serverNames.Add(entry.Name);
-            }
-        }
-
-        if (_instanceCatalog is not null)
-        {
-            foreach (var instance in await _instanceCatalog.GetAllAsync(cancellationToken))
-            {
-                serverNames.Add(instance.GetFunctionName());
-            }
-        }
-
+        // A client tool may not take the name of a remote tool of this request either: the server keeps its tools.
+        var remoteNames = new HashSet<string>(
+            entries.Where(entry => IsRemoteTool(entry) && !string.IsNullOrEmpty(entry.Name)).Select(entry => entry.Name),
+            StringComparer.OrdinalIgnoreCase);
         var kept = new List<ToolRegistryEntry>(entries.Count);
 
         foreach (var entry in entries)
         {
-            if (entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool &&
-                (serverNames.Contains(entry.Name) || _toolOptions.TryGetTool(entry.Name, out _)))
+            if (!IsOutsideTool(entry))
             {
-                _logger.LogWarning("The client tool '{ToolName}' is not offered because the application has a tool of the same name.", entry.Name);
+                kept.Add(entry);
+
+                continue;
+            }
+
+            var isRemote = IsRemoteTool(entry);
+
+            if (isRemote && !RemoteToolText.IsValidToolName(entry.Name))
+            {
+                _logger.LogWarning(
+                    "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because its name is not 1 to 64 ASCII letters, digits, underscores or hyphens.",
+                    RemoteToolText.LimitName(entry.Name),
+                    entry.AccessSubject.Type,
+                    entry.AccessSubject.SourceId ?? entry.SourceId);
+
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(entry.Name) &&
+                (applicationNames.Contains(entry.Name) ||
+                 _toolOptions.TryGetTool(entry.Name, out _) ||
+                 (!isRemote && remoteNames.Contains(entry.Name))))
+            {
+                if (isRemote)
+                {
+                    _logger.LogWarning(
+                        "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because the application has a tool of the same name.",
+                        entry.Name,
+                        entry.AccessSubject.Type,
+                        entry.AccessSubject.SourceId ?? entry.SourceId);
+                }
+                else
+                {
+                    _logger.LogWarning("The client tool '{ToolName}' is not offered because the application has a tool of the same name.", entry.Name);
+                }
 
                 continue;
             }
@@ -264,6 +298,62 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         }
 
         return kept;
+    }
+
+    /// <summary>
+    /// Gets the names of the tools of the application, offered to this request or not, compared ignoring case the way
+    /// tool names are matched: the entries of this request that come from the application, every tool instance and
+    /// every agent. The tools registered in code, and their aliases, are looked up with
+    /// <see cref="AIToolDefinitionOptions.TryGetTool"/>.
+    /// </summary>
+    private async Task<HashSet<string>> GetApplicationToolNamesAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in entries)
+        {
+            if (!IsOutsideTool(entry) && !string.IsNullOrEmpty(entry.Name))
+            {
+                names.Add(entry.Name);
+            }
+        }
+
+        if (_instanceCatalog is not null)
+        {
+            foreach (var instance in await _instanceCatalog.GetAllAsync(cancellationToken))
+            {
+                names.Add(instance.GetFunctionName());
+            }
+        }
+
+        if (_profileManager is not null)
+        {
+            foreach (var agent in await _profileManager.GetAsync(AIProfileType.Agent, cancellationToken) ?? [])
+            {
+                if (!string.IsNullOrEmpty(agent?.Name))
+                {
+                    names.Add(agent.Name);
+                }
+            }
+        }
+
+        return names;
+    }
+
+    /// <summary>
+    /// Whether an entry is a tool from outside the application: a client tool or a remote tool.
+    /// </summary>
+    private static bool IsOutsideTool(ToolRegistryEntry entry)
+    {
+        return entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool || IsRemoteTool(entry);
+    }
+
+    /// <summary>
+    /// Whether an entry is a remote tool: an MCP server's tool or an A2A agent's skill, by its access subject.
+    /// </summary>
+    private static bool IsRemoteTool(ToolRegistryEntry entry)
+    {
+        return entry.AccessSubject?.Type is AIToolAccessSubjectType.McpTool or AIToolAccessSubjectType.A2AAgent;
     }
 
     private async Task<List<ToolRegistryEntry>> OfferedEntriesAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)

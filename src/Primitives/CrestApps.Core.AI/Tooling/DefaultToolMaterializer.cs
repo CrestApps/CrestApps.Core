@@ -8,8 +8,9 @@ namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
 /// Default <see cref="IToolMaterializer"/>. Resolves each scoped <see cref="ToolRegistryEntry"/> to an
-/// <see cref="AITool"/> via its factory, de-duplicating by function name, and ordering local/system tools ahead of MCP
-/// tools. Only the entries the <see cref="IAIToolAccessGate"/> offers to the caller are created, and each created
+/// <see cref="AITool"/> via its factory, de-duplicating by function name, and ordering the application's tools ahead of
+/// remote ones (MCP tools and A2A skills), so a remote tool never takes the name of a tool of the application. Only the
+/// entries the <see cref="IAIToolAccessGate"/> offers to the caller are created, and each created
 /// function is wrapped in one access check, outside its approval wrapper, that asks the gate before every call.
 /// </summary>
 public sealed class DefaultToolMaterializer : IToolMaterializer
@@ -60,25 +61,26 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
         var tools = new List<AITool>(entries.Count);
         List<string> denied = null;
 
-        // Snapshot a stable partition before authorization or factory callbacks can mutate the source:
-        // local/system tools keep their order, MCP tools are appended in original order after them.
+        // Snapshot a stable partition before authorization or factory callbacks can mutate the source: the
+        // application's tools keep their order, remote tools (MCP tools and A2A skills) are appended in original order
+        // after them, so a name both use is the application's.
         var orderedEntries = new ToolRegistryEntry[entries.Count];
-        var nonMcpIndex = 0;
-        var mcpIndex = orderedEntries.Length;
+        var localIndex = 0;
+        var remoteIndex = orderedEntries.Length;
 
         foreach (var entry in entries)
         {
-            if (entry.Source == ToolRegistryEntrySource.McpServer)
+            if (IsRemote(entry))
             {
-                orderedEntries[--mcpIndex] = entry;
+                orderedEntries[--remoteIndex] = entry;
             }
             else
             {
-                orderedEntries[nonMcpIndex++] = entry;
+                orderedEntries[localIndex++] = entry;
             }
         }
 
-        Array.Reverse(orderedEntries, mcpIndex, orderedEntries.Length - mcpIndex);
+        Array.Reverse(orderedEntries, remoteIndex, orderedEntries.Length - remoteIndex);
 
         foreach (var entry in orderedEntries)
         {
@@ -111,7 +113,13 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
             // Skip duplicate function names.
             if (!addedNames.Add(entry.Name))
             {
-                if (_logger.IsEnabled(LogLevel.Debug))
+                if (IsRemote(entry))
+                {
+                    _logger.LogWarning(
+                        "The remote tool '{ToolName}' from {Source} ({Id}) is not offered because another tool of the same name is.",
+                        entry.Name, entry.Source, entry.Id);
+                }
+                else if (_logger.IsEnabled(LogLevel.Debug))
                 {
                     _logger.LogDebug(
                         "Skipping tool '{ToolName}' from {Source} ({Id}) - name already registered.",
@@ -179,6 +187,18 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
         {
             Tools = tools,
         };
+    }
+
+    /// <summary>
+    /// Whether an entry is a remote tool: an MCP server's tool or an A2A agent's skill, by its source or its access
+    /// subject.
+    /// </summary>
+    /// <param name="entry">The entry.</param>
+    /// <returns><see langword="true"/> for a remote tool.</returns>
+    private static bool IsRemote(ToolRegistryEntry entry)
+    {
+        return entry.Source is ToolRegistryEntrySource.McpServer or ToolRegistryEntrySource.A2AAgent ||
+            entry.AccessSubject?.Type is AIToolAccessSubjectType.McpTool or AIToolAccessSubjectType.A2AAgent;
     }
 
     /// <summary>

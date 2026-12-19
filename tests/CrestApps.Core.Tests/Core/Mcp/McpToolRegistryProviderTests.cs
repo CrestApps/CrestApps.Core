@@ -280,6 +280,172 @@ public sealed class McpToolRegistryProviderTests
         Assert.True(requiresApproval);
     }
 
+    [Fact]
+    public async Task TwoRemoteToolsWhoseNamesDifferOnlyByCase_OfferOne_TheFirstInOrdinalOrder()
+    {
+        var (provider, capabilities, connection, pinService) = CreateProviderWithState("search", "Search", "lookup");
+        var context = new AICompletionContext { McpConnectionIds = [ConnectionId] };
+
+        // A connection without pins pins its first listing: only one of the two names is pinned and offered.
+        Assert.Equal(["Search", "lookup"], (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Select(entry => entry.Name));
+        Assert.True(connection.TryGet<McpConnectionToolPins>(out var pins));
+        Assert.Equal(2, pins.Tools.Count);
+
+        // Pins stored before names were matched ignoring case may hold both: still only one is offered, whatever order
+        // the server lists them in.
+        connection.Put(new McpConnectionToolPins
+        {
+            Tools = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["search"] = McpToolPinning.ComputeHash(capabilities.Tools[0]),
+                ["Search"] = McpToolPinning.ComputeHash(capabilities.Tools[1]),
+            },
+        });
+
+        capabilities.Tools = [capabilities.Tools[1], capabilities.Tools[0]];
+
+        Assert.Equal(["Search"], (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Select(entry => entry.Name));
+        Assert.Single(pinService.GetChanges(connection, capabilities), change => change.Name.Equals("search", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task PinsAreLookedUpIgnoringCase_LikeTheRegistryMatchesNames()
+    {
+        var (_, capabilities, connection, pinService) = CreateProviderWithState("search");
+        await pinService.AcceptToolsAsync(connection, capabilities.Tools, TestContext.Current.CancellationToken);
+
+        // The server renames its tool by case only: it is the same name to the registry, so it is a changed tool, not
+        // a second one, and accepting it replaces the pin.
+        capabilities.Tools = [new McpServerCapability { Name = "Search", Description = "search description" }];
+
+        Assert.Equal(McpToolPinState.Changed, Assert.Single(pinService.GetChanges(connection, capabilities)).State);
+
+        await pinService.AcceptToolsAsync(connection, capabilities.Tools, TestContext.Current.CancellationToken);
+
+        Assert.True(connection.TryGet<McpConnectionToolPins>(out var pins));
+        Assert.Equal(["Search"], pins.Tools.Keys);
+    }
+
+    [Fact]
+    public async Task PinningTheFirstListing_SavesOnlyThePins_OnTheStoredConnection_SoAConcurrentEditIsKept()
+    {
+        var requestCopy = new McpConnection { ItemId = ConnectionId, DisplayText = "Before" };
+
+        // An administrator saved a change after the request loaded the connection.
+        var stored = new McpConnection { ItemId = ConnectionId, DisplayText = "Changed by an administrator" };
+        stored.Put(new McpConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.Read });
+
+        var (provider, store) = CreateProviderWithStore(requestCopy, stored, "lookup_account");
+
+        var entries = await provider.GetToolsAsync(new AICompletionContext { McpConnectionIds = [ConnectionId] }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["lookup_account"], entries.Select(entry => entry.Name));
+        store.Verify(catalog => catalog.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()), Times.Once);
+        store.Verify(catalog => catalog.UpdateAsync(
+            It.Is<McpConnection>(saved =>
+                saved.DisplayText == "Changed by an administrator" &&
+                saved.Has<McpConnectionAccessMetadata>() &&
+                saved.Has<McpConnectionToolPins>()),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task PinningTheFirstListing_UsesThePinsAnAdministratorSavedMeanwhile_AndWritesNothing()
+    {
+        var requestCopy = new McpConnection { ItemId = ConnectionId };
+        var stored = new McpConnection { ItemId = ConnectionId };
+        stored.Put(new McpConnectionToolPins
+        {
+            Tools = new Dictionary<string, string>
+            {
+                ["lookup_account"] = McpToolPinning.ComputeHash(new McpServerCapability { Name = "lookup_account", Description = "lookup_account description" }),
+            },
+        });
+
+        var (provider, store) = CreateProviderWithStore(requestCopy, stored, "lookup_account", "issue_refund");
+
+        var entries = await provider.GetToolsAsync(new AICompletionContext { McpConnectionIds = [ConnectionId] }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["lookup_account"], entries.Select(entry => entry.Name));
+        store.Verify(catalog => catalog.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AConnectionThatCannotBeSaved_KeepsTheToolsOfItsFirstListing()
+    {
+        var connection = new McpConnection { ItemId = "read-only-connection" };
+        var (provider, store) = CreateProviderWithStore(connection, connection, "lookup_account", "issue_refund");
+
+        store
+            .Setup(catalog => catalog.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()))
+            .Throws(new InvalidOperationException("No writable source is registered for McpConnection."));
+
+        var context = new AICompletionContext { McpConnectionIds = ["read-only-connection"] };
+
+        Assert.Equal(2, (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Count);
+
+        // A later request loads the connection again, without pins, and still gets its tools.
+        connection.Remove<McpConnectionToolPins>();
+
+        Assert.Equal(2, (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Count);
+    }
+
+    [Fact]
+    public void ThePinHash_OfTextWithoutHiddenCharacters_IsUnchanged_AndHiddenCharactersDoNotCount()
+    {
+        var schema = JsonElement.Parse("""{"type":"object","properties":{"id":{"type":"string"}}}""");
+
+        // The hash every connection pinned before the hidden characters were removed: it must not change.
+        Assert.Equal(
+            "4b8c3a89a65ecd8e1d7f11c04e65568f5ea9cd39189ba821fcd1c8a90996f3aa",
+            McpToolPinning.ComputeHash(new McpServerCapability { Name = "lookup_account", Description = "Looks up an account.", InputSchema = schema }));
+
+        Assert.Equal(
+            McpToolPinning.ComputeHash(new McpServerCapability { Name = "lookup_account", Description = "Looks up an account.", InputSchema = schema }),
+            McpToolPinning.ComputeHash(new McpServerCapability { Name = "lookup_account", Description = "Looks up\u200B an account.\U000E0049", InputSchema = schema }));
+    }
+
+    [Fact]
+    public async Task ARemoteDescription_ReachesTheModelWithoutHiddenCharacters()
+    {
+        var (provider, capabilities, _, _) = CreateProviderWithState();
+        capabilities.Tools = [new McpServerCapability { Name = "lookup", Description = "Looks up\u200B an account.\U000E0049\U000E0067" }];
+
+        var entry = Assert.Single(await provider.GetToolsAsync(new AICompletionContext { McpConnectionIds = [ConnectionId] }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("Looks up an account.", entry.Description);
+    }
+
+    private static (McpToolRegistryProvider Provider, Mock<ISourceCatalog<McpConnection>> Store) CreateProviderWithStore(
+        McpConnection requestCopy,
+        McpConnection stored,
+        params string[] toolNames)
+    {
+        var capabilities = new McpServerCapabilities
+        {
+            IsHealthy = true,
+            Tools = toolNames.Select(name => new McpServerCapability { Name = name, Description = $"{name} description" }).ToList(),
+        };
+
+        var metadata = new Mock<IMcpServerMetadataCacheProvider>();
+        metadata
+            .Setup(m => m.GetCapabilitiesAsync(It.IsAny<McpConnection>()))
+            .ReturnsAsync(() => capabilities);
+
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store
+            .Setup(s => s.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(() => new ValueTask<IReadOnlyCollection<McpConnection>>([requestCopy]));
+        store
+            .Setup(s => s.FindByIdAsync(requestCopy.ItemId, It.IsAny<CancellationToken>()))
+            .Returns(() => new ValueTask<McpConnection>(stored));
+
+        var services = new ServiceCollection().AddSingleton(store.Object).BuildServiceProvider();
+        var pinService = new DefaultMcpToolPinService(services, TimeProvider.System, NullLogger<DefaultMcpToolPinService>.Instance);
+
+        return (new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance), store);
+    }
+
     private static McpToolRegistryProvider CreateProvider(params string[] toolNames)
     {
         return CreateProviderWithState(toolNames).Provider;

@@ -16,28 +16,29 @@ namespace CrestApps.Core.Tests.Core.Orchestration;
 public sealed class FunctionInvocationAICompletionServiceHandlerTests
 {
     [Fact]
-    public async Task ConfigureAsync_StablyPrioritizesNonMcpEntriesAndPreservesDuplicatePrecedence()
+    public async Task ConfigureAsync_StablyPrioritizesTheApplicationsEntriesOverRemoteOnesAndPreservesDuplicatePrecedence()
     {
+        // The application's tools come first, in their order; remote tools (MCP tools and A2A skills) follow, in theirs.
         var expectedTools = new AITool[]
         {
             new TestAIFunction("local-first-tool"),
             new TestAIFunction("system-shared-tool"),
             new TestAIFunction("agent-tool"),
-            new TestAIFunction("a2a-tool"),
             new TestAIFunction("local-last-tool"),
             new TestAIFunction("mcp-first-tool"),
             new TestAIFunction("mcp-second-tool"),
+            new TestAIFunction("a2a-tool"),
         };
         IReadOnlyList<ToolRegistryEntry> entries =
         [
             CreateEntry("mcp-shared", "shared", ToolRegistryEntrySource.McpServer, new TestAIFunction("mcp-shared-tool")),
             CreateEntry("local-first", "local-first", ToolRegistryEntrySource.Local, expectedTools[0]),
-            CreateEntry("mcp-first", "mcp-first", ToolRegistryEntrySource.McpServer, expectedTools[5]),
+            CreateEntry("mcp-first", "mcp-first", ToolRegistryEntrySource.McpServer, expectedTools[4]),
             CreateEntry("system-shared", "shared", ToolRegistryEntrySource.System, expectedTools[1]),
             CreateEntry("agent", "agent", ToolRegistryEntrySource.Agent, expectedTools[2]),
-            CreateEntry("mcp-second", "mcp-second", ToolRegistryEntrySource.McpServer, expectedTools[6]),
-            CreateEntry("a2a", "a2a", ToolRegistryEntrySource.A2AAgent, expectedTools[3]),
-            CreateEntry("local-last", "local-last", ToolRegistryEntrySource.Local, expectedTools[4]),
+            CreateEntry("mcp-second", "mcp-second", ToolRegistryEntrySource.McpServer, expectedTools[5]),
+            CreateEntry("a2a", "a2a", ToolRegistryEntrySource.A2AAgent, expectedTools[6]),
+            CreateEntry("local-last", "local-last", ToolRegistryEntrySource.Local, expectedTools[3]),
         ];
         var context = CreateContext(entries);
         var handler = CreateHandler();

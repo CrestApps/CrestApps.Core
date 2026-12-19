@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Tooling;
 
 namespace CrestApps.Core.AI.Mcp;
 
@@ -20,7 +21,8 @@ public static class McpToolPinning
     /// Computes the hash of a remote tool's name, description and input schema. Each field is prefixed with its length,
     /// so no two different tools can be written the same way, and the schema is written in a canonical form (object
     /// keys sorted, no whitespace), so the same schema always gives the same hash whatever order the server lists its
-    /// properties in.
+    /// properties in. The description is hashed as it reaches a model, without the characters a person cannot see (see
+    /// <see cref="RemoteToolText.Sanitize"/>): a description without them hashes as it always did.
     /// </summary>
     /// <param name="tool">The tool.</param>
     /// <returns>The hash, as lowercase hexadecimal.</returns>
@@ -35,7 +37,7 @@ public static class McpToolPinning
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
         AppendField(hash, Encoding.UTF8.GetBytes(tool.Name ?? string.Empty));
-        AppendField(hash, Encoding.UTF8.GetBytes(tool.Description ?? string.Empty));
+        AppendField(hash, Encoding.UTF8.GetBytes(RemoteToolText.Sanitize(tool.Description) ?? string.Empty));
         AppendField(hash, schema);
 
         return Convert.ToHexStringLower(hash.GetHashAndReset());

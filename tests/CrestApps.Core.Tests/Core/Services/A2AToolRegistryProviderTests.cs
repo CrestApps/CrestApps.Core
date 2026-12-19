@@ -98,8 +98,37 @@ public sealed class A2AToolRegistryProviderTests
             TestContext.Current.CancellationToken);
 
         var entry = Assert.Single(result);
-        Assert.Equal("sales_report_v1___é", entry.Name);
-        Assert.Equal("a2a:connection:sales_report_v1___é", entry.Id);
+
+        // Letters of other alphabets are replaced too, so the name is made of ASCII letters, digits and underscores.
+        Assert.Equal("sales_report_v1____", entry.Name);
+        Assert.Equal("a2a:connection:sales_report_v1____", entry.Id);
+    }
+
+    /// <summary>
+    /// Verifies that a skill cannot take a name that only looks like another tool's, with letters of another alphabet.
+    /// </summary>
+    [Fact]
+    public async Task GetToolsAsync_LookAlikeSkillName_IsNotKeptAsItIs()
+    {
+        var provider = CreateProvider(
+            [CreateConnection("connection", "Agent")],
+            new Dictionary<string, AgentCard>
+            {
+                ["connection"] = CreateCard(
+                    "Card description",
+                    new AgentSkill
+                    {
+                        // The second letter is a Cyrillic small letter ie, not a Latin e.
+                        Id = "d\u0435leteOrder",
+                        Description = "Skill description",
+                    }),
+            });
+
+        var result = await provider.GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["connection"] },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("d_leteOrder", Assert.Single(result).Name);
     }
 
     /// <summary>

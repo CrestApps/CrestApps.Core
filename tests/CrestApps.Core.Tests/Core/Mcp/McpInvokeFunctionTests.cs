@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Mcp.Functions;
 using CrestApps.Core.AI.Mcp.Models;
@@ -157,6 +158,116 @@ public sealed class McpInvokeFunctionTests
         Assert.False(McpInvokeFunction.IsSelected(context, SelectedConnection.ToUpperInvariant(), "tool", "search"));
         Assert.False(McpInvokeFunction.IsSelected(context, SelectedConnection, "tool", "SEARCH"));
         Assert.False(McpInvokeFunction.IsSelected(null, SelectedConnection, "prompt", "summarize"));
+    }
+
+    [Fact]
+    public async Task ARemoteToolThatNeedsAnApproval_IsRefusedWithAClearMessage_WhenThePolicyDoesNotLetItRun()
+    {
+        using var services = CreateInvocationServices(out _);
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+
+        // A remote tool is External by default, which needs an approval, and mcp_invoke cannot ask for one.
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.Contains("approval", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARemoteToolThatNeedsAnApproval_Runs_WhenTheProfilesPolicyLetsItsKindRunWithoutAsking()
+    {
+        using var services = CreateInvocationServices(out _);
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        // The call passed every check and went on to connect: no transport is registered here, so connecting fails.
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.StartsWith("Failed to connect", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARemoteToolNotAccepted_IsNotAvailable_EvenWhenThePolicyLetsItsKindRun()
+    {
+        using var services = CreateInvocationServices(out var connection);
+        connection.Put(new McpConnectionToolPins());
+
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        AssertNotAvailable(result);
+    }
+
+    [Fact]
+    public void WhatARemotePromptOrResourceReturns_IsMarkedUntrusted_AndLosesItsHiddenCharacters()
+    {
+        var marked = McpInvokeFunction.MarkUntrusted(new
+        {
+            messages = new[]
+            {
+                new { role = "user", text = "Summarize\u200B this.\U000E0049\U000E0067" },
+            },
+        });
+
+        using var document = JsonDocument.Parse(marked);
+
+        Assert.Equal(McpInvokeFunction.UntrustedContentNotice, document.RootElement.GetProperty("notice").GetString());
+        Assert.Equal("Summarize this.", document.RootElement.GetProperty("content").GetProperty("messages")[0].GetProperty("text").GetString());
+    }
+
+    private static ToolApprovalPolicy RunExternalToolsWithoutAsking()
+    {
+        var settings = new AIToolApprovalSettings();
+        settings.Kinds[nameof(AIToolKind.External)] = new ToolApprovalRule { Mode = ToolApprovalMode.Never };
+
+        return ToolApprovalPolicy.FromSettings(settings);
+    }
+
+    private static ServiceProvider CreateInvocationServices(out McpConnection connection)
+    {
+        var storedConnection = new McpConnection { ItemId = SelectedConnection };
+        connection = storedConnection;
+
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store
+            .Setup(catalog => catalog.FindByIdAsync(SelectedConnection, It.IsAny<CancellationToken>()))
+            .Returns(() => new ValueTask<McpConnection>(storedConnection));
+
+        var metadata = new Mock<IMcpServerMetadataCacheProvider>();
+        metadata
+            .Setup(provider => provider.GetCapabilitiesAsync(It.IsAny<McpConnection>()))
+            .ReturnsAsync(new McpServerCapabilities
+            {
+                IsHealthy = true,
+                Tools = [new McpServerCapability { Name = "search", Description = "Searches." }],
+            });
+
+        var services = new ServiceCollection();
+
+        services.AddLogging();
+        services.AddSingleton(store.Object);
+        services.AddSingleton(metadata.Object);
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
+        services.AddSingleton<McpService>();
+        services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
+
+        return services.BuildServiceProvider();
+    }
+
+    private static AIFunctionArguments Arguments(IServiceProvider services, string clientId, string type, string id, AICompletionContext offered)
+    {
+        var arguments = Arguments(services, clientId, type, id);
+        arguments.SetOfferedCompletionContext(offered);
+
+        return arguments;
     }
 
     private static (AIFunction Function, Mock<ISourceCatalog<McpConnection>> Store) Create()

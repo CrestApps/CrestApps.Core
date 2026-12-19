@@ -73,6 +73,12 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                 foreach (var skill in agentCard.Skills)
                 {
                     var skillName = SanitizeToolName(skill.Id ?? skill.Name ?? connection.DisplayText);
+
+                    if (skillName is null)
+                    {
+                        continue;
+                    }
+
                     var capturedConnectionId = connectionId;
 
                     // The remote agent wrote the description: it is cut to a length so it cannot crowd out the prompt.
@@ -104,17 +110,25 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
     }
 
     /// <summary>
-    /// Replaces characters that are not valid in tool identifiers.
+    /// Replaces each character that is not an ASCII letter, an ASCII digit or an underscore with an underscore. Letters
+    /// and digits of other alphabets are replaced too, so a skill cannot take a name that only looks like another tool's.
     /// </summary>
     /// <param name="name">The tool name.</param>
-    /// <returns>The original name when valid; otherwise, a sanitized name.</returns>
+    /// <returns>
+    /// The original name when valid; otherwise, a sanitized name, or <see langword="null"/> when there is no name.
+    /// </returns>
     private static string SanitizeToolName(string name)
     {
+        if (string.IsNullOrEmpty(name))
+        {
+            return null;
+        }
+
         for (var i = 0; i < name.Length; i++)
         {
             var c = name[i];
 
-            if (char.IsLetterOrDigit(c) || c == '_')
+            if (char.IsAsciiLetterOrDigit(c) || c == '_')
             {
                 continue;
             }
@@ -125,7 +139,7 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                 {
                     var character = value[j];
 
-                    if (char.IsLetterOrDigit(character) || character == '_')
+                    if (char.IsAsciiLetterOrDigit(character) || character == '_')
                     {
                         sanitized[j] = character;
                     }
