@@ -12,8 +12,8 @@ namespace CrestApps.Core.Startup.Shared.Services;
 /// This is a reference for consuming applications: the AI Profile, AI Template (profile source), and
 /// Chat Interaction editors call it so their tool pickers only ever show tools the author is allowed
 /// to use, and so the persisted selection is validated against the same check on save. The default
-/// <see cref="IAIToolAccessEvaluator"/> permits every tool, so out of the box nothing is filtered —
-/// replace it with an authorization-aware implementation to enforce a real permission model.
+/// <see cref="IAIToolAccessEvaluator"/> lets a user pick a tool when <see cref="IAIToolAccessGate"/> would offer it
+/// to them; replace it to layer editor permissions on top.
 /// </para>
 /// <para>
 /// Only listable tools are considered here; system tools are auto-injected by the orchestrator and

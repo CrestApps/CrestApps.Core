@@ -421,8 +421,8 @@ public sealed class ChatInteractionController : Controller
 
         // AI Tools
         var selectedNames = new HashSet<string>(model.SelectedToolNames ?? [], StringComparer.OrdinalIgnoreCase);
-        // Only list tools the current user is authorized to select. The default IAIToolAccessEvaluator
-        // permits everything; replace it to enforce a real per-user tool permission model.
+        // Only list tools the current user may pick. The default IAIToolAccessEvaluator lets a user pick a tool
+        // the access gate would offer them; replace it to add editor permissions on top.
         var authorizedTools = await SelectableToolAccessFilter.GetAuthorizedSelectableToolsAsync(_toolOptions, _toolAccessEvaluator, User);
         model.AvailableTools = authorizedTools
             .Select(kvp => new ToolSelectionItem
@@ -587,8 +587,8 @@ public sealed class ChatInteractionController : Controller
 
         // AI Tools
         var selectedNames = new HashSet<string>(model.SelectedToolNames ?? [], StringComparer.OrdinalIgnoreCase);
-        // Only list tools the current user is authorized to select. The default IAIToolAccessEvaluator
-        // permits everything; replace it to enforce a real per-user tool permission model.
+        // Only list tools the current user may pick. The default IAIToolAccessEvaluator lets a user pick a tool
+        // the access gate would offer them; replace it to add editor permissions on top.
         var authorizedTools = await SelectableToolAccessFilter.GetAuthorizedSelectableToolsAsync(_toolOptions, _toolAccessEvaluator, User);
         model.AvailableTools = authorizedTools
             .Select(kvp => new ToolSelectionItem
