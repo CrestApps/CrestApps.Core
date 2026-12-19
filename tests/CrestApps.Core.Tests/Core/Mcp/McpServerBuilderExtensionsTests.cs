@@ -199,6 +199,31 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
+    /// Verifies that exposing every tool leaves out a tool instance that deletes data, the same as a code tool of that kind,
+    /// and still exposes one that reads data.
+    /// </summary>
+    [Fact]
+    public async Task ListToolsHandler_ExposeAll_OmitsDestructiveToolInstances()
+    {
+        var reads = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "crestapps-docs" };
+        var deletes = new AIToolInstance { ItemId = "instance-2", Source = "docs-source", Name = "purge-docs" };
+        deletes.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.Destructive });
+
+        var services = CreateServices(configureOptions: options => options.ExposeAllTools = true);
+
+        AddToolInstances(services, reads, deletes);
+        AddToolInstanceSource(services, "docs-source");
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var result = await InvokeListToolsHandlerAsync(
+            serviceProvider,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(["crestapps-docs"], result.Tools.Select(tool => tool.Name));
+    }
+
+    /// <summary>
     /// Verifies that configured tool instances are not exposed by default.
     /// </summary>
     [Fact]
@@ -556,16 +581,16 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
-    /// Verifies that a tool instance the settings name is still neither listed nor callable until the instance itself is
-    /// exposed to MCP.
+    /// Verifies that a tool instance anyone may call is neither listed nor callable until the server's settings name it,
+    /// the same as any other tool.
     /// </summary>
     [Fact]
-    public async Task AToolInstance_IsNotExposed_UntilItIsExposedToMcp()
+    public async Task AToolInstance_IsNotExposed_UntilTheSettingsNameIt()
     {
         var instance = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "crestapps-docs" };
-        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = false });
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone });
 
-        var services = CreateServices(configureOptions: options => options.Tools = ["crestapps-docs"]);
+        var services = CreateServices(configureOptions: options => options.Tools = ["another-tool"]);
         AddToolInstances(services, instance);
         AddToolInstanceSource(services, "docs-source");
 
@@ -587,7 +612,7 @@ public sealed class McpServerBuilderExtensionsTests
     public async Task AToolInstance_IsListedAndCalledOnlyForTheCallersItsRuleLetsIn(bool signedIn)
     {
         var instance = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "crestapps-docs" };
-        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToMcp = true });
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers });
 
         var services = CreateServices(configureOptions: options => options.ExposeAllTools = true);
         services.AddTestCaller(signedIn);
@@ -621,7 +646,7 @@ public sealed class McpServerBuilderExtensionsTests
     public async Task TheToolsAClientMayNotUse_AreAuditedOnListAndCall()
     {
         var instance = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "crestapps-docs" };
-        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToMcp = true });
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers });
 
         var sink = new RecordingAIToolAuditSink();
         var services = CreateServices(configureOptions: options => options.ExposeAllTools = true);
@@ -657,10 +682,10 @@ public sealed class McpServerBuilderExtensionsTests
     public async Task AnInstanceWithoutRules_OrThatNeedsAnApproval_IsNotExposed()
     {
         var withoutRules = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "old-docs" };
-        withoutRules.Put(new AIToolInstanceAccessMetadata { ExposeToMcp = true });
+        withoutRules.Put(new AIToolInstanceAccessMetadata());
 
         var needsApproval = new AIToolInstance { ItemId = "instance-2", Source = "docs-source", Name = "careful-docs" };
-        needsApproval.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = true, RequiresApproval = true });
+        needsApproval.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, RequiresApproval = true });
 
         var services = CreateServices(configureOptions: options => options.Tools = ["old-docs", "careful-docs"]);
         services.AddTestCaller(true);
@@ -1472,11 +1497,10 @@ public sealed class McpServerBuilderExtensionsTests
     {
         foreach (var instance in instances)
         {
-            // Unless a test says otherwise, an instance is exposed to MCP and open to anyone, so the tests are about
-            // the server's settings.
+            // Unless a test says otherwise, an instance is open to anyone, so the tests are about the server's settings.
             if (!instance.TryGet<AIToolInstanceAccessMetadata>(out _))
             {
-                instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = true });
+                instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone });
             }
         }
 

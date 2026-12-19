@@ -42,16 +42,6 @@ public sealed class AIToolInstanceEffectiveAccess
     public bool RequiresApproval { get; private init; }
 
     /// <summary>
-    /// Gets a value indicating whether the MCP server may expose the instance.
-    /// </summary>
-    public bool ExposeToMcp { get; private init; }
-
-    /// <summary>
-    /// Gets a value indicating whether WebMCP may expose the instance.
-    /// </summary>
-    public bool ExposeToWebMcp { get; private init; }
-
-    /// <summary>
     /// Gets the record the instance's default permission belongs to.
     /// </summary>
     /// <param name="instance">The instance.</param>
@@ -103,8 +93,6 @@ public sealed class AIToolInstanceEffectiveAccess
             Kind = kind,
             MinimumKind = minimumKind,
             RequiresApproval = metadata.RequiresApproval || kind.RequiresApproval(),
-            ExposeToMcp = metadata.ExposeToMcp,
-            ExposeToWebMcp = metadata.ExposeToWebMcp,
         };
     }
 }

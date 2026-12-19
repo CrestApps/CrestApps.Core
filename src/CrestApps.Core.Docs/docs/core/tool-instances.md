@@ -149,7 +149,6 @@ Every instance carries who may call it, what it does, whether each call needs an
 | `Permissions` | Permission names, any of which is enough | none |
 | `Kind` | `Read`, `Write`, `External`, `Destructive`, `Security` | the source's minimum |
 | `RequiresApproval` | `true` adds an approval | from the kind |
-| `ExposeToMcp`, `ExposeToWebMcp` | `true` lets the MCP server or WebMCP expose the instance | `false` |
 
 The values that apply (`AIToolInstanceEffectiveAccess.Resolve`, or `AIOptions.GetEffectiveAccess(instance)`) follow what the instance's source requires:
 

@@ -116,7 +116,7 @@ A tool registered with `.AsDestructive()` or `.AsSecurity()` (see [Tool Kinds](.
 
 The sample hosts edit these on their settings page, in the **WebMCP** card, and store them with `SiteSettingsConfigureStoredOptions<WebMcpOptions>`. That page stores an empty `Tools` list while **Give all tools** is ticked; to give a destructive or security tool from it, untick the box and pick the tools by name.
 
-A [tool instance](../core/tool-instances.md#who-may-call-an-instance) follows the same rules as on the MCP server: the settings name it or expose every tool of a kind they may, it needs no approval (an HTTP API request instance needs one by default, so it is never given), the instance itself is exposed to WebMCP (`ExposeToWebMcp`, off by default), and the gate offers it to the user. Its `kind` is its effective kind, and each call checks the user's access again. An instance that fails any of these is not found.
+A [tool instance](../core/tool-instances.md#who-may-call-an-instance) follows the same rules as on the MCP server: the settings name it or expose every tool of a kind they may, it needs no approval (an HTTP API request instance needs one by default, so it is never given), and the gate offers it to the user. Its `kind` is its effective kind, and each call checks the user's access again. An instance that fails any of these is not found.
 
 A tool is listed and callable for a user only when it is selectable, `WebMcpOptions` allows it, the [access gate](../core/tools.md#tool-access-control) offers it to that user, and `IAIToolAccessEvaluator` lets that user pick it. The same tool catalog (`AddCoreAITool<T>()`) and tool instances the rest of the AI services use are the source; WebMCP adds no tools of its own.
 

@@ -358,7 +358,7 @@ Only selectable tools are ever exposed over MCP. System tools (those marked `IsS
 
 ### Each client gets only the tools it may use
 
-`tools/list` and `tools/call` read one table of exposed tools, built for the client of each request. A tool is in it when, in this order: the settings name it or expose every tool; its kind and approval let a direct client have it (a tool that needs an approval never is); a [tool instance](../core/tool-instances.md#who-may-call-an-instance) is exposed to MCP (`ExposeToMcp`, off by default); and the gate offers it to the client. Instances are annotated from their effective kind, and agents as `External` (open world). A call resolves only the exact name the table lists; anything else is answered `Tool '…' not found.`
+`tools/list` and `tools/call` read one table of exposed tools, built for the client of each request. A tool is in it when, in this order: the settings name it or expose every tool; its kind and approval let a direct client have it (a tool that needs an approval never is); and the gate offers it to the client. Instances are annotated from their effective kind, and agents as `External` (open world). A call resolves only the exact name the table lists; anything else is answered `Tool '…' not found.`
 
 The settings decide what the server could expose. The [access gate](../core/tools.md#tool-access-control) then decides, for the client of each request, which of those it gets: a tool, tool instance or agent the gate does not offer to the client is not listed, and a call by its name answers that the tool was not found, the same answer as for a tool that does not exist. A tool that is listed is still checked again when it is called.
 

@@ -227,7 +227,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             }
             // The same rules as the MCP server: the settings expose it, it needs no approval (nobody can approve a page
             // agent's call), the instance is exposed to WebMCP, and the gate offers it to the user.
-            if (!access.IsExposedToDirectClients(access.ExposeToWebMcp, options.ExposeAllTools, namedTools, functionName, instance.Name))
+            if (!access.IsExposedToDirectClients(options.ExposeAllTools, namedTools, functionName, instance.Name))
             {
                 continue;
             }

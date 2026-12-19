@@ -47,20 +47,17 @@ public static class AIToolExposureExtensions
 
     /// <summary>
     /// Determines whether a tool instance is listed and callable by a client that calls tools directly (an MCP or WebMCP
-    /// client): the instance is exposed on that channel (<see cref="AIToolInstanceEffectiveAccess.ExposeToMcp"/> or
-    /// <see cref="AIToolInstanceEffectiveAccess.ExposeToWebMcp"/>), needs no approval (nobody can approve a direct
-    /// client's call), and the settings name it or expose every tool of a kind they may expose that way. Whether the
+    /// client) the same way as any other tool: it needs no approval (nobody can approve a direct client's call), and the
+    /// settings name it or expose every tool of a kind they may expose that way. Whether the
     /// client may use it is asked of <see cref="IAIToolAccessGate"/> next.
     /// </summary>
     /// <param name="access">The effective access of the instance.</param>
-    /// <param name="exposedOnChannel">Whether the instance is exposed on the client's channel.</param>
     /// <param name="exposeAll">Whether the settings expose every tool.</param>
     /// <param name="namedTools">The names the settings list.</param>
     /// <param name="names">The names the instance goes by: its function name and its own name.</param>
     /// <returns><see langword="true"/> when the instance is listed and callable.</returns>
     public static bool IsExposedToDirectClients(
         this AIToolInstanceEffectiveAccess access,
-        bool exposedOnChannel,
         bool exposeAll,
         ISet<string> namedTools,
         params string[] names)
@@ -68,7 +65,7 @@ public static class AIToolExposureExtensions
         ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(namedTools);
 
-        if (!exposedOnChannel || access.RequiresApproval)
+        if (access.RequiresApproval)
         {
             return false;
         }

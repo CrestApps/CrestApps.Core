@@ -427,12 +427,12 @@ public sealed class DefaultWebMcpToolServiceTests
     }
 
     [Fact]
-    public async Task AToolInstance_IsNotGiven_UntilItIsExposedToWebMcp()
+    public async Task AToolInstance_IsNotGiven_UntilTheSettingsNameIt()
     {
         var instance = CreateInstance();
-        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = true });
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone });
 
-        var service = CreateService(new WebMcpOptions { Tools = ["docs"] }, configure: services => AddToolInstance(services, instance));
+        var service = CreateService(new WebMcpOptions { Tools = ["another-tool"] }, configure: services => AddToolInstance(services, instance));
 
         Assert.Empty(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
         Assert.Equal(WebMcpToolInvocationStatus.NotFound, (await service.InvokeAsync(_user, instance.GetFunctionName(), null, TestContext.Current.CancellationToken)).Status);
@@ -444,7 +444,7 @@ public sealed class DefaultWebMcpToolServiceTests
     public async Task AToolInstance_IsGivenOnlyToTheUsersItsRuleLetsIn(bool signedIn)
     {
         var instance = CreateInstance();
-        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToWebMcp = true });
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers });
 
         var user = signedIn ? _user : new ClaimsPrincipal(new ClaimsIdentity());
         var service = CreateService(new WebMcpOptions { ExposeAllTools = true }, configure: services => AddToolInstance(services, instance));
@@ -467,7 +467,7 @@ public sealed class DefaultWebMcpToolServiceTests
     public async Task TheToolsAUserMayNotUse_AreAuditedOnListAndCall()
     {
         var instance = CreateInstance();
-        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToWebMcp = true });
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers });
 
         var sink = new RecordingAIToolAuditSink();
         var visitor = new ClaimsPrincipal(new ClaimsIdentity());
@@ -493,10 +493,10 @@ public sealed class DefaultWebMcpToolServiceTests
     public async Task AToolInstance_ThatNeedsAnApproval_OrHasNoRules_IsNeverGiven()
     {
         var instance = CreateInstance();
-        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToWebMcp = true, RequiresApproval = true });
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, RequiresApproval = true });
 
         var withoutRules = new AIToolInstance { ItemId = "instance-2", Name = "old-docs", Source = "test-source" };
-        withoutRules.Put(new AIToolInstanceAccessMetadata { ExposeToWebMcp = true });
+        withoutRules.Put(new AIToolInstanceAccessMetadata());
 
         var service = CreateService(new WebMcpOptions { Tools = ["docs", "old-docs"] }, configure: services => AddToolInstance(services, instance, withoutRules));
 
@@ -517,10 +517,10 @@ public sealed class DefaultWebMcpToolServiceTests
     {
         foreach (var instance in instances)
         {
-            // Unless a test says otherwise, the instance is exposed to WebMCP and open to anyone, and its source reads data.
+            // Unless a test says otherwise, the instance is open to anyone, and its source reads data.
             if (!instance.TryGet<AIToolInstanceAccessMetadata>(out _))
             {
-                instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToWebMcp = true });
+                instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone });
             }
         }
 

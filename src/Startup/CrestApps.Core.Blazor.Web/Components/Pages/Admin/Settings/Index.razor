@@ -873,7 +873,7 @@ else
                         </p>
                         <div class="form-check form-switch mb-3">
                             <InputCheckbox id="mcpExposeAll" @bind-Value="_model.McpServerExposeAllTools" class="form-check-input" />
-                            <label for="mcpExposeAll" class="form-check-label">Expose all tools and tool instances</label>
+                            <label for="mcpExposeAll" class="form-check-label">Expose all tools except destructive and security ones</label>
                         </div>
                         @if (!_model.McpServerExposeAllTools)
                         {
@@ -997,7 +997,7 @@ else
                         </p>
                         <div class="form-check form-switch mb-3">
                             <InputCheckbox id="webMcpExposeAll" @bind-Value="_model.WebMcpExposeAllTools" class="form-check-input" />
-                            <label for="webMcpExposeAll" class="form-check-label">Give all tools and tool instances</label>
+                            <label for="webMcpExposeAll" class="form-check-label">Give all tools except destructive and security ones</label>
                         </div>
                         @if (!_model.WebMcpExposeAllTools)
                         {

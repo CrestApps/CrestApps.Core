@@ -44,8 +44,6 @@ public sealed class AIToolInstanceAccessTests
         Assert.Equal("weather", access.Rule.DefaultPermissionResource.Name);
         Assert.Equal(kind, access.Kind);
         Assert.True(access.RequiresApproval);
-        Assert.False(access.ExposeToMcp);
-        Assert.False(access.ExposeToWebMcp);
     }
 
     [Fact]

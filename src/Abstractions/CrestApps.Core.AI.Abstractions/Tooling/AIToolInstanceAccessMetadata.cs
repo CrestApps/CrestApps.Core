@@ -20,16 +20,4 @@ public sealed class AIToolInstanceAccessMetadata : AIToolCallerSettings
     /// one. It can only add an approval: a kind that needs one keeps it.
     /// </summary>
     public bool RequiresApproval { get; set; }
-
-    /// <summary>
-    /// Gets or sets a value indicating whether the MCP server may expose the instance to its clients. The server's own
-    /// settings and the caller's access still apply.
-    /// </summary>
-    public bool ExposeToMcp { get; set; }
-
-    /// <summary>
-    /// Gets or sets a value indicating whether WebMCP may expose the instance to browser agents. WebMCP's own settings and
-    /// the caller's access still apply.
-    /// </summary>
-    public bool ExposeToWebMcp { get; set; }
 }

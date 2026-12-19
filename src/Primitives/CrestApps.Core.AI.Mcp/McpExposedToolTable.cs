@@ -42,8 +42,7 @@ internal sealed class McpExposedTool
 /// <remarks>
 /// A tool is in the table when, in this order: the server's settings name it or expose every tool; its kind and
 /// approval let a direct client have it (<see cref="AIToolExposureExtensions"/>: a tool that needs an approval never is,
-/// because nobody can approve an MCP client's call); a tool instance is exposed to MCP
-/// (<see cref="AIToolInstanceAccessMetadata.ExposeToMcp"/>); and <see cref="IAIToolAccessGate"/> offers it to the client.
+/// because nobody can approve an MCP client's call); and <see cref="IAIToolAccessGate"/> offers it to the client.
 /// Code tools come first, then tool instances, then agents, so a name two of them share resolves to the first.
 /// </remarks>
 internal static class McpExposedToolTable
@@ -215,7 +214,7 @@ internal static class McpExposedToolTable
                 continue;
             }
 
-            if (!access.IsExposedToDirectClients(access.ExposeToMcp, exposeAll, allowList, functionName, instance.Name))
+            if (!access.IsExposedToDirectClients(exposeAll, allowList, functionName, instance.Name))
             {
                 continue;
             }
