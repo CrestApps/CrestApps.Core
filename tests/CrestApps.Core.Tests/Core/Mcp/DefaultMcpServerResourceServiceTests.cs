@@ -115,6 +115,10 @@ public sealed class DefaultMcpServerResourceServiceTests
     [InlineData("/public", "../secret.txt", null)]
     [InlineData("/public", "reports/../../secret.txt", null)]
     [InlineData("/public/../etc", "passwd", null)]
+    [InlineData("/public", ".../secret.txt", null)]
+    [InlineData("/public", "reports/. ./secret.txt", null)]
+    [InlineData("/public", "reports/ /secret.txt", null)]
+    [InlineData("/public", "reports/v1.2/q1.csv", "/public/reports/v1.2/q1.csv")]
     public void ARemoteFileResource_ReadsOnlyUnderItsRootFolder(string root, string requested, string expected)
     {
         var allowed = RemoteFileResourceHandlerBase<object>.TryGetRemotePath(root, requested, out var remotePath);

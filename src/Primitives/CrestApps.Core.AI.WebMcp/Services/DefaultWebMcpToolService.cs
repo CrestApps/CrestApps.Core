@@ -210,9 +210,21 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             }
 
             var functionName = instance.GetFunctionName();
-            var access = aiOptions.GetEffectiveAccess(instance);
-            var subject = aiOptions.CreateToolInstanceSubject(instance, functionName);
+            AIToolInstanceEffectiveAccess access;
+            AIToolAccessSubject subject;
 
+            try
+            {
+                access = aiOptions.GetEffectiveAccess(instance);
+                subject = aiOptions.CreateToolInstanceSubject(instance, functionName);
+            }
+            catch (Exception ex)
+            {
+                // A source whose rules cannot be read for one instance leaves that instance out, not the whole list.
+                _logger.LogError(ex, "The access rules of the AI tool instance '{InstanceName}' could not be read, so it is not exposed.", instance.Name);
+
+                continue;
+            }
             // The same rules as the MCP server: the settings expose it, it needs no approval (nobody can approve a page
             // agent's call), the instance is exposed to WebMCP, and the gate offers it to the user.
             if (!access.IsExposedToDirectClients(access.ExposeToWebMcp, options.ExposeAllTools, namedTools, functionName, instance.Name))

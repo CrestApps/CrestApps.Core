@@ -91,7 +91,7 @@ public abstract class McpResourceTypeHandlerBase : IMcpResourceTypeHandler
 
         if (path.AsSpan().IndexOfAny('/', '\\') < 0)
         {
-            if (path is "." or "..")
+            if (IsDotsOrSpaces(path.AsSpan()))
             {
                 throw new ArgumentException("Path must not contain directory traversal sequences.", nameof(path));
             }
@@ -119,8 +119,8 @@ public abstract class McpResourceTypeHandlerBase : IMcpResourceTypeHandler
             }
             else
             {
-                if (path[segmentStart] == '.' &&
-                    (segmentLength == 1 || (segmentLength == 2 && path[segmentStart + 1] == '.')))
+                // ".", "..", and any segment of only dots and spaces, which some servers read as "." or "..".
+                if (IsDotsOrSpaces(path.AsSpan(segmentStart, segmentLength)))
                 {
                     throw new ArgumentException("Path must not contain directory traversal sequences.", nameof(path));
                 }
@@ -197,5 +197,15 @@ public abstract class McpResourceTypeHandlerBase : IMcpResourceTypeHandler
                         || mimeType.Equals("application/javascript", StringComparison.OrdinalIgnoreCase)
                             || mimeType.Equals("application/ecmascript", StringComparison.OrdinalIgnoreCase)
                                 || mimeType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Gets whether a path segment is made only of dots and spaces, which some servers read as <c>.</c> or <c>..</c>.
+    /// </summary>
+    /// <param name="segment">The segment.</param>
+    /// <returns><see langword="true"/> when the segment is refused.</returns>
+    private static bool IsDotsOrSpaces(ReadOnlySpan<char> segment)
+    {
+        return segment.Length > 0 && !segment.ContainsAnyExcept('.', ' ');
     }
 }

@@ -199,14 +199,26 @@ internal static class McpExposedToolTable
             }
 
             var functionName = instance.GetFunctionName();
-            var access = aiOptions.GetEffectiveAccess(instance);
+            AIToolInstanceEffectiveAccess access;
+            AIToolAccessSubject subject;
+
+            try
+            {
+                access = aiOptions.GetEffectiveAccess(instance);
+                subject = aiOptions.CreateToolInstanceSubject(instance, functionName);
+            }
+            catch (Exception ex)
+            {
+                // A source whose rules cannot be read for one instance leaves that instance out, not the whole list.
+                logger?.LogError(ex, "The access rules of the AI tool instance '{InstanceName}' could not be read, so it is not exposed.", instance.Name);
+
+                continue;
+            }
 
             if (!access.IsExposedToDirectClients(access.ExposeToMcp, exposeAll, allowList, functionName, instance.Name))
             {
                 continue;
             }
-
-            var subject = aiOptions.CreateToolInstanceSubject(instance, functionName);
 
             if (!await services.IsAIToolOfferedAsync(subject, cancellationToken))
             {

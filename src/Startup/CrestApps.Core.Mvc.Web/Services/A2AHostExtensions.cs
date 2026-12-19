@@ -133,6 +133,9 @@ internal static class A2AHostExtensions
 
         var logger = services.GetRequiredService<ILogger<A2AServer>>();
 
+        // The work of an A2A request, tools included, is audited under its own path.
+        using var callPath = AIToolCallPath.Begin(AIToolCallPath.A2A);
+
         var prompt = requestContext.UserText;
 
         if (string.IsNullOrWhiteSpace(prompt))

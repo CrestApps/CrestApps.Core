@@ -31,7 +31,8 @@ internal sealed class ClientToolRegistryProvider : IToolRegistryProvider
         // a host that fills the list itself.
         IReadOnlyList<ToolRegistryEntry> entries = tools
             .Where(tool => AIClientToolLimits.IsValidFunctionName(tool?.Name) &&
-                !(tool.Description?.Length > AIClientToolLimits.MaxDescriptionLength))
+                !(tool.Description?.Length > AIClientToolLimits.MaxDescriptionLength) &&
+                !(tool is AIFunctionDeclaration declaration && declaration.JsonSchema.GetRawText().Length > AIClientToolLimits.MaxSchemaLength))
             .DistinctBy(tool => tool.Name, StringComparer.OrdinalIgnoreCase)
             .Take(AIClientToolLimits.MaxTools)
             .Select(tool => new ToolRegistryEntry

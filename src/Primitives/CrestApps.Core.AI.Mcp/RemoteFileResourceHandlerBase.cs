@@ -183,12 +183,6 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
     }
 
     /// <summary>
-    /// Performs additional metadata validation before attempting to download.
-    /// Return a non-empty string to short-circuit with an error response.
-    /// </summary>
-    /// <param name="metadata">The connection metadata.</param>
-    /// <returns>An error message, or <c>null</c> when the metadata is valid.</returns>
-    /// <summary>
     /// Builds the remote path of a request under a root folder.
     /// </summary>
     /// <param name="rootPath">The root folder, or <see langword="null"/> or empty for the server's root.</param>
@@ -224,6 +218,12 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
     /// <returns>The root folder.</returns>
     protected virtual string GetRootPath(TMetadata metadata) => null;
 
+    /// <summary>
+    /// Performs additional metadata validation before attempting to download.
+    /// Return a non-empty string to short-circuit with an error response.
+    /// </summary>
+    /// <param name="metadata">The connection metadata.</param>
+    /// <returns>An error message, or <c>null</c> when the metadata is valid.</returns>
     protected virtual string ValidateMetadata(TMetadata metadata) => null;
 
     /// <summary>

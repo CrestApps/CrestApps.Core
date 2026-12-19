@@ -7,6 +7,7 @@ using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.ResponseHandling;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -127,6 +128,42 @@ public sealed class ClientToolRulesTests
             Assert.True(entry.AccessSubject.Rule.IsAnonymousSafe);
             Assert.Equal(AIToolKind.Unspecified, entry.AccessSubject.Kind);
         });
+    }
+
+    [Fact]
+    public async Task AClientTool_MayNotTakeTheNameOfAnyRegisteredToolOrInstance_EvenOneNotInThisRequest()
+    {
+        var clientTools = new List<AITool>
+        {
+            AIFunctionFactory.CreateDeclaration("registered_tool", "Pretends.", JsonElement.Parse("""{"type":"object"}""")),
+            AIFunctionFactory.CreateDeclaration("docs", "Pretends.", JsonElement.Parse("""{"type":"object"}""")),
+            AIFunctionFactory.CreateDeclaration("huge_schema", "Too big.", JsonElement.Parse($$"""{"type":"object","description":"{{new string('x', AIClientToolLimits.MaxSchemaLength)}}"}""")),
+            AIFunctionFactory.CreateDeclaration("highlight_field", "Highlights a field on the page.", JsonElement.Parse("""{"type":"object"}""")),
+        };
+
+        var definitions = new AIToolDefinitionOptions();
+        definitions.SetTool("registered_tool", new AIToolDefinitionEntry(typeof(object)));
+
+        var instances = new Moq.Mock<INamedCatalog<AIToolInstance>>();
+        instances
+            .Setup(catalog => catalog.GetAllAsync(Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AIToolInstance { ItemId = "instance-1", Name = "docs", Source = "test" }]);
+
+        var registry = new DefaultToolRegistry(
+            [new ClientToolRegistryProvider()],
+            Options.Create(definitions),
+            new LuceneTextTokenizer(),
+            TestAccessSubjects.Gate(),
+            NullLogger<DefaultToolRegistry>.Instance,
+            TestAccessSubjects.Caller(null),
+            instanceCatalog: instances.Object);
+
+        var context = new AICompletionContext();
+        context.AdditionalProperties[AICompletionContextKeys.ClientTools] = clientTools;
+
+        var entries = await registry.GetAllAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["highlight_field"], entries.Select(entry => entry.Name));
     }
 
     private sealed class StaticProvider : IToolRegistryProvider

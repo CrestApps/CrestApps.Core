@@ -3,6 +3,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
+using CrestApps.Core.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -21,6 +22,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     private readonly IAIToolAccessGate _accessGate;
     private readonly IUserAccessor _userAccessor;
     private readonly IAIToolAuditSink _auditSink;
+    private readonly INamedCatalog<AIToolInstance> _instanceCatalog;
     private readonly ILogger<DefaultToolRegistry> _logger;
 
     /// <summary>
@@ -33,6 +35,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// <param name="logger">The logger.</param>
     /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
     /// <param name="auditSink">The audit sink, which records the tools a request does not offer, or <see langword="null"/>.</param>
+    /// <param name="instanceCatalog">The tool instances, whose names a client tool may not take, or <see langword="null"/>.</param>
     public DefaultToolRegistry(
         IEnumerable<IToolRegistryProvider> providers,
         IOptions<AIToolDefinitionOptions> toolOptions,
@@ -40,8 +43,10 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         IAIToolAccessGate accessGate,
         ILogger<DefaultToolRegistry> logger,
         IUserAccessor userAccessor = null,
-        IAIToolAuditSink auditSink = null)
+        IAIToolAuditSink auditSink = null,
+        INamedCatalog<AIToolInstance> instanceCatalog = null)
     {
+        _instanceCatalog = instanceCatalog;
         _auditSink = auditSink;
         _providers = providers;
         _toolOptions = toolOptions.Value;
@@ -206,7 +211,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
             }
         }
 
-        return await OfferedEntriesAsync(DropShadowingClientTools(availableEntries), cancellationToken);
+        return await OfferedEntriesAsync(await DropShadowingClientToolsAsync(availableEntries, cancellationToken), cancellationToken);
     }
 
     /// <summary>
@@ -216,28 +221,39 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// </summary>
     /// <param name="entries">The entries of every provider.</param>
     /// <returns>The entries without the client tools that collide.</returns>
-    private List<ToolRegistryEntry> DropShadowingClientTools(List<ToolRegistryEntry> entries)
+    private async Task<List<ToolRegistryEntry>> DropShadowingClientToolsAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)
     {
-        HashSet<string> serverNames = null;
+        if (!entries.Any(entry => entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool))
+        {
+            return entries;
+        }
+
+        // A client tool may not take the name of any tool the application has, offered to this request or not: the
+        // entries of this request, every registered tool and alias, and every tool instance.
+        var serverNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var entry in entries)
         {
             if (entry.AccessSubject?.Type != AIToolAccessSubjectType.ClientTool && !string.IsNullOrEmpty(entry.Name))
             {
-                (serverNames ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(entry.Name);
+                serverNames.Add(entry.Name);
             }
         }
 
-        if (serverNames is null)
+        if (_instanceCatalog is not null)
         {
-            return entries;
+            foreach (var instance in await _instanceCatalog.GetAllAsync(cancellationToken))
+            {
+                serverNames.Add(instance.GetFunctionName());
+            }
         }
 
         var kept = new List<ToolRegistryEntry>(entries.Count);
 
         foreach (var entry in entries)
         {
-            if (entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool && serverNames.Contains(entry.Name))
+            if (entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool &&
+                (serverNames.Contains(entry.Name) || _toolOptions.TryGetTool(entry.Name, out _)))
             {
                 _logger.LogWarning("The client tool '{ToolName}' is not offered because the application has a tool of the same name.", entry.Name);
 
