@@ -52,6 +52,17 @@ public static class ToolApprovalRequests
     public const string NotAnsweredReason = "The user was asked to allow this call and did not answer, so it was not run. They did not decide against it. Do not make this call again in this reply: tell the user that it was not done because it was not answered. If the user asks for it in a later message, make the call again: they are then asked to allow it.";
 
     /// <summary>
+    /// The key of the additional property that marks a request whose call the access gate would refuse, so it is refused
+    /// without asking a person (see <see cref="RefusedReason"/>).
+    /// </summary>
+    public const string RefusedProperty = "crestapps.refused";
+
+    /// <summary>
+    /// The reason given to the model for a call the access gate refused before anyone was asked to approve it.
+    /// </summary>
+    public const string RefusedReason = "The current user does not have access to make this call, so it was not run and nobody was asked to allow it. Do not make this call again in this reply. Tell the user that this action was not done because they do not have access to it.";
+
+    /// <summary>
     /// Gets the reason to give to the model for the answer to an approval request.
     /// </summary>
     /// <param name="approved">Whether the call was approved.</param>
@@ -89,6 +100,11 @@ public static class ToolApprovalRequests
         if (HasReason(call, NowRequiresApprovalReason))
         {
             return NowRequiresApprovalReason;
+        }
+
+        if (HasReason(call, RefusedReason))
+        {
+            return RefusedReason;
         }
 
         return HasReason(call, NotAnsweredReason)
@@ -153,8 +169,9 @@ public static class ToolApprovalRequests
     /// Rejects each approval that the run that resumes gave itself to a marked call (see
     /// <see cref="CreateRequestForCallThatNeedsNoApproval"/>) when a tool of the call's name, in the tools of the run that
     /// resumes, requires an approval or is one the client runs. The call is not run, the model reads
-    /// <see cref="NowRequiresApprovalReason"/>, and a person is asked when the model calls the tool again. An approval a
-    /// person gave is left as it is.
+    /// <see cref="NowRequiresApprovalReason"/>, and a person is asked when the model calls the tool again. A marked call
+    /// the access gate refused before anyone was asked (marked with <see cref="RefusedProperty"/>) is rejected with
+    /// <see cref="RefusedReason"/> instead. An approval a person gave is left as it is.
     /// </summary>
     /// <param name="messages">The messages of the run that resumes. A rejection replaces the approval in its message.</param>
     /// <param name="tools">The tools of the run that resumes.</param>
@@ -195,7 +212,7 @@ public static class ToolApprovalRequests
 
                 if (namedTools.Length > 0 && !AreFunctionsThatNeedNoApproval(namedTools))
                 {
-                    message.Contents[index] = request.CreateResponse(approved: false, reason: NowRequiresApprovalReason);
+                    message.Contents[index] = request.CreateResponse(approved: false, reason: IsRefused(request) ? RefusedReason : NowRequiresApprovalReason);
                 }
             }
         }
@@ -210,6 +227,19 @@ public static class ToolApprovalRequests
     {
         return request?.AdditionalProperties is not null &&
             request.AdditionalProperties.TryGetValue(NeedsNoApprovalProperty, out var value) &&
+            value is true;
+    }
+
+    /// <summary>
+    /// Determines whether a tool approval request was marked as one whose call the access gate refused before anyone was
+    /// asked.
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <returns><see langword="true"/> when the call was refused.</returns>
+    public static bool IsRefused(ToolApprovalRequestContent request)
+    {
+        return request?.AdditionalProperties is not null &&
+            request.AdditionalProperties.TryGetValue(RefusedProperty, out var value) &&
             value is true;
     }
 
