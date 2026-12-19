@@ -115,18 +115,32 @@ public sealed class AIToolAccessGateTests
     }
 
     [Theory]
-    [InlineData(Caller.Nobody, false)]
-    [InlineData(Caller.Visitor, false)]
-    [InlineData(Caller.SignedIn, true)]
-    [InlineData(Caller.Service, true)]
-    public async Task APolicy_IsOfferedToSignedInCallersByDefault_AndNeverRunsForAVisitor(Caller caller, bool allowed)
+    [InlineData(Caller.Nobody, false, false)]
+    [InlineData(Caller.Visitor, false, false)]
+    [InlineData(Caller.SignedIn, true, true)]
+    [InlineData(Caller.Service, false, true)]
+    public async Task APolicy_IsOfferedOnlyToSignedInPeopleByDefault_AndNeverRunsForAVisitor(Caller caller, bool offeredByDefault, bool called)
     {
+        // A policy that declares nothing cannot say what a service identity may do, so it is not offered to one; a call
+        // that still comes is decided by the policy.
         var policy = new CountingPolicy();
-        var (offered, called) = await DecideAsync(Subject(AIToolAccessRule.ForPolicy<CountingPolicy>()), caller, services => services.AddSingleton(policy));
+        var (offered, allowed) = await DecideAsync(Subject(AIToolAccessRule.ForPolicy<CountingPolicy>()), caller, services => services.AddSingleton(policy));
 
-        Assert.Equal(allowed, offered);
-        Assert.Equal(allowed, called);
-        Assert.Equal(allowed ? 1 : 0, policy.Calls);
+        Assert.Equal(offeredByDefault, offered);
+        Assert.Equal(called, allowed);
+        Assert.Equal(called ? 1 : 0, policy.Calls);
+    }
+
+    [Theory]
+    [InlineData(Caller.SignedIn, false)]
+    [InlineData(Caller.Editor, true)]
+    [InlineData(Caller.Service, false)]
+    [InlineData(Caller.EditorService, true)]
+    public async Task APermissionPolicy_IsOfferedToEveryCallerWithItsPermission(Caller caller, bool offered)
+    {
+        var (isOffered, _) = await DecideAsync(Subject(AIToolAccessRule.ForPolicy<EditorPermissionPolicy>()), caller);
+
+        Assert.Equal(offered, isOffered);
     }
 
     [Theory]
@@ -303,6 +317,19 @@ public sealed class AIToolAccessGateTests
 
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class EditorPermissionPolicy : AIToolPermissionPolicyBase
+    {
+        public EditorPermissionPolicy(IAuthorizationService authorizationService)
+            : base(authorizationService)
+        {
+        }
+
+        public override IAuthorizationRequirement Requirement { get; } = new RoleRequirement("Editor");
+
+        public override ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(AIToolAccessDecision.Allow());
     }
 
     private sealed class CountingPolicy : IAIToolAccessPolicy

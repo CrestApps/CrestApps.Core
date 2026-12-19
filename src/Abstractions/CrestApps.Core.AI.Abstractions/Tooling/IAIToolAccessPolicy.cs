@@ -32,9 +32,10 @@ public interface IAIToolAccessPolicy
     /// some record. The checks of one record stay in <see cref="AuthorizeAsync"/>.
     /// </summary>
     /// <remarks>
-    /// The default offers the tool to a signed-in caller, a person or a service identity, and to a visitor when the
-    /// policy decides for visitors. Override it when a permission without a record says who could ever call the tool, so
-    /// a caller who never could is not offered it.
+    /// The default offers the tool to a signed-in person, and to a visitor when the policy decides for visitors. It does
+    /// not offer it to a service identity: a policy that declares nothing cannot say what a service may do. Derive from
+    /// <see cref="AIToolPermissionPolicyBase"/> to offer the tool to every caller, service identities included, who holds
+    /// a permission without a record, or override this method.
     /// </remarks>
     /// <param name="context">The tool and the caller.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -43,7 +44,12 @@ public interface IAIToolAccessPolicy
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        return ValueTask.FromResult(!context.Caller.IsVisitor || DecidesForVisitors);
+        return ValueTask.FromResult(context.Caller.Trust switch
+        {
+            AIToolCallerTrust.User => true,
+            AIToolCallerTrust.Visitor => DecidesForVisitors,
+            _ => false,
+        });
     }
 
     /// <summary>

@@ -84,9 +84,15 @@ public sealed class AIToolAccessContext
     public ClaimsPrincipal User => Caller.Principal;
 
     /// <summary>
-    /// Gets a value indicating whether the caller is signed in, as a person or as a service identity.
+    /// Gets a value indicating whether the caller is authenticated, as a person or as a service identity. Use
+    /// <see cref="IsSignedInUser"/> to accept only a person.
     /// </summary>
     public bool IsAuthenticated => !Caller.IsVisitor;
+
+    /// <summary>
+    /// Gets a value indicating whether the caller is a signed-in person, not a visitor and not a service identity.
+    /// </summary>
+    public bool IsSignedInUser => Caller.Trust == AIToolCallerTrust.User;
 
     /// <summary>
     /// Gets the arguments of the call. The model chose them, so treat them as untrusted input.
