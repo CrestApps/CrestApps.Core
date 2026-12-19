@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Documents.Word;
 using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tooling.SharedState;
+using CrestApps.Core.AI.Tools;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -43,6 +44,14 @@ public sealed class CoreToolsDeclareAccessRulesTests
             .ToList();
 
         Assert.Empty(missing);
+    }
+
+    [Fact]
+    public void TheCurrentDateTimeTool_IsAReadTool_ThatExposingEveryToolIncludes()
+    {
+        Assert.True(GetToolDefinitions().TryGetTool(CurrentDateTimeTool.TheName, out var definition));
+        Assert.Equal(AIToolKind.Read, definition.Kind);
+        Assert.True(definition.IsExposedToDirectClients(CurrentDateTimeTool.TheName, exposeAll: true, new HashSet<string>()));
     }
 
     private static AIToolDefinitionOptions GetToolDefinitions()

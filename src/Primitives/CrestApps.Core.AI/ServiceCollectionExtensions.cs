@@ -1183,6 +1183,7 @@ public static class ServiceCollectionExtensions
             .WithTitle("Current Date & Time")
             .WithDescription("Returns the current date and time, optionally in a specific timezone.")
             .WithCategory("Utilities")
+            .AsRead()
             .Selectable()
             .AnonymousSafe();
 
