@@ -113,6 +113,8 @@ A simple shared-secret authentication. The client must send the API key in the `
 Authorization: Bearer your-secret-api-key
 ```
 
+The sample hosts' `A2AApiKeyAuthenticationHandler` also accepts `Authorization: ApiKey your-secret-api-key`. A header without a scheme, or with any other scheme, is not read as a key. The key is compared in fixed time, on SHA-256 hashes of both sides, so the comparison does not reveal the key's length either.
+
 ```csharp
 builder.Services.Configure<A2AHostOptions>(options =>
 {
@@ -304,6 +306,26 @@ app.MapPost("/a2a", async (
 
 :::info
 :::
+
+## The sample hosts' request handling
+
+The MVC and Blazor sample hosts answer each message in one task that ends with the answer. They register the SDK's `A2AServer` behind `A2AHostRequestHandler` (in `CrestApps.Core.Startup.Shared.Services`), with `services.AddA2AHostRequestHandler<TAgentHandler>()`, which also registers the agent handler, the event notifier and an in-memory task store.
+
+The SDK's `A2AServer` keeps every task in one store and serves the task methods from it without asking who created the task. `A2AHostRequestHandler` therefore refuses them, so no client can read, cancel or continue another client's task:
+
+| Request | Answer |
+| --- | --- |
+| `tasks/get`, `tasks/cancel`, `tasks/subscribe` | Refused as an unsupported operation |
+| Creating, getting, listing or deleting a push notification config | Refused: push notifications are not supported |
+| `tasks/list` | An empty list |
+| A message that names a task id | "Task not found", whether a task has that id or not, so a client cannot learn other clients' task ids. Continuing a task by its id is not supported: each message starts a new task |
+
+New messages, streamed or not, and the extended agent card go to the `A2AServer` as before.
+
+Each request reaches only the agents its caller may call:
+
+- A request that names an agent gets that agent or none: a name the caller may not call, or that no agent has, is answered "The requested agent was not found.", never by another agent. A request naming an agent the caller is not offered is handed to the `IAIToolAuditSink` as a denied call of that agent, with the reason `not_offered`. A name no agent has is not audited.
+- The access gate checks the call again right before the agent runs. When it refuses, the A2A client gets the neutral answer `A2AHostAgents.AgentNotAvailableText`, "The requested agent is not available.", instead of the refusal the access check writes for a model, so the client does not learn why.
 
 ## Security Best Practices
 

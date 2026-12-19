@@ -153,7 +153,7 @@ Every instance carries who may call it, what it does and whether each call needs
 The values that apply (`AIToolInstanceEffectiveAccess.Resolve`, or `AIOptions.GetEffectiveAccess(instance)`) follow what the instance's source requires:
 
 - The kind is the higher of the chosen kind and the source's `MinimumKind` (ranked `Read` < `Write` < `External` < `Destructive` < `Security`), so a person can raise it but never lower it.
-- An approval is needed when the kind needs one (`External`, `Destructive`, `Security`) or the instance asks for one.
+- An approval is needed when the kind needs one (`External`, `Destructive`, `Security`) or the instance asks for one. An approval the instance asks for (`RequiresApproval`, read as `AIToolInstanceEffectiveAccess.RequiresApprovalExplicitly`) is a floor: the instance asks before every call even when a profile's approval policy lets its kind run without asking (see [Running a Profile's Tools Without Asking](./tools.md#running-a-profiles-tools-without-asking)).
 - `Anyone` is honored only when the source's `AllowsAnyone` is `true` and the kind is neither `Destructive` nor `Security`; otherwise the instance falls back to `Default`. The catalog handler refuses to save such an instance, and `Permissions` without a name, whatever the save path.
 
 A permission name, and the default permission, belong to the application: the gate asks `IAIToolPermissionResolver` to turn them into checks for `IAuthorizationService`. The default resolver reads a name as the name of an authorization policy and the default permission as the policy named in `AIToolPermissionOptions.DefaultPolicyName`; with no such policy nobody holds it. A name the resolver does not know lets nobody in.
