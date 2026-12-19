@@ -290,9 +290,6 @@ builder.Services.AddCoreAITool<SendEmailTool>(SendEmailTool.TheName)
     .RequirePermission(new DenyAnonymousAuthorizationRequirement())
     .Selectable();
 
-// Every tool of this host says who may call it, so a tool that does not is refused instead of run without a check.
-builder.Services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
-
 builder.Services.AddScoped<IChatInteractionSettingsHandler, AIToolInstanceChatInteractionSettingsHandler>();
 
 // =============================================================================

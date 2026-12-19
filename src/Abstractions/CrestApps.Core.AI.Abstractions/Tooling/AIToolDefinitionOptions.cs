@@ -21,22 +21,27 @@ public sealed class AIToolDefinitionOptions
     public IReadOnlyDictionary<string, string> Aliases => _aliases;
 
     /// <summary>
-    /// Gets or sets a value indicating whether a registered tool that does not declare who may call it is left out and
-    /// refused. Such a tool is not offered to a model, an MCP client or a browser agent, and each call that still
-    /// reaches it is refused and logs the name of the tool as an error.
+    /// Gets a value indicating whether a registered tool that does not declare who may call it is left out and refused.
+    /// It is always <see langword="true"/>: such a tool is never offered to a model, an MCP client or a browser agent,
+    /// and each call that still reaches it is refused and logs the name of the tool as an error.
     /// </summary>
     /// <remarks>
-    /// The default is <see langword="true"/>: every tool says who may call it, with <c>AnonymousSafe()</c>,
-    /// <c>RequirePermission(...)</c> or <c>RequirePolicy&lt;T&gt;()</c>. <see cref="GetToolsWithoutAccessRule"/> lists
-    /// the tools that do not. A host that still has such tools can turn this off while it declares their rules; they
-    /// then run without a check. A rule that is declared is always checked, whatever this is set to.
+    /// Every tool says who may call it, with <c>AnonymousSafe()</c>, <c>RequireSignedInUser()</c>,
+    /// <c>RequirePermission(...)</c> or <c>RequirePolicy&lt;T&gt;()</c>. <see cref="GetToolsWithoutAccessRule"/> lists the
+    /// tools that do not. Setting this property has no effect.
     /// </remarks>
-    public bool RequireAccessRules { get; set; } = true;
+    [Obsolete("A tool without an access rule is never offered or called. This property is always true and setting it has no effect.")]
+    public bool RequireAccessRules
+    {
+        get => true;
+        set
+        {
+        }
+    }
 
     /// <summary>
-    /// Determines whether a registered tool is left out because it declares no rule while
-    /// <see cref="RequireAccessRules"/> is on. Code that lists tools for a caller skips such a tool, so what is offered
-    /// matches what may be called.
+    /// Determines whether a registered tool is left out because it declares no rule. Code that lists tools for a caller
+    /// skips such a tool, so what is offered matches what may be called.
     /// </summary>
     /// <param name="definition">The definition of the tool.</param>
     /// <returns><see langword="true"/> when the tool must not be offered.</returns>
@@ -44,7 +49,7 @@ public sealed class AIToolDefinitionOptions
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        return RequireAccessRules && definition.AccessRule is null;
+        return definition.AccessRule is null;
     }
 
     /// <summary>

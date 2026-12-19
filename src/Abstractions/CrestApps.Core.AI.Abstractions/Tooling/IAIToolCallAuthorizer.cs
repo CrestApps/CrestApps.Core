@@ -1,15 +1,15 @@
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
-/// Decides whether a call of a tool that declares a permission or a policy may run. The default implementation
-/// refuses a call nobody makes, checks a permission with the application's authorization service, and runs a policy for
-/// a signed-in caller. A host registers its own implementation to decide differently.
+/// Decided whether a call of a tool that declares a permission or a policy may run.
 /// </summary>
 /// <remarks>
-/// It is not asked about a tool that is <see cref="AIToolAccessRule.AnonymousSafe"/>, which anyone may call, or about
-/// a tool that declares no rule (see <see cref="AIToolDefinitionOptions.RequireAccessRules"/>). It differs from
-/// <see cref="IAIToolAccessEvaluator"/>, which decides which tools a person may pick for a chat interaction.
+/// The framework no longer asks it: the <see cref="IAIToolAccessGate"/> decides both what a caller is offered and
+/// whether each call runs, so the two can never disagree. A host that registered its own authorizer registers its own
+/// <see cref="IAIToolAccessGate"/> instead, or derives from the default gate. The default implementation that is still
+/// registered hands each call to the gate.
 /// </remarks>
+[Obsolete("The framework decides through IAIToolAccessGate, which covers both offering and calling a tool. Register an IAIToolAccessGate instead.")]
 public interface IAIToolCallAuthorizer
 {
     /// <summary>

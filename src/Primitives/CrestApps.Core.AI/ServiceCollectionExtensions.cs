@@ -124,10 +124,9 @@ public static class ServiceCollectionExtensions
     /// should only be resolved programmatically (e.g., MCP invoke function).
     /// </summary>
     /// <remarks>
-    /// The keyed service checks the tool's <see cref="AIToolAccessRule"/> before each call. A tool that is not in the
-    /// tool definition options has no rule, so it does not run once
-    /// <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is turned on. Register it with
-    /// <see cref="AddCoreAITool{TTool}"/> to give it one.
+    /// The keyed service asks the <see cref="IAIToolAccessGate"/> before each call. A tool that is not in the tool
+    /// definition options has no rule, so it never runs. Register it with <see cref="AddCoreAITool{TTool}"/> to give it
+    /// one.
     /// </remarks>
     /// <typeparam name="TTool">The tool type.</typeparam>
     /// <param name="services">The service collection.</param>
@@ -139,7 +138,10 @@ public static class ServiceCollectionExtensions
         ArgumentException.ThrowIfNullOrEmpty(name);
 
         services.AddOptions();
+        services.TryAddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+#pragma warning disable CS0618 // IAIToolCallAuthorizer is obsolete; the default hands each call to the gate.
         services.TryAddSingleton<IAIToolCallAuthorizer, DefaultAIToolCallAuthorizer>();
+#pragma warning restore CS0618
         services.AddSingleton<TTool>();
         services.AddKeyedSingleton<AITool>(name, (sp, _) => CreateAccessCheckedTool(sp, sp.GetRequiredService<TTool>(), name));
 
@@ -171,7 +173,7 @@ public static class ServiceCollectionExtensions
             ? definition.AccessRule
             : null;
 
-        if (rule?.IsAnonymousSafe == true || (rule is null && !options.RequireAccessRules))
+        if (rule?.IsAnonymousSafe == true)
         {
             return tool;
         }

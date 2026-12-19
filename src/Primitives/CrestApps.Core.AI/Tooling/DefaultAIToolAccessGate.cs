@@ -1,0 +1,232 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace CrestApps.Core.AI.Tooling;
+
+/// <summary>
+/// The default <see cref="IAIToolAccessGate"/>. Offer mode and call mode go through one decision, which reads the
+/// tool's rule: a tool without a rule is refused, an anonymous-safe tool is allowed, a tool for signed-in users needs a
+/// signed-in person, the application's authorization service decides about a permission, and a policy decides about
+/// its tool. Offer decisions are cached for the lifetime of the instance, which is registered per request (scoped).
+/// </summary>
+/// <remarks>
+/// A host derives from this class to change how a permission is checked (<see cref="AuthorizePermissionAsync"/>) or how
+/// a policy is asked (<see cref="OfferPolicyAsync"/> and <see cref="AuthorizePolicyAsync"/>), and keeps the rest.
+/// </remarks>
+public class DefaultAIToolAccessGate : IAIToolAccessGate
+{
+    private readonly Dictionary<(string Key, ClaimsPrincipal Principal, AIToolAccessRule Rule), bool> _offers = [];
+    private readonly IServiceProvider _services;
+    private readonly ILogger _logger;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DefaultAIToolAccessGate"/> class.
+    /// </summary>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="logger">The logger.</param>
+    public DefaultAIToolAccessGate(
+        IServiceProvider services,
+        ILogger<DefaultAIToolAccessGate> logger)
+    {
+        _services = services;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tool);
+
+        caller ??= AIToolCaller.Visitor;
+
+        if (tool.Rule is null)
+        {
+            return false;
+        }
+
+        if (tool.Rule.IsAnonymousSafe)
+        {
+            return true;
+        }
+
+        var key = (tool.Key, caller.Principal, tool.Rule);
+
+        lock (_offers)
+        {
+            if (_offers.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        bool offered;
+
+        try
+        {
+            var decision = await DecideAsync(tool, caller, null, _services, cancellationToken);
+
+            offered = decision.IsAllowed;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // A check that fails leaves the tool out: it would refuse every call too.
+            _logger.LogError(ex, "The AI tool '{ToolName}' is not offered because whether the caller may use it could not be checked.", tool.Name);
+
+            offered = false;
+        }
+
+        lock (_offers)
+        {
+            _offers[key] = offered;
+        }
+
+        return offered;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tool);
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        caller ??= AIToolCaller.Visitor;
+
+        if (tool.Rule is null)
+        {
+            return AIToolAccessDecision.Refuse();
+        }
+
+        if (tool.Rule.IsAnonymousSafe)
+        {
+            return AIToolAccessDecision.Allow();
+        }
+
+        // The services that belong to the call are the ones that came with it.
+        var services = arguments.Services
+            ?? throw new InvalidOperationException($"The call of the AI tool '{tool.Name}' carries no services. Set '{nameof(AIFunctionArguments)}.{nameof(AIFunctionArguments.Services)}'.");
+
+        return await DecideAsync(tool, caller, arguments, services, cancellationToken)
+            ?? throw new InvalidOperationException($"The access check of the AI tool '{tool.Name}' gave no decision.");
+    }
+
+    /// <summary>
+    /// Checks a permission for a caller. The default asks the application's authorization service, for a visitor too:
+    /// an application can grant a permission to callers who are not signed in.
+    /// </summary>
+    /// <param name="caller">The caller.</param>
+    /// <param name="requirement">The requirement of the permission.</param>
+    /// <param name="services">The services of the request or of the call.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns><see langword="true"/> when the caller has the permission.</returns>
+    protected virtual async ValueTask<bool> AuthorizePermissionAsync(
+        AIToolCaller caller,
+        IAuthorizationRequirement requirement,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+        ArgumentNullException.ThrowIfNull(services);
+
+        var authorizationService = services.GetRequiredService<IAuthorizationService>();
+        var result = await authorizationService.AuthorizeAsync(caller.Principal, resource: null, requirement);
+
+        return result.Succeeded;
+    }
+
+    /// <summary>
+    /// Asks a policy whether its tool may be offered.
+    /// </summary>
+    /// <param name="policy">The policy.</param>
+    /// <param name="context">The tool and the caller.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns><see langword="true"/> when the tool may be offered.</returns>
+    protected virtual ValueTask<bool> OfferPolicyAsync(IAIToolAccessPolicy policy, AIToolOfferContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+
+        return policy.CanOfferAsync(context, cancellationToken);
+    }
+
+    /// <summary>
+    /// Asks a policy whether one call of its tool may run.
+    /// </summary>
+    /// <param name="policy">The policy.</param>
+    /// <param name="context">The call.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The decision.</returns>
+    protected virtual ValueTask<AIToolAccessDecision> AuthorizePolicyAsync(IAIToolAccessPolicy policy, AIToolAccessContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+
+        return policy.AuthorizeAsync(context, cancellationToken);
+    }
+
+    /// <summary>
+    /// The one decision behind both modes. Without arguments it answers whether the tool may be offered; with them,
+    /// whether the call may run.
+    /// </summary>
+    private async ValueTask<AIToolAccessDecision> DecideAsync(
+        AIToolAccessSubject tool,
+        AIToolCaller caller,
+        AIFunctionArguments arguments,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var rule = tool.Rule;
+
+        if (rule is null)
+        {
+            return AIToolAccessDecision.Refuse();
+        }
+
+        if (rule.IsAnonymousSafe)
+        {
+            return AIToolAccessDecision.Allow();
+        }
+
+        // A service identity is not a person, and a visitor is not signed in.
+        if (rule.RequiresSignedInUser)
+        {
+            return caller.Trust == AIToolCallerTrust.User
+                ? AIToolAccessDecision.Allow()
+                : AIToolAccessDecision.Refuse();
+        }
+
+        if (rule.PolicyType is not null)
+        {
+            var policy = (IAIToolAccessPolicy)ActivatorUtilities.GetServiceOrCreateInstance(services, rule.PolicyType);
+
+            // A policy that forgets to look at the caller must not open its tool to visitors, unless it says it decides
+            // for them.
+            if (caller.IsVisitor && !policy.DecidesForVisitors)
+            {
+                return AIToolAccessDecision.Refuse();
+            }
+
+            if (arguments is null)
+            {
+                return await OfferPolicyAsync(policy, new AIToolOfferContext(tool, caller, services), cancellationToken)
+                    ? AIToolAccessDecision.Allow()
+                    : AIToolAccessDecision.Refuse();
+            }
+
+            return await AuthorizePolicyAsync(policy, new AIToolAccessContext(tool, caller, arguments, services), cancellationToken);
+        }
+
+        if (rule.Requirement is not null)
+        {
+            return await AuthorizePermissionAsync(caller, rule.Requirement, services, cancellationToken)
+                ? AIToolAccessDecision.Allow()
+                : AIToolAccessDecision.Refuse();
+        }
+
+        return AIToolAccessDecision.Refuse();
+    }
+}

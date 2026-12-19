@@ -228,9 +228,21 @@ public sealed class AIToolBuilder<TTool>
     }
 
     /// <summary>
+    /// Declares that any signed-in person may call this tool. A visitor who is not signed in and a service identity
+    /// (see <see cref="AIServiceIdentity"/>), such as the one post-session tasks run as, may not. Use it for a tool
+    /// that acts on the caller's own account, such as their memory or their past conversations.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The tool already declares who may call it.</exception>
+    public AIToolBuilder<TTool> RequireSignedInUser()
+    {
+        return DeclareAccess(AIToolAccessRule.SignedInUser);
+    }
+
+    /// <summary>
     /// Declares the permission a caller needs to call this tool. The application's authorization service checks it
-    /// before each call, also for a visitor who is not signed in, so a visitor may call the tool only where the
-    /// application grants the permission to visitors. A call nobody makes, such as background work, is refused.
+    /// before the tool is offered and before each call, also for a visitor who is not signed in, so a visitor may call
+    /// the tool only where the application grants the permission to visitors. A call nobody makes, such as background
+    /// work that runs without a service identity, is checked as a visitor's.
     /// </summary>
     /// <param name="requirement">The requirement the caller must meet.</param>
     /// <exception cref="InvalidOperationException">The tool already declares who may call it.</exception>
@@ -241,8 +253,9 @@ public sealed class AIToolBuilder<TTool>
 
     /// <summary>
     /// Declares the policy that decides each call of this tool. Use it when the answer depends on the record or the
-    /// arguments, such as "only the caller's own invoice". A caller who is not signed in is refused before the policy
-    /// runs.
+    /// arguments, such as "only the caller's own invoice". A visitor who is not signed in is refused before the policy
+    /// runs, unless the policy decides for visitors too (see <see cref="IAIToolAccessPolicy.DecidesForVisitors"/>).
+    /// Whether the tool is offered at all is decided by <see cref="IAIToolAccessPolicy.CanOfferAsync"/>.
     /// </summary>
     /// <typeparam name="TPolicy">The policy.</typeparam>
     /// <exception cref="InvalidOperationException">The tool already declares who may call it.</exception>
@@ -296,7 +309,7 @@ public sealed class AIToolBuilder<TTool>
         if (_entry.AccessRule is not null)
         {
             throw new InvalidOperationException(
-                $"The AI tool '{_entry.Name}' already declares who may call it. Declare only one of {nameof(AnonymousSafe)}, {nameof(RequirePermission)} and {nameof(RequirePolicy)}.");
+                $"The AI tool '{_entry.Name}' already declares who may call it. Declare only one of {nameof(AnonymousSafe)}, {nameof(RequireSignedInUser)}, {nameof(RequirePermission)} and {nameof(RequirePolicy)}.");
         }
 
         _entry.AccessRule = rule;

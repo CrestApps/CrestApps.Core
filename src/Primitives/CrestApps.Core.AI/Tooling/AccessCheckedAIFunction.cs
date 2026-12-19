@@ -52,13 +52,8 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
 
         if (!options.TryGetTool(_toolName, out var definition) || definition.AccessRule is null)
         {
-            if (!options.RequireAccessRules)
-            {
-                return await base.InvokeCoreAsync(arguments, cancellationToken);
-            }
-
             _logger.LogError(
-                "The AI tool '{ToolName}' was not run because its registration does not say who may call it. Declare AnonymousSafe(), RequirePermission(...) or RequirePolicy<T>() on it.",
+                "The AI tool '{ToolName}' was not run because its registration does not say who may call it. Declare AnonymousSafe(), RequireSignedInUser(), RequirePermission(...) or RequirePolicy<T>() on it.",
                 _toolName);
 
             return Refuse("no_rule", $"The tool '{Name}' was not run. It is not set up for use on this site. Do not call it again. Tell the user that this action was not done.");
@@ -73,7 +68,7 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
 
         try
         {
-            decision = await AuthorizeAsync(definition, arguments, cancellationToken);
+            decision = await AuthorizeAsync(AIToolAccessSubject.ForDefinition(definition), arguments, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -103,17 +98,17 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
         return await base.InvokeCoreAsync(arguments, cancellationToken);
     }
 
-    private static async ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolDefinitionEntry definition, AIFunctionArguments arguments, CancellationToken cancellationToken)
+    private static async ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessSubject subject, AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         // The tool is a singleton, so the only services that belong to this call are the ones that came with it.
         var services = arguments.Services
-            ?? throw new InvalidOperationException($"The call of the AI tool '{definition.Name}' carries no services. Set '{nameof(AIFunctionArguments)}.{nameof(AIFunctionArguments.Services)}'.");
+            ?? throw new InvalidOperationException($"The call of the AI tool '{subject.Name}' carries no services. Set '{nameof(AIFunctionArguments)}.{nameof(AIFunctionArguments.Services)}'.");
 
-        var user = services.GetRequiredService<IUserAccessor>().User;
-        var context = new AIToolAccessContext(definition, user, arguments, services);
+        // A call nobody is named for is a visitor's: nothing is trusted because nobody is named.
+        var caller = AIToolCaller.From(services.GetService<IUserAccessor>());
 
-        return await services.GetRequiredService<IAIToolCallAuthorizer>().AuthorizeAsync(context, cancellationToken)
-            ?? throw new InvalidOperationException($"The access check of the AI tool '{definition.Name}' gave no decision.");
+        return await services.GetRequiredService<IAIToolAccessGate>().CanCallAsync(subject, caller, arguments, cancellationToken)
+            ?? throw new InvalidOperationException($"The access check of the AI tool '{subject.Name}' gave no decision.");
     }
 
     private static string Refuse(string reason, string message)
