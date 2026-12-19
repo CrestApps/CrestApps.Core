@@ -726,28 +726,99 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
-    /// Verifies which origins may reach the server: none named, the server's own, or one the settings list.
+    /// Verifies which requests may reach the server. The server's own origin counts only under a host it answers to, so
+    /// a page on a rebound name (origin and host both the attacker's) is refused; once hosts are configured, no request
+    /// reaches the server under another name.
     /// </summary>
+    /// <param name="host">The host the request names.</param>
     /// <param name="origin">The origin of the request.</param>
+    /// <param name="configuredHosts">The hosts the server answers to, separated by semicolons, or empty.</param>
     /// <param name="allowed">Whether it may reach the server.</param>
     [Theory]
-    [InlineData(null, true)]
-    [InlineData("https://app.example.com", true)]
-    [InlineData("https://partner.example.org", true)]
-    [InlineData("https://evil.example.net", false)]
-    [InlineData("null", false)]
-    public void TheOriginCheck_LetsInOnlyTheServersOwnAndListedOrigins(string origin, bool allowed)
+    [InlineData("app.example.com", null, "", true)]
+    [InlineData("app.example.com", "https://partner.example.org", "", true)]
+    [InlineData("app.example.com", "https://evil.example.net", "", false)]
+    [InlineData("app.example.com", "null", "", false)]
+    [InlineData("evil.example.net", "https://evil.example.net", "", false)]
+    [InlineData("app.example.com", "https://app.example.com", "", false)]
+    [InlineData("app.example.com", "https://app.example.com", "app.example.com", true)]
+    [InlineData("tools.example.com", "https://tools.example.com", "*.example.com", true)]
+    [InlineData("localhost:5001", "https://localhost:5001", "", true)]
+    [InlineData("127.0.0.1:5001", "https://127.0.0.1:5001", "", true)]
+    [InlineData("[::1]:5001", "https://[::1]:5001", "", true)]
+    [InlineData("evil.example.net", null, "app.example.com", false)]
+    [InlineData("evil.example.net", null, "*", true)]
+    public void TheOriginCheck_RequiresAHostTheServerAnswersTo(string host, string origin, string configuredHosts, bool allowed)
     {
         var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
         context.Request.Scheme = "https";
-        context.Request.Host = new Microsoft.AspNetCore.Http.HostString("app.example.com");
+        context.Request.Host = new Microsoft.AspNetCore.Http.HostString(host);
 
         if (origin is not null)
         {
             context.Request.Headers.Origin = origin;
         }
 
-        Assert.Equal(allowed, McpOriginCheck.IsAllowed(context.Request, ["https://partner.example.org/"]));
+        Assert.Equal(allowed, McpOriginCheck.IsAllowed(context.Request, ["https://partner.example.org/"], configuredHosts.Split(';', StringSplitOptions.RemoveEmptyEntries)));
+    }
+
+    /// <summary>
+    /// Verifies that the endpoint convention refuses, with 403, a request the check refuses, before the MCP endpoint
+    /// runs, and reads the hosts ASP.NET Core host filtering allows.
+    /// </summary>
+    /// <param name="host">The host the request names.</param>
+    /// <param name="status">The status the request gets.</param>
+    [Theory]
+    [InlineData("evil.example.net", 403)]
+    [InlineData("app.example.com", 200)]
+    public async Task TheEndpointConvention_ChecksEveryRequestOfTheMcpEndpoints(string host, int status)
+    {
+        var ran = false;
+        var endpoint = new Microsoft.AspNetCore.Routing.RouteEndpointBuilder(
+            httpContext =>
+            {
+                ran = true;
+                httpContext.Response.StatusCode = 200;
+
+                return Task.CompletedTask;
+            },
+            Microsoft.AspNetCore.Routing.Patterns.RoutePatternFactory.Parse("/mcp"),
+            0);
+
+        var conventions = new ConventionCollector();
+        conventions.RequireMcpOriginCheck();
+        conventions.Apply(endpoint);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.Configure<Microsoft.AspNetCore.HostFiltering.HostFilteringOptions>(options => options.AllowedHosts = ["app.example.com"]);
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestServices = serviceProvider };
+        context.Request.Method = "GET";
+        context.Request.Scheme = "https";
+        context.Request.Host = new Microsoft.AspNetCore.Http.HostString(host);
+
+        await endpoint.RequestDelegate(context);
+
+        Assert.Equal(status, context.Response.StatusCode);
+        Assert.Equal(status == 200, ran);
+    }
+
+    private sealed class ConventionCollector : Microsoft.AspNetCore.Builder.IEndpointConventionBuilder
+    {
+        private readonly List<Action<Microsoft.AspNetCore.Builder.EndpointBuilder>> _conventions = [];
+
+        public void Add(Action<Microsoft.AspNetCore.Builder.EndpointBuilder> convention) => _conventions.Add(convention);
+
+        public void Apply(Microsoft.AspNetCore.Builder.EndpointBuilder endpoint)
+        {
+            foreach (var convention in _conventions)
+            {
+                convention(endpoint);
+            }
+        }
     }
 
     /// <summary>

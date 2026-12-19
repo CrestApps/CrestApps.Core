@@ -389,7 +389,7 @@ app.MapHub<ChatInteractionHub>("/hubs/chat-interaction");
 // AG-UI: any AG-UI client can chat with the AI profiles through the same pipeline as the chat hub (and its
 // authorization), as Server-Sent Events.
 app.MapAGUIChat<AIChatHub>();
-app.MapMcp("mcp");
+app.MapMcp("mcp").RequireMcpOriginCheck();
 app.MapWebMcpTools();
 app.MapA2AHost();
 app.AddChatApiEndpoints();

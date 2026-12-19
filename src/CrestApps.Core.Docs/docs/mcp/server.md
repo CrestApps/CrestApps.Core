@@ -142,11 +142,30 @@ A session lives in the memory of the process that created it. When the host runs
 
 ### Origins
 
-The MCP SDK does not check the `Origin` header, so the CrestApps handlers do. A request that names an origin other than the server's own, and not listed in `McpServerOptions.AllowedOrigins`, is refused before any tool, prompt or resource is reached. A request without an `Origin` header (a client that is not a browser) is let through. This stops a web page from reaching an MCP server on the visitor's machine or network through DNS rebinding.
+The MCP SDK does not check the `Origin` or `Host` headers, so `McpOriginCheck` does. Under DNS rebinding a page on the attacker's name calls the server under that same name, so the request's origin and host agree; comparing them proves nothing. The check therefore also requires the `Host` to be one the server answers to: a loopback name (`localhost`, `127.0.0.1`, `[::1]`), a host in `McpServerOptions.AllowedHosts`, or a host ASP.NET Core host filtering allows (`AllowedHosts` in the configuration, unless it is `*`).
+
+A request is let through when:
+
+- its `Host` is one the server answers to, which is required for every request once any host is configured; and
+- it has no `Origin` (a client that is not a browser), or names an origin in `McpServerOptions.AllowedOrigins`, or names the server's own origin under a host the server answers to.
 
 ```csharp
-services.Configure<McpServerOptions>(options => options.AllowedOrigins = ["https://tools.example.com"]);
+services.Configure<McpServerOptions>(options =>
+{
+    options.AllowedHosts = ["mcp.example.com"];
+    options.AllowedOrigins = ["https://tools.example.com"];
+});
 ```
+
+The CrestApps handlers check each tool, prompt and resource request. The MCP endpoints also take `initialize`, the `GET` event stream and `DELETE`, which the handlers never see, so apply the check to the route as well; a refused request is answered `403`:
+
+```csharp
+app.MapMcp("mcp").RequireMcpOriginCheck();
+```
+
+Behind a proxy that ends TLS, apply the forwarded headers (`app.UseForwardedHeaders()` with `ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost` and your proxy as a known proxy) before the MCP endpoints, so the scheme and host the check reads are the ones the browser used.
+
+A deployed server that a browser calls from its own origin needs its host in `AllowedHosts` (or in host filtering); without one, only loopback names count as the server's own.
 
 See the [MVC Example](../core/mvc-example.md) for a complete working server setup.
 
@@ -163,7 +182,7 @@ Prompts and resources are **opt-in**, like tools. Nothing is listed, gotten or r
 
 A prompt or resource stored in the catalog also says who may use it, in `McpCapabilityAccessMetadata` (in `Properties`; the same `Callers` and `Permissions` fields as tools). An entry saved without it needs its **default permission**: the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `McpPrompt` or `McpResource` resource. The rule is checked when the entry is listed and when it is gotten or read; a prompt or resource the client may not use is not found, and no prompt or resource of the same name from a provider stands in for it. Prompts and resources registered in code (providers and the SDK) are exposed by the settings alone.
 
-FTP and SFTP resources read under their connection's `RootPath` (`FtpConnectionMetadata.RootPath`, `SftpConnectionMetadata.RootPath`). A path is relative to it and cannot contain `.` or `..` segments, so a request can never read outside it. Empty is the server's root.
+FTP and SFTP resources read under their connection's `RootPath` (`FtpConnectionMetadata.RootPath`, `SftpConnectionMetadata.RootPath`). A path is relative to it and cannot contain `.`, `..` or any segment made only of dots and spaces, so a request cannot climb out of it by name. Links on the remote server are followed by that server: a symbolic link under the root that points elsewhere is read, so keep the root free of links you do not want followed, or restrict the account on the server. Empty is the server's root, which is what connections saved before `RootPath` existed keep until it is set.
 
 The [data source figure resource](#exposing-a-documentation-knowledge-base) asks `IMcpDataSourceReadAuthorizer` whether the caller may read the data source in the address. Core has no permission per data source, so its default lets no data source be read unless `McpDataSourceFigureOptions` lists it (`DataSourceIds`) or allows all of them (`AllowAllDataSources`). An application with permissions per data source replaces the service. A refused figure reads as a missing one.
 

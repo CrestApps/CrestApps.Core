@@ -97,10 +97,18 @@ public sealed class McpServerOptions
     public IList<string> Resources { get; set; } = [];
 
     /// <summary>
-    /// Gets or sets the origins (such as <c>https://app.example.com</c>) a browser may call the MCP server from, besides
-    /// the server's own. A request without an <c>Origin</c> header (a client that is not a browser) is let through; a
-    /// request from any other origin is refused, which stops a web page from reaching a server on the visitor's machine
-    /// or network (DNS rebinding).
+    /// Gets or sets the origins (such as <c>https://app.example.com</c>) a browser may call the MCP server from. A request
+    /// without an <c>Origin</c> header (a client that is not a browser) is let through; a request from the server's own
+    /// origin is let through only under a host in <see cref="AllowedHosts"/> or a loopback name; any other origin is
+    /// refused. See <see cref="McpOriginCheck"/>.
     /// </summary>
     public IList<string> AllowedOrigins { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the host names the MCP server answers to, besides loopback names (patterns such as
+    /// <c>*.example.com</c> are allowed). Once any host is listed here or in ASP.NET Core host filtering, a request
+    /// under another <c>Host</c> is refused, which stops DNS rebinding. A browser calling the server from its own origin
+    /// needs its host listed here (or in host filtering) unless it is a loopback name.
+    /// </summary>
+    public IList<string> AllowedHosts { get; set; } = [];
 }
