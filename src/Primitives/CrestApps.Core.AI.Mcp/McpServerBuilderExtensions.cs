@@ -1,9 +1,11 @@
 using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.AspNetCore;
@@ -62,7 +64,16 @@ public static class McpServerBuilderExtensions
                 McpOriginCheck.EnsureAllowed(request.Services);
 
                 // tools/list and tools/call read the same table, so a call can reach only a tool the list gives.
-                var table = await McpExposedToolTable.BuildAsync(request.Services, cancellationToken);
+                var denied = new List<AIToolAccessSubject>();
+                var table = await McpExposedToolTable.BuildAsync(request.Services, cancellationToken, denied);
+
+                await AIToolAuditor.RecordOfferDenialsAsync(
+                    request.Services,
+                    AIToolCaller.From(request.Services.GetService<IUserAccessor>()),
+                    denied.Select(subject => subject.Name).ToList(),
+                    request.Services.GetService<ILoggerFactory>()?.CreateLogger(LoggerCategory),
+                    cancellationToken,
+                    AIToolCallPath.Mcp);
 
                 return new ListToolsResult { Tools = table.Select(tool => tool.Tool).ToList() };
             })
@@ -76,12 +87,34 @@ public static class McpServerBuilderExtensions
                 // to local reference numbering. Beginning a scope here makes an MCP call behave like the
                 // top-level completion it stands in for.
                 using var invocationScope = AIInvocationScope.Begin();
+                using var callPath = AIToolCallPath.Begin(AIToolCallPath.Mcp);
 
                 // A tool the client may not use, or that the settings do not expose, is not found, as if it did not
                 // exist. Only the exact name the list gives is matched.
-                var table = await McpExposedToolTable.BuildAsync(request.Services, cancellationToken);
-                var tool = McpExposedToolTable.Find(table, request.Params.Name)
-                    ?? throw new McpException($"Tool '{request.Params.Name}' not found.");
+                var denied = new List<AIToolAccessSubject>();
+                var table = await McpExposedToolTable.BuildAsync(request.Services, cancellationToken, denied);
+                var tool = McpExposedToolTable.Find(table, request.Params.Name);
+
+                if (tool is null)
+                {
+                    // A call of a tool the client may not use is audited; a call of a name nothing exposes is not.
+                    var refused = denied.FirstOrDefault(subject => string.Equals(subject.Name, request.Params.Name, StringComparison.Ordinal));
+
+                    if (refused is not null)
+                    {
+                        await AIToolAuditor.RecordCallAsync(
+                            request.Services,
+                            refused,
+                            AIToolCaller.From(request.Services.GetService<IUserAccessor>()),
+                            AIToolAuditOutcome.Denied,
+                            "not_offered",
+                            BuildArguments(request),
+                            request.Services.GetService<ILoggerFactory>()?.CreateLogger(LoggerCategory),
+                            cancellationToken);
+                    }
+
+                    throw new McpException($"Tool '{request.Params.Name}' not found.");
+                }
 
                 var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(tool.Function, BuildArguments(request), McpServerToolSource, cancellationToken);
 

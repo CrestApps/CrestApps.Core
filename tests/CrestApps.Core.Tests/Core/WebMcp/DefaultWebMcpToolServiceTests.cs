@@ -464,6 +464,32 @@ public sealed class DefaultWebMcpToolServiceTests
     }
 
     [Fact]
+    public async Task TheToolsAUserMayNotUse_AreAuditedOnListAndCall()
+    {
+        var instance = CreateInstance();
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToWebMcp = true });
+
+        var sink = new RecordingAIToolAuditSink();
+        var visitor = new ClaimsPrincipal(new ClaimsIdentity());
+        var service = CreateService(new WebMcpOptions { Tools = ["docs"] }, configure: services =>
+        {
+            AddToolInstance(services, instance);
+            services.AddSingleton<IAIToolAuditSink>(sink);
+        });
+
+        await service.GetToolsAsync(visitor, TestContext.Current.CancellationToken);
+
+        var offer = Assert.Single(sink.Records);
+        Assert.Equal(AIToolAuditOutcome.NotOffered, offer.Outcome);
+        Assert.Equal(AIToolCallPath.WebMcp, offer.Path);
+        Assert.Contains(instance.GetFunctionName(), offer.DeniedTools);
+
+        await service.InvokeAsync(visitor, instance.GetFunctionName(), null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(AIToolAuditOutcome.Denied, sink.Records[^1].Outcome);
+    }
+
+    [Fact]
     public async Task AToolInstance_ThatNeedsAnApproval_OrHasNoRules_IsNeverGiven()
     {
         var instance = CreateInstance();

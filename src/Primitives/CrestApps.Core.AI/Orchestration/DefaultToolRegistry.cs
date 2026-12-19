@@ -20,6 +20,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     private readonly ITextTokenizer _tokenizer;
     private readonly IAIToolAccessGate _accessGate;
     private readonly IUserAccessor _userAccessor;
+    private readonly IAIToolAuditSink _auditSink;
     private readonly ILogger<DefaultToolRegistry> _logger;
 
     /// <summary>
@@ -31,14 +32,17 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// <param name="accessGate">The access gate, which decides which entries are offered to the caller.</param>
     /// <param name="logger">The logger.</param>
     /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
+    /// <param name="auditSink">The audit sink, which records the tools a request does not offer, or <see langword="null"/>.</param>
     public DefaultToolRegistry(
         IEnumerable<IToolRegistryProvider> providers,
         IOptions<AIToolDefinitionOptions> toolOptions,
         ITextTokenizer tokenizer,
         IAIToolAccessGate accessGate,
         ILogger<DefaultToolRegistry> logger,
-        IUserAccessor userAccessor = null)
+        IUserAccessor userAccessor = null,
+        IAIToolAuditSink auditSink = null)
     {
+        _auditSink = auditSink;
         _providers = providers;
         _toolOptions = toolOptions.Value;
         _tokenizer = tokenizer;
@@ -258,6 +262,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         // the plan, not in the system prompt, not in a search.
         var caller = AIToolCaller.From(_userAccessor);
         var offered = new List<ToolRegistryEntry>(entries.Count);
+        List<string> denied = null;
 
         foreach (var entry in entries)
         {
@@ -267,6 +272,8 @@ internal sealed class DefaultToolRegistry : IToolRegistry
                     "Tool '{ToolName}' from {Source} ({Id}) is not offered because its registry entry does not say who may call it. Set ToolRegistryEntry.AccessSubject in the provider that adds it.",
                     entry.Name, entry.Source, entry.Id);
 
+                (denied ??= []).Add(entry.Name);
+
                 continue;
             }
 
@@ -274,11 +281,14 @@ internal sealed class DefaultToolRegistry : IToolRegistry
             {
                 offered.Add(entry);
             }
-            else if (_logger.IsEnabled(LogLevel.Debug))
+            else
             {
-                _logger.LogDebug("Tool '{ToolName}' from {Source} ({Id}) is not offered to the current caller.", entry.Name, entry.Source, entry.Id);
+                (denied ??= []).Add(entry.Name);
             }
         }
+
+        // The tools the caller may not use are audited in one entry for the request, not one per tool.
+        await AIToolAuditor.RecordOfferDenialsAsync(_auditSink, caller, denied, _logger, cancellationToken);
 
         return offered;
     }

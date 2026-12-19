@@ -7,6 +7,7 @@ using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -162,6 +163,44 @@ public sealed class ToolAccessPathTests
             Assert.Equal(AIToolKind.External, entry.Kind);
             Assert.False(entry.RequiresApproval);
         });
+    }
+
+    [Theory]
+    [InlineData("Other", false)]
+    [InlineData("Admin", true)]
+    public async Task AProfileChat_AuditsTheDestructiveCall_OrTheToolItDidNotOffer(string role, bool mayDelete)
+    {
+        var sink = new RecordingAIToolAuditSink();
+
+        using var harness = CreateHarness(role, services => services.AddSingleton<IAIToolAuditSink>(sink));
+        harness.AssistantRunsTheTools = true;
+        harness.AssistantRunsToolsWithoutAsking = true;
+        using var scope = AIInvocationScope.Begin();
+
+        await harness.RunAssistantAsync(scope.Context, [new ChatMessage(ChatRole.User, AgentApprovalTestHarness.Prompt)], supportsApproval: false);
+
+        // The list tool only reads, so its call is not audited.
+        Assert.DoesNotContain(sink.Records, record => record.ToolName == AgentApprovalTestHarness.ListItemsTool.TheName);
+
+        if (mayDelete)
+        {
+            var call = Assert.Single(sink.Records, record => record.ToolName == AgentApprovalTestHarness.DeleteItemTool.TheName);
+
+            Assert.Equal(AIToolAuditOutcome.Succeeded, call.Outcome);
+            Assert.Equal(AIToolKind.Destructive, call.Kind);
+            Assert.Equal(AIToolCallerTrust.User, call.CallerTrust);
+            Assert.Equal("caller", call.CallerName);
+            Assert.Equal(AIToolCallPath.Chat, call.Path);
+        }
+        else
+        {
+            // The offers the caller did not get are audited in one entry per request, not one per tool.
+            var offers = sink.Records.Where(record => record.Outcome == AIToolAuditOutcome.NotOffered).ToList();
+
+            Assert.NotEmpty(offers);
+            Assert.All(offers, offer => Assert.Contains(AgentApprovalTestHarness.DeleteItemTool.TheName, offer.DeniedTools));
+            Assert.DoesNotContain(sink.Records, record => record.Outcome is AIToolAuditOutcome.Succeeded or AIToolAuditOutcome.Failed);
+        }
     }
 
     private static async Task<AIProfile> GetAgentAsync(AgentApprovalTestHarness harness)

@@ -100,12 +100,19 @@ internal sealed class McpInvokeFunction : AIFunction
 
         // The connection's rule (or, for a tool, the tool's) decides whether the caller may use the capability, and a
         // tool must be one an administrator accepted, exactly as it was accepted. Anything else is not available.
-        if (!await IsAllowedAsync(arguments, connection, type, id, cancellationToken))
+        var subject = string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase)
+            ? connection.CreateToolAccessSubject(id)
+            : connection.CreateConnectionAccessSubject();
+        var caller = AIToolCaller.From(arguments.Services.GetService<CrestApps.Core.Security.IUserAccessor>());
+
+        if (!await IsAllowedAsync(arguments, connection, subject, caller, type, id, cancellationToken))
         {
             if (logger.IsEnabled(LogLevel.Information))
             {
                 logger.LogInformation("AI tool '{ToolName}' refused an MCP capability the caller may not use or that was not accepted.", Name);
             }
+
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Denied, "call_access", arguments, logger, cancellationToken);
 
             return NotAvailable();
         }
@@ -150,12 +157,21 @@ internal sealed class McpInvokeFunction : AIFunction
                 logger.LogDebug("AI tool '{ToolName}' completed.", Name);
             }
 
+            // A remote capability reaches outside the application, so its call is audited.
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Succeeded, null, arguments, logger, cancellationToken);
+
             return content;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error invoking MCP capability '{Type}/{Id}' on server '{ClientId}'.", type, id, clientId);
             AIToolInvocation.ReportFailure();
+
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Failed, ex.GetType().Name, arguments, logger, cancellationToken);
 
             return JsonSerializer.Serialize(new { error = "Error invoking MCP capability." });
         }
@@ -202,15 +218,14 @@ internal sealed class McpInvokeFunction : AIFunction
     private static async Task<bool> IsAllowedAsync(
         AIFunctionArguments arguments,
         McpConnection connection,
+        AIToolAccessSubject subject,
+        AIToolCaller caller,
         string type,
         string id,
         CancellationToken cancellationToken)
     {
         var services = arguments.Services;
         var isTool = string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase);
-        var subject = isTool
-            ? connection.CreateToolAccessSubject(id)
-            : connection.CreateConnectionAccessSubject();
 
         var gate = services.GetService<IAIToolAccessGate>();
 
@@ -223,7 +238,6 @@ internal sealed class McpInvokeFunction : AIFunction
         }
         else
         {
-            var caller = AIToolCaller.From(services.GetService<CrestApps.Core.Security.IUserAccessor>());
             var decision = await gate.CanCallAsync(subject, caller, arguments, cancellationToken);
 
             if (decision?.IsAllowed != true)

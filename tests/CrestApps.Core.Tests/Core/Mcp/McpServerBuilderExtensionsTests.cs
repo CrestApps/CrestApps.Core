@@ -614,6 +614,42 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
+    /// Verifies that the tools the server does not offer a client are audited once per listing, under the MCP path, and
+    /// that a call of one of them is audited as refused.
+    /// </summary>
+    [Fact]
+    public async Task TheToolsAClientMayNotUse_AreAuditedOnListAndCall()
+    {
+        var instance = new AIToolInstance { ItemId = "instance-1", Source = "docs-source", Name = "crestapps-docs" };
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToMcp = true });
+
+        var sink = new RecordingAIToolAuditSink();
+        var services = CreateServices(configureOptions: options => options.ExposeAllTools = true);
+        services.AddTestCaller(false);
+        services.AddSingleton<IAIToolAuditSink>(sink);
+        AddToolInstances(services, instance);
+        AddToolInstanceSource(services, "docs-source");
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken);
+
+        var offer = Assert.Single(sink.Records);
+        Assert.Equal(AIToolAuditOutcome.NotOffered, offer.Outcome);
+        Assert.Equal(AIToolCallPath.Mcp, offer.Path);
+        Assert.Contains("crestapps-docs", offer.DeniedTools);
+
+        await Assert.ThrowsAsync<McpException>(async () =>
+            await InvokeCallToolHandlerAsync(serviceProvider, "crestapps-docs", cancellationToken: TestContext.Current.CancellationToken));
+
+        var call = sink.Records[^1];
+        Assert.Equal(AIToolAuditOutcome.Denied, call.Outcome);
+        Assert.Equal(AIToolAccessSubjectType.ToolInstance, call.SubjectType);
+        Assert.Equal(AIToolCallerTrust.Visitor, call.CallerTrust);
+        Assert.Equal(AIToolCallPath.Mcp, call.Path);
+    }
+
+    /// <summary>
     /// Verifies that an instance saved before instances had rules needs its default permission, which Core cannot grant
     /// on its own, and that an instance that needs an approval is never exposed, even when named.
     /// </summary>

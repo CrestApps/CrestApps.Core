@@ -447,6 +447,9 @@ public sealed class PostSessionProcessingService
                     string.Join(", ", tools.Select(t => t.Name)));
             }
 
+            // The tools post-session processing calls are audited under their own path.
+            using var callPath = AIToolCallPath.Begin(AIToolCallPath.PostSession);
+
             return await ProcessWithToolsAsync(session, chatClient, messages, tools, tasksToProcess, cancellationToken);
         }
 

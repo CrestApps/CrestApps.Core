@@ -51,7 +51,17 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
     {
         ArgumentNullException.ThrowIfNull(user);
 
-        var tools = await ResolveToolsAsync(user, cancellationToken);
+        var denied = new List<AIToolAccessSubject>();
+        var tools = await ResolveToolsAsync(user, denied, cancellationToken);
+
+        // The tools the user may not use are audited in one entry for the request.
+        await AIToolAuditor.RecordOfferDenialsAsync(
+            _serviceProvider,
+            AIToolCaller.FromPrincipal(user),
+            denied.Select(subject => subject.Name).ToList(),
+            _logger,
+            cancellationToken,
+            AIToolCallPath.WebMcp);
 
         return tools
             .Select(tool => tool.Descriptor)
@@ -72,11 +82,28 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             return WebMcpToolInvocationResult.NotFound();
         }
 
-        var tools = await ResolveToolsAsync(user, cancellationToken);
+        var denied = new List<AIToolAccessSubject>();
+        var tools = await ResolveToolsAsync(user, denied, cancellationToken);
         var tool = tools.FirstOrDefault(candidate => string.Equals(candidate.Descriptor.Name, name, StringComparison.Ordinal));
 
         if (tool.Function is null)
         {
+            // A call of a tool the user may not use is audited; a call of a name nothing exposes is not.
+            var refused = denied.FirstOrDefault(subject => string.Equals(subject.Name, name, StringComparison.Ordinal));
+
+            if (refused is not null)
+            {
+                await AIToolAuditor.RecordCallAsync(
+                    _serviceProvider,
+                    refused,
+                    AIToolCaller.FromPrincipal(user),
+                    AIToolAuditOutcome.Denied,
+                    "not_offered",
+                    null,
+                    _logger,
+                    cancellationToken);
+            }
+
             return WebMcpToolInvocationResult.NotFound();
         }
 
@@ -97,6 +124,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         {
             // A WebMCP call stands in for a top-level completion, so it opens the invocation scope tools expect.
             using var invocationScope = AIInvocationScope.Begin();
+            using var callPath = AIToolCallPath.Begin(AIToolCallPath.WebMcp);
 
             var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(tool.Function, functionArguments, "webmcp", cancellationToken);
             var text = WebMcpToolResultFormatter.Format(outcome.Result);
@@ -120,6 +148,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
 
     private async Task<List<(WebMcpToolDescriptor Descriptor, AIFunction Function)>> ResolveToolsAsync(
         ClaimsPrincipal user,
+        List<AIToolAccessSubject> denied,
         CancellationToken cancellationToken)
     {
         var options = _options.CurrentValue;
@@ -134,10 +163,18 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             // refuse their calls, so neither is given. The evaluator can narrow the rest further.
             if (!definition.IsSelectable() ||
                 definition.AccessRule is null ||
-                !definition.IsExposedToDirectClients(key, options.ExposeAllTools, namedTools) ||
-                !await IsOfferedAsync(AIToolAccessSubject.ForDefinition(definition), caller, cancellationToken) ||
+                !definition.IsExposedToDirectClients(key, options.ExposeAllTools, namedTools))
+            {
+                continue;
+            }
+
+            var definitionSubject = AIToolAccessSubject.ForDefinition(definition);
+
+            if (!await IsOfferedAsync(definitionSubject, caller, cancellationToken) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, key, definition))
             {
+                denied.Add(definitionSubject);
+
                 continue;
             }
 
@@ -178,10 +215,16 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
 
             // The same rules as the MCP server: the settings expose it, it needs no approval (nobody can approve a page
             // agent's call), the instance is exposed to WebMCP, and the gate offers it to the user.
-            if (!access.IsExposedToDirectClients(access.ExposeToWebMcp, options.ExposeAllTools, namedTools, functionName, instance.Name) ||
-                !await IsOfferedAsync(subject, caller, cancellationToken) ||
+            if (!access.IsExposedToDirectClients(access.ExposeToWebMcp, options.ExposeAllTools, namedTools, functionName, instance.Name))
+            {
+                continue;
+            }
+
+            if (!await IsOfferedAsync(subject, caller, cancellationToken) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, functionName))
             {
+                denied.Add(subject);
+
                 continue;
             }
 

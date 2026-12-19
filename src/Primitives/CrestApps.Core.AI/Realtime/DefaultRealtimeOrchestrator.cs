@@ -559,6 +559,9 @@ public sealed class DefaultRealtimeOrchestrator : IRealtimeOrchestrator
         }
 
         invocation.CompletionContext = context.CompletionContext;
+
+        // The tools of a voice session run for as long as it lasts, so the session's scope names their path.
+        invocation.Items[AIToolCallPath.ItemKey] = AIToolCallPath.Voice;
         invocation.DataSourceId = context.CompletionContext?.DataSourceId;
 
         return true;

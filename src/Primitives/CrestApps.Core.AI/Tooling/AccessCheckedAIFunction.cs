@@ -111,12 +111,14 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
                 "The AI tool '{ToolName}' was not run because its registration does not say who may call it. Declare AnonymousSafe(), RequireSignedInUser(), RequirePermission(...) or RequirePolicy<T>() on it.",
                 _toolName);
 
+            await AuditAsync(subject ?? _subject, arguments, AIToolAuditOutcome.Denied, "no_rule", cancellationToken);
+
             return Refuse("no_rule", $"The tool '{Name}' was not run. It is not set up for use on this site. Do not call it again. Tell the user that this action was not done.");
         }
 
         if (subject.Rule.IsAnonymousSafe)
         {
-            return await RunCheckedAsync(arguments, cancellationToken);
+            return await RunAuditedAsync(subject, arguments, cancellationToken);
         }
 
         AIToolAccessDecision decision;
@@ -133,15 +135,16 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
         {
             _logger.LogError(ex, "The AI tool '{ToolName}' was not run because the access of its caller could not be checked.", _toolName);
 
+            await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, "access_error", cancellationToken);
+
             return Refuse("access_error", $"The tool '{Name}' was not run. Whether the user may use it could not be checked. Tell the user that this action was not done and that the details are in the site's log.");
         }
 
         if (!decision.IsAllowed)
         {
-            if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                _logger.LogDebug("The AI tool '{ToolName}' was not run because its caller may not make this call.", _toolName);
-            }
+            _logger.LogInformation("The AI tool '{ToolName}' was not run because its caller may not make this call.", _toolName);
+
+            await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, "call_access", cancellationToken);
 
             return Refuse("call_access", decision.Reason is null
                 ? $"The tool '{Name}' was not run. The current user does not have access to do this. Tell the user that this action was not done because they do not have access to it."
@@ -150,7 +153,52 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
 
         arguments.SetAuthorizedRecord(decision.Record);
 
-        return await RunCheckedAsync(arguments, cancellationToken);
+        return await RunAuditedAsync(subject, arguments, cancellationToken);
+    }
+
+    private async ValueTask<object> RunAuditedAsync(AIToolAccessSubject subject, AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        if (!AIToolAuditor.AuditsCallsOf(subject.Kind))
+        {
+            return await RunCheckedAsync(arguments, cancellationToken);
+        }
+
+        // A call that writes, deletes, reaches outside the application or touches security is audited when it ends.
+        try
+        {
+            var (result, failed) = await AIToolInvocation.InvokeTrackingFailureAsync(() => RunCheckedAsync(arguments, cancellationToken));
+
+            await AuditAsync(subject, arguments, failed ? AIToolAuditOutcome.Failed : AIToolAuditOutcome.Succeeded, failed ? "reported_failure" : null, cancellationToken);
+
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await AuditAsync(subject, arguments, AIToolAuditOutcome.Failed, ex.GetType().Name, cancellationToken);
+
+            throw;
+        }
+    }
+
+    private async ValueTask AuditAsync(AIToolAccessSubject subject, AIFunctionArguments arguments, AIToolAuditOutcome outcome, string reason, CancellationToken cancellationToken)
+    {
+        subject ??= AIToolAccessSubject.Create(AIToolAccessSubjectType.CodeTool, _toolName, null, null, AIToolKind.Unspecified, false);
+
+        var services = arguments.Services;
+
+        await AIToolAuditor.RecordCallAsync(
+            services,
+            subject,
+            AIToolCaller.From(services?.GetService<IUserAccessor>()),
+            outcome,
+            reason,
+            arguments,
+            _logger,
+            cancellationToken);
     }
 
     private AIToolAccessSubject ResolveSubject(AIFunctionArguments arguments)

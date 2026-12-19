@@ -477,6 +477,30 @@ Custom hosts that invoke completions outside of an HTTP request or a hub should 
 The default `BeginScope` on the interface sets `User` and puts the earlier principal back when the scope is disposed. That is only as isolated as your `User` setter. An accessor that keeps the principal in a singleton field or in `HttpContext.User` shows it to concurrent work while the scope is open, and work started inside the scope, such as `Task.Run`, may keep it after the scope is disposed. An accessor that is used for background work overrides `BeginScope` and keeps the principal per asynchronous flow, as the default `UserAccessor` does.
 :::
 
+### Auditing tool calls
+
+Every call of a tool that writes, deletes, reaches outside the application or touches security (`Write`, `Destructive`, `External`, `Security`) goes to `IAIToolAuditSink` when it ends, with its outcome (`Succeeded` or `Failed`). So does every call the gate refuses, whatever the tool's kind (`Denied`), and, once per request, the tools the gate did not offer to the caller (`NotOffered`, one record that names them all). The default sink, `LoggingAIToolAuditSink`, writes each record to the log at `Information`.
+
+An `AIToolAuditRecord` holds:
+
+| Property | Content |
+| --- | --- |
+| `ToolName`, `SubjectType`, `Kind` | The tool, what it is (code tool, instance, MCP tool, agent...) and what it does. |
+| `Outcome`, `Reason` | What became of the call, and a short code for a refusal or a failure, such as `call_access`. |
+| `CallerTrust`, `CallerName` | Visitor, user or service, and the identity name (never claims or tokens). |
+| `Path` | `chat`, `mcp`, `webmcp`, `a2a`, `voice`, `post-session` or `agent` (`AIToolCallPath`). |
+| `ProfileId`, `InteractionId`, `SessionId` | What the call ran under, when known. |
+| `Arguments` | The arguments, redacted by `AIToolAuditArguments.Redact`: names that look like secrets (password, token, key, authorization...) are left out, values are cut to 256 characters, and line breaks are replaced. |
+| `DeniedTools` | The tools a request did not offer. |
+
+Replace the sink to keep an audit trail:
+
+```csharp
+services.AddSingleton<IAIToolAuditSink, MyAuditTrailSink>();
+```
+
+Code that starts tool calls on a path of its own names it with `AIToolCallPath.Begin(path)` (or, for a scope that lives as long as a voice session, `AIInvocationContext.Items[AIToolCallPath.ItemKey]`). A host that checks access itself records with `AIToolAuditor.RecordCallAsync` and `AIToolAuditor.RecordOfferDenialsAsync`. A sink that throws does not stop the call; the failure is logged.
+
 ## Custom Tool Registry Provider
 
 Supply tools from an external source (database, API, etc.):

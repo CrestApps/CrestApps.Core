@@ -131,6 +131,36 @@ public static class AIToolInvocation
     }
 
     /// <summary>
+    /// Runs a call with a failure mark of its own, so the caller learns whether this call reported a failure. A failure
+    /// is also passed on to the mark of the invocation around it.
+    /// </summary>
+    /// <param name="invoke">The call.</param>
+    /// <returns>The result of the call and whether it reported a failure.</returns>
+    internal static async ValueTask<(object Result, bool Failed)> InvokeTrackingFailureAsync(Func<ValueTask<object>> invoke)
+    {
+        var previous = _failure.Value;
+        var failure = new StrongBox<bool>();
+
+        _failure.Value = failure;
+
+        try
+        {
+            var result = await invoke();
+
+            return (result, failure.Value);
+        }
+        finally
+        {
+            _failure.Value = previous;
+
+            if (failure.Value && previous is not null)
+            {
+                previous.Value = true;
+            }
+        }
+    }
+
+    /// <summary>
     /// Marks the tool call in progress as failed. A tool that hands its failure back to the model as a result, so
     /// the model can recover, calls this so the call is still counted and traced as a failure.
     /// </summary>

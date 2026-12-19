@@ -71,8 +71,10 @@ internal static class McpExposedToolTable
     /// </summary>
     /// <param name="services">The services of the request.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="denied">Receives the tools the settings expose but the gate does not offer to the client, or
+    /// <see langword="null"/>.</param>
     /// <returns>The tools, in the order they are listed.</returns>
-    public static async Task<IReadOnlyList<McpExposedTool>> BuildAsync(IServiceProvider services, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<McpExposedTool>> BuildAsync(IServiceProvider services, CancellationToken cancellationToken, List<AIToolAccessSubject> denied = null)
     {
         ArgumentNullException.ThrowIfNull(services);
 
@@ -89,9 +91,17 @@ internal static class McpExposedToolTable
             // A tool the client may not use leaves no trace in the table.
             if (!definition.IsSelectable() ||
                 definition.AccessRule is null ||
-                !definition.IsExposedToDirectClients(name, exposeAll, allowList) ||
-                !await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(definition), cancellationToken))
+                !definition.IsExposedToDirectClients(name, exposeAll, allowList))
             {
+                continue;
+            }
+
+            var definitionSubject = AIToolAccessSubject.ForDefinition(definition);
+
+            if (!await services.IsAIToolOfferedAsync(definitionSubject, cancellationToken))
+            {
+                denied?.Add(definitionSubject);
+
                 continue;
             }
 
@@ -126,8 +136,8 @@ internal static class McpExposedToolTable
             }
         }
 
-        await AddToolInstancesAsync(services, exposeAll, allowList, table, seenNames, logger, cancellationToken);
-        await AddAgentsAsync(services, serverOptions, table, seenNames, logger, cancellationToken);
+        await AddToolInstancesAsync(services, exposeAll, allowList, table, seenNames, denied, logger, cancellationToken);
+        await AddAgentsAsync(services, serverOptions, table, seenNames, denied, logger, cancellationToken);
 
         return table;
     }
@@ -167,6 +177,7 @@ internal static class McpExposedToolTable
         HashSet<string> allowList,
         List<McpExposedTool> table,
         HashSet<string> seenNames,
+        List<AIToolAccessSubject> denied,
         ILogger logger,
         CancellationToken cancellationToken)
     {
@@ -197,6 +208,8 @@ internal static class McpExposedToolTable
 
             if (!await services.IsAIToolOfferedAsync(subject, cancellationToken))
             {
+                denied?.Add(subject);
+
                 continue;
             }
 
@@ -246,6 +259,7 @@ internal static class McpExposedToolTable
         McpServerOptions serverOptions,
         List<McpExposedTool> table,
         HashSet<string> seenNames,
+        List<AIToolAccessSubject> denied,
         ILogger logger,
         CancellationToken cancellationToken)
     {
@@ -270,9 +284,17 @@ internal static class McpExposedToolTable
         {
             if (string.IsNullOrEmpty(agent.Name) ||
                 string.IsNullOrEmpty(agent.Description) ||
-                (!exposeAllAgents && !allowList.Contains(agent.Name)) ||
-                !await services.IsAIAgentOfferedAsync(agent, cancellationToken))
+                (!exposeAllAgents && !allowList.Contains(agent.Name)))
             {
+                continue;
+            }
+
+            var subject = AIToolAccessSubject.ForAgentProfile(agent);
+
+            if (!await services.IsAIAgentOfferedAsync(agent, cancellationToken))
+            {
+                denied?.Add(subject);
+
                 continue;
             }
 
@@ -284,12 +306,12 @@ internal static class McpExposedToolTable
                 continue;
             }
 
-            var subject = AIToolAccessSubject.ForAgentProfile(agent);
-
             table.Add(new McpExposedTool
             {
                 Name = agent.Name,
-                Function = new AgentProxyTool(agent.Name, agent.Description),
+
+                // The call is checked and audited like any other: an agent is an external tool.
+                Function = new AgentProxyTool(agent.Name, agent.Description).WithAccessCheck(subject, logger),
                 Tool = new Tool
                 {
                     Name = agent.Name,

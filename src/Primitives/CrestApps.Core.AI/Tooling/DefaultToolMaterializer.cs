@@ -58,6 +58,7 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
 
         var addedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tools = new List<AITool>(entries.Count);
+        List<string> denied = null;
 
         // Snapshot a stable partition before authorization or factory callbacks can mutate the source:
         // local/system tools keep their order, MCP tools are appended in original order after them.
@@ -96,12 +97,7 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
             {
                 AITelemetry.ToolDenials.Add(1, new KeyValuePair<string, object>(AITelemetry.ReasonTag, entry.AccessSubject.Rule is null ? "no_rule" : "access"));
 
-                if (_logger.IsEnabled(LogLevel.Debug))
-                {
-                    _logger.LogDebug(
-                        "Tool '{ToolName}' from {Source} ({Id}) is not offered to the current caller.",
-                        entry.Name, entry.Source, entry.Id);
-                }
+                (denied ??= []).Add(entry.Name);
 
                 continue;
             }
@@ -175,6 +171,9 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
                 _logger.LogError(ex, "Failed to create tool '{ToolName}' ({Id}). Skipping.", entry.Name, entry.Id);
             }
         }
+
+        // Entries from the registry were offered already, so this is rare: entries a caller handed in directly.
+        await AIToolAuditor.RecordOfferDenialsAsync(_serviceProvider, caller, denied, _logger, cancellationToken);
 
         return new ToolMaterializationResult
         {

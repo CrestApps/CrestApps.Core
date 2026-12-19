@@ -137,7 +137,8 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             new LuceneTextTokenizer(),
             provider.GetRequiredService<IAIToolAccessGate>(),
             NullLogger<DefaultToolRegistry>.Instance,
-            provider.GetRequiredService<IUserAccessor>()));
+            provider.GetRequiredService<IUserAccessor>(),
+            provider.GetService<IAIToolAuditSink>()));
         // A test may register its own template service, to see what the orchestrator renders, and its own options.
         services.AddSingleton(provider => new DefaultOrchestrator(
             provider.GetRequiredService<IAICompletionService>(),
