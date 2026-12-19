@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CrestApps.Core.AI.Extensions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,9 +10,11 @@ using Microsoft.Extensions.Logging;
 namespace CrestApps.Core.AI.A2A.Functions;
 
 /// <summary>
-/// An AI system function that uses keyword and semantic search to find the most relevant
-/// AI tools for a given task. Delegates to <see cref="IToolRegistry.SearchAsync"/> for
-/// consistent scoring with the orchestrator's tool scoping logic.
+/// An AI system function that uses keyword search to find the most relevant AI tools for a given task. It searches only
+/// the tools the request it was offered for handed to the model (see
+/// <see cref="OfferedToolEntriesExtensions.GetOfferedToolEntries"/>), after the tools the caller may not use were left
+/// out, and ranks them with <see cref="ToolRelevanceScoper.Search"/>, the scoring of tool search. It never resolves the
+/// tool registry again.
 /// </summary>
 internal sealed class FindToolsForTaskFunction : AIFunction
 {
@@ -55,7 +58,12 @@ internal sealed class FindToolsForTaskFunction : AIFunction
     /// </summary>
     /// <param name="arguments">The arguments.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    protected override async ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        return ValueTask.FromResult<object>(FindTools(arguments));
+    }
+
+    private static string FindTools(AIFunctionArguments arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(arguments.Services);
@@ -78,7 +86,7 @@ internal sealed class FindToolsForTaskFunction : AIFunction
             }
         }
 
-        // Only the tools the request the tool was offered for offers are searched.
+        // Only the tools the request the tool was offered for handed to the model are searched.
         var offeredContext = arguments.GetOfferedCompletionContext();
 
         if (offeredContext is null)
@@ -88,8 +96,8 @@ internal sealed class FindToolsForTaskFunction : AIFunction
 
         try
         {
-            var toolRegistry = arguments.Services.GetRequiredService<IToolRegistry>();
-            var results = await toolRegistry.SearchAsync(taskDescription, maxResults, offeredContext, cancellationToken);
+            var scoper = arguments.Services.GetRequiredService<ToolRelevanceScoper>();
+            var results = scoper.Search(taskDescription, maxResults, offeredContext.GetOfferedToolEntries());
 
             if (results is null || results.Count == 0)
             {

@@ -102,6 +102,9 @@ public sealed class FunctionInvocationAICompletionServiceHandler : IAICompletion
             context.ChatOptions.Tools.Add(tool);
         }
 
+        // Tools that describe other tools to the model (findToolsForTask) name only these.
+        context.CompletionContext.SetOfferedToolEntries(scopedEntries, result.Tools);
+
         if (result.DeniedToolNames.Count > 0)
         {
             // Surface the denial above Debug level. Otherwise the caller only sees a degraded

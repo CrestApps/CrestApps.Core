@@ -239,6 +239,9 @@ public sealed class ClaudeOrchestrator : IOrchestrator
             chatOptions.Tools = [.. result.Tools];
         }
 
+        // Tools that describe other tools to the model (findToolsForTask) name only these.
+        completionContext.SetOfferedToolEntries(scopedEntries, result.Tools);
+
         if (result.DeniedToolNames.Count > 0)
         {
             _logger.LogWarning(

@@ -533,6 +533,9 @@ public sealed class DefaultRealtimeOrchestrator : IRealtimeOrchestrator
 
         var result = await _toolMaterializer.MaterializeAsync(entries, options, cancellationToken);
 
+        // Tools that describe other tools to the model (findToolsForTask) name only these.
+        context.CompletionContext.SetOfferedToolEntries(entries, result.Tools);
+
         return result.Tools;
     }
 

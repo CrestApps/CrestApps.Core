@@ -149,35 +149,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
 
     private double ComputeRelevanceScore(HashSet<string> queryTokens, ToolRegistryEntry entry)
     {
-        var entryTokens = _tokenizer.Tokenize(entry.Name + " " + (entry.Description ?? string.Empty));
-
-        if (entryTokens.Count == 0)
-        {
-            return 0;
-        }
-
-        var matchCount = 0;
-
-        foreach (var queryToken in queryTokens)
-        {
-            if (entryTokens.Contains(queryToken))
-            {
-                matchCount++;
-            }
-        }
-
-        if (matchCount == 0)
-        {
-            return 0;
-        }
-
-        // Use max of forward and reverse ratios for better recall.
-        // Forward measures how well the query covers the entry;
-        // reverse measures how well the entry covers the query.
-        var forwardScore = (double)matchCount / queryTokens.Count;
-        var reverseScore = (double)matchCount / entryTokens.Count;
-
-        return Math.Max(forwardScore, reverseScore);
+        return ToolRelevanceScoper.Score(queryTokens, _tokenizer.Tokenize(entry.Name + " " + (entry.Description ?? string.Empty)));
     }
 
     private async Task<List<ToolRegistryEntry>> GetAvailableEntriesAsync(

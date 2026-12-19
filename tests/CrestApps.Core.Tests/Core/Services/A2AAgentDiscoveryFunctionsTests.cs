@@ -127,29 +127,75 @@ public sealed class A2AAgentDiscoveryFunctionsTests
     }
 
     [Fact]
-    public async Task FindToolsForTask_SearchesTheToolsOfTheOfferedRequest()
+    public async Task FindToolsForTask_SearchesOnlyTheToolsTheRequestHandedToTheModel()
     {
         var offered = new AICompletionContext { A2AConnectionIds = [RemoteConnection] };
-        AICompletionContext searched = null;
-        var registry = new Mock<IToolRegistry>();
-        registry
-            .Setup(r => r.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
-            .Callback((string _, int _, AICompletionContext context, CancellationToken _) => searched = context)
-            .ReturnsAsync([]);
+        var translate = CreateToolEntry("translate_text", "Translates text into another language.");
+        var deniedTranslate = CreateToolEntry("translate_secret_files", "Translates the secret files.");
+
+        // The request scoped both, and the materializer left out the second (the caller may not use it).
+        offered.SetOfferedToolEntries([translate, deniedTranslate], [AIFunctionFactory.Create(() => "ok", "translate_text")]);
+        var propertiesBefore = offered.AdditionalProperties.Keys.ToArray();
+
+        // The registry is never resolved again: a strict mock fails any call.
+        var registry = new Mock<IToolRegistry>(MockBehavior.Strict);
+        var arguments = CreateToolSearchArguments(registry.Object, offered);
+
+        var result = await new FindToolsForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["translate_text"], ReadNames(result));
+        Assert.Equal(propertiesBefore, offered.AdditionalProperties.Keys.ToArray());
+    }
+
+    [Fact]
+    public async Task FindToolsForTask_ARequestThatRecordedNoOfferedTools_FindsNothing()
+    {
+        var registry = new Mock<IToolRegistry>(MockBehavior.Strict);
+        var arguments = CreateToolSearchArguments(registry.Object, new AICompletionContext { A2AConnectionIds = [RemoteConnection] });
+
+        var result = await new FindToolsForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal("No tools were found matching the given task description.", Assert.IsType<string>(result));
+    }
+
+    private static AIFunctionArguments CreateToolSearchArguments(IToolRegistry registry, AICompletionContext offered)
+    {
+        var tokenizer = new Mock<ITextTokenizer>();
+        tokenizer
+            .Setup(t => t.Tokenize(It.IsAny<string>()))
+            .Returns((string text) => text.ToLowerInvariant().Split([' ', '.', '_'], StringSplitOptions.RemoveEmptyEntries).ToHashSet());
 
         var arguments = new AIFunctionArguments
         {
             Services = new ServiceCollection()
                 .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
-                .AddSingleton(registry.Object)
+                .AddSingleton(registry)
+                .AddSingleton(new ToolRelevanceScoper(tokenizer.Object, new DefaultOrchestratorOptions()))
                 .BuildServiceProvider(),
             ["taskDescription"] = "translate",
         };
         arguments.SetOfferedCompletionContext(offered);
 
-        await new FindToolsForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+        return arguments;
+    }
 
-        Assert.Same(offered, searched);
+    private static ToolRegistryEntry CreateToolEntry(string name, string description)
+    {
+        return new ToolRegistryEntry
+        {
+            Id = name,
+            Name = name,
+            Description = description,
+            Source = ToolRegistryEntrySource.Local,
+            CreateAsync = _ => ValueTask.FromResult<AITool>(AIFunctionFactory.Create(() => "ok", name)),
+        };
+    }
+
+    private static string[] ReadNames(object result)
+    {
+        using var document = JsonDocument.Parse(Assert.IsType<string>(result));
+
+        return [.. document.RootElement.EnumerateArray().Select(tool => tool.GetProperty("name").GetString())];
     }
 
     private static AIFunctionArguments CreateArguments(AgentCard remoteCard = null, AICompletionContext offered = null)
