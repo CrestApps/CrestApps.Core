@@ -1,10 +1,10 @@
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
-/// Who may call a tool instance, what it does and where it is exposed, stored in the instance's
+/// Who may call a tool instance and what it does, stored in the instance's
 /// <see cref="ExtensibleEntity.Properties"/> (with <c>Put</c> and <c>TryGet</c>). An instance saved
-/// without it reads as the defaults: the instance's default permission, the kind its source requires at least, the
-/// approval that kind needs, and exposed neither to MCP clients nor to WebMCP. See
+/// without it reads as the defaults: the instance's default permission, the kind its source requires at least and the
+/// approval that kind needs. The MCP server and WebMCP expose an instance by their own settings, like any tool. See
 /// <see cref="AIToolInstanceEffectiveAccess"/> for the values that apply.
 /// </summary>
 public sealed class AIToolInstanceAccessMetadata : AIToolCallerSettings
