@@ -27,7 +27,7 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
         // A key shared by every client grants nothing by itself: no check that needs a signed-in person or an
         // authenticated principal passes for it.
         Assert.Equal(AIToolCallerTrust.Visitor, caller.Trust);
-        Assert.False(result.Principal.Identities.Any(identity => identity.IsAuthenticated));
+        Assert.DoesNotContain(result.Principal.Identities, identity => identity.IsAuthenticated);
 
         // The host still knows the key was accepted.
         Assert.True(httpContext.Items.ContainsKey(A2AApiKeyAuthenticationDefaults.KeyAcceptedItemKey));

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
@@ -82,7 +83,8 @@ internal static class McpExposedToolTable
         var exposeAll = serverOptions.ExposeAllTools;
         var allowList = BuildAllowList(serverOptions.Tools);
         var toolDefinitions = services.GetRequiredService<IOptions<AIToolDefinitionOptions>>().Value;
-        var logger = services.GetService<ILoggerFactory>()?.CreateLogger(McpServerBuilderExtensions.LoggerCategory);
+        // The category the MCP server handlers have always logged under, so existing log filters keep working.
+        var logger = services.GetService<ILogger<IMcpServerPromptService>>();
         var table = new List<McpExposedTool>();
         var seenNames = new HashSet<string>(StringComparer.Ordinal);
 
@@ -114,7 +116,7 @@ internal static class McpExposedToolTable
             }
             catch (Exception ex)
             {
-                logger?.LogError(ex, "Error creating tool '{ToolName}'.", name);
+                logger?.LogError(ex, "Error creating tool instance for '{ToolName}'.", name);
 
                 continue;
             }

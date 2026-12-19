@@ -58,10 +58,13 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
             await AcceptToolsAsync(connection, tools, cancellationToken);
 
-            _logger.LogInformation(
-                "The {Count} tool(s) of MCP connection '{ConnectionId}' were pinned on their first listing. A tool that changes or appears later is not offered until it is accepted.",
-                tools.Count,
-                connection.ItemId);
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation(
+                    "The {Count} tool(s) of MCP connection '{ConnectionId}' were pinned on their first listing. A tool that changes or appears later is not offered until it is accepted.",
+                    tools.Count,
+                    connection.ItemId);
+            }
 
             return tools;
         }

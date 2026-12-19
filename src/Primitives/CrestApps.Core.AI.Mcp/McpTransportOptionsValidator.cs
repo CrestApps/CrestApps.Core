@@ -13,7 +13,10 @@ internal sealed class McpTransportOptionsValidator : IValidateOptions<HttpServer
     /// <inheritdoc />
     public ValidateOptionsResult Validate(string name, HttpServerTransportOptions options)
     {
+        // The option is obsolete in the SDK, but a host can still turn it on, so it is still refused.
+#pragma warning disable MCP9006
         if (options?.PerSessionExecutionContext == true)
+#pragma warning restore MCP9006
         {
             return ValidateOptionsResult.Fail(
                 "The CrestApps MCP server handlers authorize every call for the HTTP request that makes it, so they cannot run with HttpServerTransportOptions.PerSessionExecutionContext on. Turn it off.");

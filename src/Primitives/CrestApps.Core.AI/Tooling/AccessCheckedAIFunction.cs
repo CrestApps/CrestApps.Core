@@ -142,7 +142,10 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
 
         if (!decision.IsAllowed)
         {
-            _logger.LogInformation("The AI tool '{ToolName}' was not run because its caller may not make this call.", _toolName);
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation("The AI tool '{ToolName}' was not run because its caller may not make this call.", _toolName);
+            }
 
             await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, "call_access", cancellationToken);
 

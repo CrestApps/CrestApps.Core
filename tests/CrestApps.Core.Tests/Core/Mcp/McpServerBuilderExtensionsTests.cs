@@ -637,10 +637,10 @@ public sealed class McpServerBuilderExtensionsTests
         var offer = Assert.Single(sink.Records);
         Assert.Equal(AIToolAuditOutcome.NotOffered, offer.Outcome);
         Assert.Equal(AIToolCallPath.Mcp, offer.Path);
-        Assert.Contains("crestapps-docs", offer.DeniedTools);
+        Assert.Contains(instance.GetFunctionName(), offer.DeniedTools);
 
         await Assert.ThrowsAsync<McpException>(async () =>
-            await InvokeCallToolHandlerAsync(serviceProvider, "crestapps-docs", cancellationToken: TestContext.Current.CancellationToken));
+            await InvokeCallToolHandlerAsync(serviceProvider, instance.GetFunctionName(), cancellationToken: TestContext.Current.CancellationToken));
 
         var call = sink.Records[^1];
         Assert.Equal(AIToolAuditOutcome.Denied, call.Outcome);
@@ -716,7 +716,9 @@ public sealed class McpServerBuilderExtensionsTests
     public void TheHandlers_RefuseAPerSessionExecutionContext()
     {
         var services = CreateServices();
+#pragma warning disable MCP9006 // The option is obsolete, and still refused.
         services.Configure<ModelContextProtocol.AspNetCore.HttpServerTransportOptions>(options => options.PerSessionExecutionContext = true);
+#pragma warning restore MCP9006
 
         using var serviceProvider = services.BuildServiceProvider();
 

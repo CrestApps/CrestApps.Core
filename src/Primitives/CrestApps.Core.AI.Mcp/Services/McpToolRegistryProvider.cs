@@ -17,6 +17,7 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
 
     private readonly IMcpServerMetadataCacheProvider _metadataProvider;
     private readonly ISourceCatalog<McpConnection> _store;
+    private readonly IMcpToolPinService _pinService;
     private readonly ILogger<McpToolRegistryProvider> _logger;
 
     /// <summary>
@@ -24,14 +25,17 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
     /// </summary>
     /// <param name="metadataProvider">The metadata provider.</param>
     /// <param name="store">The store.</param>
+    /// <param name="pinService">The pins of the tools administrators accepted; only those tools are offered.</param>
     /// <param name="logger">The logger.</param>
     public McpToolRegistryProvider(
         IMcpServerMetadataCacheProvider metadataProvider,
         ISourceCatalog<McpConnection> store,
+        IMcpToolPinService pinService,
         ILogger<McpToolRegistryProvider> logger)
     {
         _metadataProvider = metadataProvider;
         _store = store;
+        _pinService = pinService;
         _logger = logger;
     }
 
