@@ -4,8 +4,10 @@ using Microsoft.Extensions.Options;
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
-/// The default <see cref="IAIToolAuditSink"/>: writes each record to the log at <c>Information</c>, with the names of a
-/// call's arguments but not their values unless <see cref="AIToolAuditOptions.LogArgumentValues"/> is on.
+/// The default <see cref="IAIToolAuditSink"/>: writes each call or refused call to the log at <c>Information</c>, with the
+/// names of a call's arguments but not their values unless <see cref="AIToolAuditOptions.LogArgumentValues"/> is on. The
+/// tools a request did not offer (<see cref="AIToolAuditOutcome.NotOffered"/>) are written at <c>Debug</c>: nearly every
+/// request leaves some tools out for its caller, so that entry is not news.
 /// </summary>
 public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
 {
@@ -28,14 +30,14 @@ public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
     {
         ArgumentNullException.ThrowIfNull(record);
 
-        if (!_logger.IsEnabled(LogLevel.Information))
-        {
-            return Task.CompletedTask;
-        }
-
         if (record.Outcome == AIToolAuditOutcome.NotOffered)
         {
-            _logger.LogInformation(
+            if (!_logger.IsEnabled(LogLevel.Debug))
+            {
+                return Task.CompletedTask;
+            }
+
+            _logger.LogDebug(
                 "AI tool audit: {ToolCount} tool(s) not offered to {CallerTrust} '{CallerName}' on {Path} (profile '{ProfileId}', interaction '{InteractionId}', session '{SessionId}'): {DeniedTools}.",
                 record.DeniedTools?.Count ?? 0,
                 record.CallerTrust,
@@ -46,6 +48,11 @@ public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
                 record.SessionId,
                 record.DeniedTools is null ? string.Empty : string.Join(", ", record.DeniedTools));
 
+            return Task.CompletedTask;
+        }
+
+        if (!_logger.IsEnabled(LogLevel.Information))
+        {
             return Task.CompletedTask;
         }
 

@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.Tests.Tooling;
 
@@ -59,6 +60,22 @@ public sealed class AIToolAuditTests
 
         Assert.Equal("query, count", LoggingAIToolAuditSink.FormatArguments(arguments, withValues: false));
         Assert.Equal("query=cats, count=3", LoggingAIToolAuditSink.FormatArguments(arguments, withValues: true));
+    }
+
+    /// <summary>
+    /// Verifies that the default sink logs the tools a request did not offer at Debug, since every request writes one,
+    /// and keeps a refused call at Information.
+    /// </summary>
+    [Fact]
+    public async Task TheDefaultSink_LogsTheToolsNotOfferedAtDebug_AndARefusedCallAtInformation()
+    {
+        var logger = new LevelRecordingLogger();
+        var sink = new LoggingAIToolAuditSink(logger);
+
+        await sink.RecordAsync(new AIToolAuditRecord { Outcome = AIToolAuditOutcome.NotOffered, ToolName = "1 tool(s)", DeniedTools = ["a"] }, TestContext.Current.CancellationToken);
+        await sink.RecordAsync(new AIToolAuditRecord { Outcome = AIToolAuditOutcome.Denied, ToolName = "a" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal([LogLevel.Debug, LogLevel.Information], logger.Levels);
     }
 
     [Fact]
@@ -170,6 +187,20 @@ public sealed class AIToolAuditTests
         });
 
         return (sink, services.BuildServiceProvider());
+    }
+
+    private sealed class LevelRecordingLogger : ILogger<LoggingAIToolAuditSink>
+    {
+        public List<LogLevel> Levels { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            Levels.Add(logLevel);
+        }
     }
 
     private sealed class Caller : IUserAccessor
