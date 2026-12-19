@@ -104,13 +104,11 @@ internal sealed class FindAgentForTaskFunction : AIFunction
         try
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
-            var invocationContext = AIInvocationScope.Current;
 
-            // A sub-agent never calls other agents (AgentToolRegistryProvider offers it none), so no local agent is
-            // suggested to it, itself included.
-            var localProfiles = invocationContext?.AgentInvocationDepth > 0
-                ? null
-                : await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+            // Inside an agent no local agent is offered (see OffersAgents), so the profiles are not even loaded.
+            var localProfiles = offeredContext.OffersAgents()
+                ? await profileManager.GetAsync(AIProfileType.Agent, cancellationToken)
+                : null;
 
             if (localProfiles is not null)
             {

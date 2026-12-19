@@ -37,10 +37,8 @@ internal sealed class AgentToolRegistryProvider : IToolRegistryProvider
         AICompletionContext context,
         CancellationToken cancellationToken = default)
     {
-        // Prevent agents from being exposed as tools to other agents. When already running
-        // inside a sub-agent (depth > 0), agent tools are suppressed so an agent can never
-        // invoke another agent (or itself), which bounds recursion.
-        if (AIInvocationScope.Current?.AgentInvocationDepth > 0)
+        // Inside an agent no agent is offered (see OffersAgents), so the profiles are not even loaded.
+        if (!context.OffersAgents())
         {
             return [];
         }
