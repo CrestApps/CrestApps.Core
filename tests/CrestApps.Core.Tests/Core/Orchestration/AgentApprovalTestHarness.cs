@@ -80,6 +80,9 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         };
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
 
+        // The tests are about the agent's tools: anyone may call the agent itself.
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+
         var profiles = new Mock<IAIProfileManager>();
         profiles.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
             .ReturnsAsync([agent]);
@@ -127,7 +130,7 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             provider.GetRequiredService<IAIDeploymentManager>())));
         services.AddSingleton<IToolRegistry>(provider => new DefaultToolRegistry(
             [
-                new AgentToolRegistryProvider(provider.GetRequiredService<IAIProfileManager>()),
+                new AgentToolRegistryProvider(provider.GetRequiredService<IAIProfileManager>(), provider),
                 new ProfileToolRegistryProvider(provider.GetRequiredService<IOptions<AIToolDefinitionOptions>>()),
             ],
             provider.GetRequiredService<IOptions<AIToolDefinitionOptions>>(),

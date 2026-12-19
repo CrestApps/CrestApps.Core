@@ -191,15 +191,11 @@ public sealed class AIToolAccessSubject
     }
 
     /// <summary>
-    /// Creates the subject of an agent profile offered as a tool.
+    /// Creates the subject of an agent profile offered as a tool, from the profile's <see cref="AIAgentAccessMetadata"/>.
+    /// A profile saved without it needs its default permission. An agent is <see cref="AIToolKind.External"/>: it runs
+    /// its own tools, which can reach anything; it needs no approval of its own, because each of its tools is approved
+    /// and checked for the same caller when the agent calls it.
     /// </summary>
-    /// <remarks>
-    /// An agent profile does not declare who may call it yet, so the subject keeps the behavior agents have always had
-    /// and says so: it is <see cref="AIToolAccessRule.AnonymousSafe"/>, open to every caller of a request that offers the
-    /// agent, and of kind <see cref="AIToolKind.Unspecified"/>. The tools the agent runs are offered to it for the same
-    /// caller, so a caller never gets through an agent a tool they may not call. The agent's own rule replaces this once
-    /// agent profiles carry one.
-    /// </remarks>
     /// <param name="agent">The agent profile.</param>
     /// <returns>The subject.</returns>
     public static AIToolAccessSubject ForAgentProfile(AIProfile agent)
@@ -207,12 +203,17 @@ public sealed class AIToolAccessSubject
         ArgumentNullException.ThrowIfNull(agent);
         ArgumentException.ThrowIfNullOrEmpty(agent.Name);
 
+        if (!agent.TryGet<AIAgentAccessMetadata>(out var access))
+        {
+            access = new AIAgentAccessMetadata();
+        }
+
         return new AIToolAccessSubject(
             AIToolAccessSubjectType.AgentProfile,
             agent.Name,
             agent.ItemId,
-            AIToolAccessRule.AnonymousSafe,
-            AIToolKind.Unspecified,
+            access.ToAccessRule(new AIToolAccessResource(AIToolAccessResourceType.AgentProfile, agent.ItemId, agent.Name)),
+            AIToolKind.External,
             false,
             null);
     }

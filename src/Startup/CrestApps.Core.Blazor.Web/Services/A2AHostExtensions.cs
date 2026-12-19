@@ -7,6 +7,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Profiles;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Builders;
 using CrestApps.Core.Startup.Shared.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -82,8 +83,7 @@ internal static class A2AHostExtensions
     private static async Task HandleWellKnownEndpointAsync(HttpContext context)
     {
         var options = context.RequestServices.GetRequiredService<IOptionsMonitor<A2AHostOptions>>().CurrentValue;
-        var profileManager = context.RequestServices.GetRequiredService<IAIProfileManager>();
-        var profiles = await profileManager.GetAsync(AIProfileType.Agent);
+        var profiles = await GetCallableAgentsAsync(context.RequestServices, context.RequestAborted);
         var baseUrl = $"{context.Request.Scheme}://{context.Request.Host}";
 
         context.Response.ContentType = "application/json";
@@ -244,14 +244,34 @@ internal static class A2AHostExtensions
         }
     }
 
+    /// <summary>
+    /// Gets the agents the caller of the request may call: each agent's own access rule decides, so a client is never
+    /// shown, and can never reach, an agent it may not call.
+    /// </summary>
+    private static async Task<List<AIProfile>> GetCallableAgentsAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var profileManager = services.GetRequiredService<IAIProfileManager>();
+        var profiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+        var callable = new List<AIProfile>();
+
+        foreach (var profile in profiles ?? [])
+        {
+            if (await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(profile), cancellationToken))
+            {
+                callable.Add(profile);
+            }
+        }
+
+        return callable;
+    }
+
     private static async Task<AIProfile> ResolveTargetProfileAsync(
         IServiceProvider services,
         IHttpContextAccessor httpContextAccessor,
         Message message)
     {
         var options = services.GetRequiredService<IOptionsMonitor<A2AHostOptions>>().CurrentValue;
-        var profileManager = services.GetRequiredService<IAIProfileManager>();
-        var profiles = await profileManager.GetAsync(AIProfileType.Agent);
+        var profiles = await GetCallableAgentsAsync(services, httpContextAccessor.HttpContext?.RequestAborted ?? default);
 
         AIProfile targetProfile = null;
 

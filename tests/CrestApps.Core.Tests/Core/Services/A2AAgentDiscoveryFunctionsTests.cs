@@ -216,6 +216,8 @@ public sealed class A2AAgentDiscoveryFunctionsTests
             Endpoint = "https://example.com",
         };
 
+        remoteConnection.Put(new A2AConnectionAccessMetadata { Callers = AIToolCallers.Anyone });
+
         var connectionStore = new Mock<ICatalog<A2AConnection>>();
         connectionStore
             .Setup(store => store.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
@@ -252,7 +254,7 @@ public sealed class A2AAgentDiscoveryFunctionsTests
 
     private static AIProfile CreateAgent(string name, string description)
     {
-        return new AIProfile
+        var agent = new AIProfile
         {
             ItemId = $"{name}-id",
             Name = name,
@@ -260,6 +262,10 @@ public sealed class A2AAgentDiscoveryFunctionsTests
             Description = description,
             Type = AIProfileType.Agent,
         };
+
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+
+        return agent;
     }
 
     private static AgentCard CreateRemoteCard()

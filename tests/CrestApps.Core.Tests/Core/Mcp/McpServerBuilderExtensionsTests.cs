@@ -855,7 +855,7 @@ public sealed class McpServerBuilderExtensionsTests
             services,
             CreateAgent("researcher"),
             CreateAgent("summarizer"),
-            new AIProfile { ItemId = "3", Name = "undescribed", Type = AIProfileType.Agent });
+            CreateAgent("undescribed", description: null));
 
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -1136,19 +1136,24 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
-    /// Creates an agent profile with a description, which exposure requires.
+    /// Creates an agent profile with a description, which exposure requires, that anyone may call.
     /// </summary>
     /// <param name="name">The agent name.</param>
+    /// <param name="description">The description; by default one made from the name.</param>
     /// <returns>The agent profile.</returns>
-    private static AIProfile CreateAgent(string name)
+    private static AIProfile CreateAgent(string name, string description = "")
     {
-        return new AIProfile
+        var agent = new AIProfile
         {
             ItemId = name,
             Name = name,
-            Description = $"The {name} agent.",
+            Description = description == string.Empty ? $"The {name} agent." : description,
             Type = AIProfileType.Agent,
         };
+
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+
+        return agent;
     }
 
     /// <summary>

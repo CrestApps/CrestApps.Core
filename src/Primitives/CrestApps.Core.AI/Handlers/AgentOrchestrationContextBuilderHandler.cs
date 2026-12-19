@@ -84,7 +84,8 @@ internal sealed class AgentOrchestrationContextBuilderHandler : IOrchestrationCo
             var isAlwaysAvailable = agent.TryGet<AgentMetadata>(out var agentMetadata)
                 && agentMetadata.Availability == AgentAvailability.AlwaysAvailable;
             if ((isAlwaysAvailable || (requestedAgentNames is { Length: > 0 } && requestedAgentNames.Contains(agent.Name, StringComparer.OrdinalIgnoreCase))) &&
-                await context.OrchestrationContext.ServiceProvider.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(agent), cancellationToken))
+                await context.OrchestrationContext.ServiceProvider.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(agent), cancellationToken) &&
+                await AgentToolRegistryProvider.HasSomethingForTheCallerAsync(context.OrchestrationContext.ServiceProvider, agent, cancellationToken))
             {
                 // The system prompt names only the agents the caller may be offered, as the registry does.
                 availableAgents.Add(new AgentInfo { Name = agent.Name, Description = agent.Description, });

@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using System.Text.Json;
 using CrestApps.Core.AI;
+using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
@@ -98,6 +100,75 @@ public sealed class ToolAccessPathTests
         {
             AssertNoTrace(harness);
         }
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("Other", true)]
+    public async Task AnAgent_IsOfferedAndRunOnlyForTheCallersItsRuleLetsIn(string role, bool mayCall)
+    {
+        using var harness = CreateHarness(role);
+        harness.AgentContexts.RunsToolsWithoutAsking = true;
+        harness.AssistantRunsToolsWithoutAsking = true;
+        (await GetAgentAsync(harness)).Put(new AIAgentAccessMetadata { Callers = AIToolCallers.SignedInUsers });
+        using var scope = AIInvocationScope.Begin();
+
+        await harness.RunAssistantAsync(scope.Context, [new ChatMessage(ChatRole.User, AgentApprovalTestHarness.Prompt)], supportsApproval: false);
+
+        Assert.Equal(mayCall, harness.Model.OfferedToolNames.Any(names => names.Contains(AgentApprovalTestHarness.AgentName)));
+        Assert.Equal(mayCall, harness.AgentContexts.Built.Count > 0);
+    }
+
+    [Fact]
+    public async Task AnAgentWithoutRules_NeedsItsDefaultPermission_EvenWhenCalledDirectly()
+    {
+        using var harness = CreateHarness("Other");
+        (await GetAgentAsync(harness)).Remove<AIAgentAccessMetadata>();
+        using var scope = AIInvocationScope.Begin();
+
+        var tool = new AgentProxyTool(AgentApprovalTestHarness.AgentName, "Lists and deletes items.");
+        var result = await tool.InvokeAsync(
+            new AIFunctionArguments(new Dictionary<string, object> { ["prompt"] = "Delete item 7" }) { Services = harness.Services },
+            TestContext.Current.CancellationToken);
+
+        // The application maps no default permission, so nobody may call the agent, whatever path reaches it.
+        Assert.Equal($"Agent '{AgentApprovalTestHarness.AgentName}' is not available.", result?.ToString());
+        Assert.Empty(harness.AgentContexts.Built);
+    }
+
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData(null, true, true)]
+    [InlineData("Admin", false, true)]
+    public async Task AnAgentWhoseToolsAreAllWithheld_AndThatHasNothingElse_IsNotOffered(string role, bool hasKnowledge, bool offered)
+    {
+        using var harness = CreateHarness(role);
+        var agent = await GetAgentAsync(harness);
+        agent.Put(new FunctionInvocationMetadata { Names = [AgentApprovalTestHarness.DeleteItemTool.TheName] });
+
+        if (hasKnowledge)
+        {
+            agent.Put(new DataSourceMetadata { DataSourceId = "handbook" });
+        }
+
+        var provider = new AgentToolRegistryProvider(harness.Services.GetRequiredService<IAIProfileManager>(), harness.Services);
+        using var scope = AIInvocationScope.Begin();
+
+        var entries = await provider.GetToolsAsync(new AICompletionContext { AgentNames = [AgentApprovalTestHarness.AgentName] }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(offered, entries.Any(entry => entry.Name == AgentApprovalTestHarness.AgentName));
+        Assert.All(entries, entry =>
+        {
+            Assert.Equal(AIToolKind.External, entry.Kind);
+            Assert.False(entry.RequiresApproval);
+        });
+    }
+
+    private static async Task<AIProfile> GetAgentAsync(AgentApprovalTestHarness harness)
+    {
+        var agents = await harness.Services.GetRequiredService<IAIProfileManager>().GetAsync(AIProfileType.Agent, TestContext.Current.CancellationToken);
+
+        return Assert.Single(agents);
     }
 
     private static void AssertNoTrace(AgentApprovalTestHarness harness)

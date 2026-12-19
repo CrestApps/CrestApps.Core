@@ -77,8 +77,9 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
             {
                 foreach (var profile in localProfiles)
                 {
-                    // Only the agents the request offers, matching AgentToolRegistryProvider.
-                    if (!offeredContext.OffersAgent(profile))
+                    // Only the agents the request offers and the caller may call, matching AgentToolRegistryProvider.
+                    if (!offeredContext.OffersAgent(profile) ||
+                        !await arguments.Services.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(profile), cancellationToken))
                     {
                         continue;
                     }
