@@ -426,6 +426,57 @@ public sealed class DefaultWebMcpToolServiceTests
         Assert.Empty(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task AToolInstance_IsNotGiven_UntilItIsExposedToWebMcp()
+    {
+        var instance = CreateInstance();
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToMcp = true });
+
+        var service = CreateService(new WebMcpOptions { Tools = ["docs"] }, configure: services => AddToolInstance(services, instance));
+
+        Assert.Empty(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
+        Assert.Equal(WebMcpToolInvocationStatus.NotFound, (await service.InvokeAsync(_user, instance.GetFunctionName(), null, TestContext.Current.CancellationToken)).Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AToolInstance_IsGivenOnlyToTheUsersItsRuleLetsIn(bool signedIn)
+    {
+        var instance = CreateInstance();
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers, ExposeToWebMcp = true });
+
+        var user = signedIn ? _user : new ClaimsPrincipal(new ClaimsIdentity());
+        var service = CreateService(new WebMcpOptions { ExposeAllTools = true }, configure: services => AddToolInstance(services, instance));
+
+        var tools = await service.GetToolsAsync(user, TestContext.Current.CancellationToken);
+
+        Assert.Equal(signedIn, tools.Any(tool => tool.Name == instance.GetFunctionName()));
+
+        if (signedIn)
+        {
+            Assert.Equal("read", tools.Single(tool => tool.Name == instance.GetFunctionName()).Kind);
+        }
+        else
+        {
+            Assert.Equal(WebMcpToolInvocationStatus.NotFound, (await service.InvokeAsync(user, instance.GetFunctionName(), null, TestContext.Current.CancellationToken)).Status);
+        }
+    }
+
+    [Fact]
+    public async Task AToolInstance_ThatNeedsAnApproval_OrHasNoRules_IsNeverGiven()
+    {
+        var instance = CreateInstance();
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToWebMcp = true, RequiresApproval = true });
+
+        var withoutRules = new AIToolInstance { ItemId = "instance-2", Name = "old-docs", Source = "test-source" };
+        withoutRules.Put(new AIToolInstanceAccessMetadata { ExposeToWebMcp = true });
+
+        var service = CreateService(new WebMcpOptions { Tools = ["docs", "old-docs"] }, configure: services => AddToolInstance(services, instance, withoutRules));
+
+        Assert.Empty(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
+    }
+
     private static AIToolInstance CreateInstance()
     {
         return new AIToolInstance
@@ -436,22 +487,41 @@ public sealed class DefaultWebMcpToolServiceTests
         };
     }
 
-    private static void AddToolInstance(IServiceCollection services, AIToolInstance instance)
+    private static void AddToolInstance(IServiceCollection services, params AIToolInstance[] instances)
     {
+        foreach (var instance in instances)
+        {
+            // Unless a test says otherwise, the instance is exposed to WebMCP and open to anyone, and its source reads data.
+            if (!instance.TryGet<AIToolInstanceAccessMetadata>(out _))
+            {
+                instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Anyone, ExposeToWebMcp = true });
+            }
+        }
+
+        foreach (var sourceName in instances.Select(instance => instance.Source).Distinct())
+        {
+            services.Configure<AIOptions>(options => options.AddToolInstanceSource(sourceName, entry => entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.Read,
+                AllowsAnyone = true,
+            }));
+
+            var source = new Mock<IAIToolInstanceSource>();
+
+            source
+                .Setup(s => s.CreateTool(It.IsAny<AIToolInstance>()))
+                .Returns((AIToolInstance instance) => AIFunctionFactory.Create(() => "instance answer", instance.GetFunctionName(), "Searches the docs."));
+
+            services.AddKeyedSingleton(sourceName, source.Object);
+        }
+
         var catalog = new Mock<INamedCatalog<AIToolInstance>>();
 
         catalog
             .Setup(c => c.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<AIToolInstance> { instance });
-
-        var source = new Mock<IAIToolInstanceSource>();
-
-        source
-            .Setup(s => s.CreateTool(instance))
-            .Returns(() => AIFunctionFactory.Create(() => "instance answer", instance.GetFunctionName(), "Searches the docs."));
+            .ReturnsAsync(instances.ToList());
 
         services.AddSingleton(catalog.Object);
-        services.AddKeyedSingleton(instance.Source, source.Object);
     }
 
     private static DefaultWebMcpToolService CreateService(

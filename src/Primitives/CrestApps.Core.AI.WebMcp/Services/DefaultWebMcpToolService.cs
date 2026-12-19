@@ -124,9 +124,6 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
     {
         var options = _options.CurrentValue;
         var namedTools = BuildAllowList(options.Tools);
-        var allowList = options.ExposeAllTools
-            ? null
-            : namedTools;
         var tools = new List<(WebMcpToolDescriptor Descriptor, AIFunction Function)>();
         var seenNames = new HashSet<string>(StringComparer.Ordinal);
         var caller = AIToolCaller.FromPrincipal(user);
@@ -161,8 +158,9 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         }
 
         var instanceCatalog = _serviceProvider.GetService<INamedCatalog<AIToolInstance>>();
+        var aiOptions = _serviceProvider.GetService<IOptions<AIOptions>>()?.Value;
 
-        if (instanceCatalog is null)
+        if (instanceCatalog is null || aiOptions is null)
         {
             return tools;
         }
@@ -175,9 +173,13 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             }
 
             var functionName = instance.GetFunctionName();
+            var access = aiOptions.GetEffectiveAccess(instance);
+            var subject = aiOptions.CreateToolInstanceSubject(instance, functionName);
 
-            if (!IsAllowed(allowList, functionName, instance.Name) ||
-                !await IsOfferedAsync(AIToolAccessSubject.ForToolInstance(instance, functionName), caller, cancellationToken) ||
+            // The same rules as the MCP server: the settings expose it, it needs no approval (nobody can approve a page
+            // agent's call), the instance is exposed to WebMCP, and the gate offers it to the user.
+            if (!access.IsExposedToDirectClients(access.ExposeToWebMcp, options.ExposeAllTools, namedTools, functionName, instance.Name) ||
+                !await IsOfferedAsync(subject, caller, cancellationToken) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, functionName))
             {
                 continue;
@@ -190,7 +192,14 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
                 continue;
             }
 
-            tools.Add((CreateDescriptor(function, instance.Name, instance.Description), function));
+            var descriptor = CreateDescriptor(function, instance.Name, instance.Description);
+
+            descriptor.Kind = access.Kind == AIToolKind.Unspecified
+                ? null
+                : access.Kind.ToString().ToLowerInvariant();
+
+            // The call checks the user's access again, as a call from a chat does.
+            tools.Add((descriptor, function.WithAccessCheck(subject, _logger)));
         }
 
         return tools;
@@ -266,34 +275,5 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         }
 
         return allowList;
-    }
-
-    /// <summary>
-    /// Determines whether a code-registered tool is given to browser agents: when the settings name it (by its name
-    /// or by one of its aliases), or when every tool is given and the tool is not a destructive or security tool and
-    /// does not require an approval. A browser agent calls the tool directly and cannot be asked for an approval, so a
-    /// tool that requires one is given only when the settings name it.
-    /// </summary>
-    /// <param name="exposeAll">Whether every tool is given.</param>
-    /// <param name="namedTools">The names the settings list.</param>
-    /// <param name="name">The name the tool is registered under.</param>
-    /// <param name="definition">The definition of the tool.</param>
-    /// <returns><see langword="true"/> when the tool is given.</returns>
-    private static bool IsAllowed(HashSet<string> allowList, params string[] candidates)
-    {
-        if (allowList is null)
-        {
-            return true;
-        }
-
-        foreach (var candidate in candidates)
-        {
-            if (!string.IsNullOrEmpty(candidate) && allowList.Contains(candidate))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }
