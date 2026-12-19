@@ -38,6 +38,63 @@ public sealed class CopilotOrchestratorSecurityTests
     }
 
     [Fact]
+    public async Task PermissionRequestHandler_ApprovesACallOfAHandedOverTool()
+    {
+#pragma warning disable GHCP001
+        var handler = CopilotOrchestrator.CreatePermissionRequestHandler(allowAll: false, ["search_docs"]);
+
+        var decision = await handler(
+            new PermissionRequestCustomTool { ToolName = "search_docs", ToolDescription = "Searches the docs.", ToolCallId = "call-1" },
+            new PermissionInvocation());
+
+        Assert.Equal(PermissionDecision.ApproveOnce().Kind, decision.Kind);
+#pragma warning restore GHCP001
+    }
+
+    [Fact]
+    public async Task PermissionRequestHandler_DeniesEverythingElse()
+    {
+#pragma warning disable GHCP001
+        var handler = CopilotOrchestrator.CreatePermissionRequestHandler(allowAll: false, ["search_docs"]);
+        PermissionRequest[] requests =
+        [
+            CustomTool("other_tool"),
+            CustomTool("SEARCH_DOCS"),
+            new PermissionRequestShell
+            {
+                CanOfferSessionApproval = true,
+                Commands = [],
+                FullCommandText = "rm -rf /",
+                HasWriteFileRedirection = false,
+                Intention = "Delete files",
+                PossiblePaths = [],
+                PossibleUrls = [],
+            },
+            new PermissionRequestWrite
+            {
+                CanOfferSessionApproval = true,
+                Diff = "+secret",
+                FileName = "web.config",
+                Intention = "Edit a file",
+            },
+            new PermissionRequestUrl { Intention = "Fetch a page", Url = "https://example.com" },
+        ];
+
+        foreach (var request in requests)
+        {
+            var decision = await handler(request, new PermissionInvocation());
+
+            Assert.Equal(PermissionDecision.UserNotAvailable().Kind, decision.Kind);
+        }
+#pragma warning restore GHCP001
+    }
+
+    private static PermissionRequestCustomTool CustomTool(string name)
+    {
+        return new PermissionRequestCustomTool { ToolName = name, ToolDescription = "A tool." };
+    }
+
+    [Fact]
     public void SessionMetadata_DoesNotAllowAllByDefault()
     {
         Assert.False(new CopilotSessionMetadata().IsAllowAll);

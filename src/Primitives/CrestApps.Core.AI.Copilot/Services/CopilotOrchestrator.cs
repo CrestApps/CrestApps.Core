@@ -143,10 +143,11 @@ public sealed class CopilotOrchestrator : IOrchestrator
         }
 
         // Build the session configuration.
+        var providedToolNames = tools.Select(tool => tool.Name).ToArray();
         var sessionConfig = new SessionConfig
         {
             Streaming = true,
-            OnPermissionRequest = CreatePermissionRequestHandler(),
+            OnPermissionRequest = CreatePermissionRequestHandler(allowAll: false, providedToolNames),
         };
 
         // The Copilot runtime has built-in tools (a shell, file reads and writes, web fetch and more) that act on the
@@ -160,7 +161,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
             metadata = md;
             sessionConfig.Model = metadata.CopilotModel;
             sessionConfig.ReasoningEffort = GetReasoningEffortValue(metadata.ReasoningEffort);
-            sessionConfig.OnPermissionRequest = CreatePermissionRequestHandler(metadata.IsAllowAll);
+            sessionConfig.OnPermissionRequest = CreatePermissionRequestHandler(metadata.IsAllowAll, providedToolNames);
         }
 
         var settings = _options.CurrentValue;
@@ -342,18 +343,31 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// </summary>
     /// <param name="allowAll">
     /// Whether every request is approved. Only an AI profile, which an administrator configures, can ask for it.
-    /// Otherwise every request is denied, because no person is there to answer it.
     /// </param>
-    /// <returns>The handler.</returns>
+    /// <param name="providedToolNames">The names of the tools the orchestrator hands over to the session.</param>
+    /// <returns>
+    /// The handler. Unless <paramref name="allowAll"/> is set, it approves a call of a tool the orchestrator handed
+    /// over, which checks its own access rule and approval before it runs, and denies every other request, because
+    /// no person is there to answer it.
+    /// </returns>
 #pragma warning disable GHCP001
-    internal static Func<PermissionRequest, PermissionInvocation, Task<GitHub.Copilot.Rpc.PermissionDecision>> CreatePermissionRequestHandler(bool allowAll = false)
+    internal static Func<PermissionRequest, PermissionInvocation, Task<GitHub.Copilot.Rpc.PermissionDecision>> CreatePermissionRequestHandler(
+        bool allowAll = false,
+        IEnumerable<string> providedToolNames = null)
     {
         if (allowAll)
         {
             return PermissionHandler.ApproveAll;
         }
 
-        return (request, invocation) => Task.FromResult(GitHub.Copilot.Rpc.PermissionDecision.UserNotAvailable());
+        var toolNames = new HashSet<string>(providedToolNames ?? [], StringComparer.Ordinal);
+
+        return (request, invocation) => Task.FromResult(
+            request is PermissionRequestCustomTool customTool &&
+            customTool.ToolName is not null &&
+            toolNames.Contains(customTool.ToolName)
+                ? GitHub.Copilot.Rpc.PermissionDecision.ApproveOnce()
+                : GitHub.Copilot.Rpc.PermissionDecision.UserNotAvailable());
     }
 #pragma warning restore GHCP001
 

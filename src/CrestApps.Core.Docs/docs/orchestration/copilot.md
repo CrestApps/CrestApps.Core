@@ -378,7 +378,7 @@ public sealed class CopilotSessionMetadata
 | Property | Description |
 |----------|-------------|
 | `CopilotModel` | The model identifier to use for this session (e.g., `"gpt-4o"`, `"claude-sonnet-4"`) |
-| `IsAllowAll` | When `true`, the session approves every permission request it makes (the CLI's `--allow-all`). Defaults to `false`: every request is denied, because no person is there to answer it. Honored only on an `AIProfile`, which an administrator configures; ignored on a `ChatInteraction`, whose user cannot turn it on |
+| `IsAllowAll` | When `true`, the session approves every permission request it makes (the CLI's `--allow-all`). Defaults to `false`: the session approves calls of the tools the orchestrator handed over and denies every other request, because no person is there to answer it. Honored only on an `AIProfile`, which an administrator configures; ignored on a `ChatInteraction`, whose user cannot turn it on |
 | `GitHubUsername` | The GitHub username of the authenticated user (OAuth mode only) |
 | `ProtectedAccessToken` | Encrypted access token for the session (OAuth mode only) |
 | `ProtectedRefreshToken` | Encrypted refresh token for the session (OAuth mode only) |
@@ -404,7 +404,7 @@ A `SessionConfig` is assembled with:
 - **Model** from `CopilotSessionMetadata.CopilotModel` or `CopilotOptions.DefaultModel`
 - **Tools** from the wrapped tool list
 - **Tool filters** that keep the session to those tools: `AvailableTools` allows only the tools the orchestrator hands over (`custom:*`), and `ExcludedTools` excludes every built-in tool of the Copilot runtime (`builtin:*`) and every MCP tool the runtime would discover on its own (`mcp:*`)
-- **Permission handler** that denies every request unless the profile sets `IsAllowAll`
+- **Permission handler** that approves a call of a tool the orchestrator handed over (the tool checks its own access rule and approval before it runs) and denies every other request, unless the profile sets `IsAllowAll`
 - **System message** from the orchestration context
 
 :::warning
@@ -418,7 +418,7 @@ The Copilot runtime comes with built-in tools that act on the machine it runs on
 
 ### 5. Describe MCP Servers
 
-If MCP server connections are present in the orchestration context, their names are added to the system message. Their endpoints, commands and arguments are never written there. The connections are not yet configured on the Copilot session, so their tools are not available to it.
+If MCP server connections are present in the orchestration context, their names are added to the system message. Their endpoints, commands and arguments are never written there. The connections are not configured on the Copilot session itself: the session reaches them through the `mcp_invoke` system tool, which is limited to the connections and tools the request selected.
 
 ### 6. Create Client and Session
 
@@ -451,12 +451,12 @@ The Copilot orchestrator handles MCP differently from the [default orchestrator]
 
 | Aspect | Default Orchestrator | Copilot Orchestrator |
 |--------|---------------------|---------------------|
-| **MCP tool discovery** | Framework resolves MCP tools through `McpToolRegistryProvider` | Not configured on the Copilot session yet |
-| **MCP tool invocation** | Framework invokes MCP tools through the tool registry | Not available; MCP tools the runtime discovers itself are excluded |
+| **MCP tool discovery** | Framework resolves MCP tools through `McpToolRegistryProvider` | The model finds them through the `mcp_invoke` system tool |
+| **MCP tool invocation** | Framework invokes MCP tools through the tool registry | Through `mcp_invoke`; MCP tools the runtime discovers itself are excluded |
 | **Tool registry** | MCP tools appear in `IToolRegistry` | MCP tools are **excluded** from the tools handed to the session |
 | **MCP server config** | Managed by framework | Only the connection names are written in the system message |
 
 This means:
 
-- The Copilot orchestrator does not run MCP tools yet. A profile that needs them uses the default orchestrator.
+- The Copilot orchestrator reaches MCP servers only through `mcp_invoke`, never through MCP servers of its own.
 - Tool access is governed by the AI Profile configuration (the tools and MCP connections its author selected), not by a per-user check at completion time.
