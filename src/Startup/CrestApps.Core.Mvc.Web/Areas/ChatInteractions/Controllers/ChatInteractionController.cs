@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Claude.Models;
 using CrestApps.Core.AI.Claude.Services;
 using CrestApps.Core.AI.Clients;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Copilot.Models;
 using CrestApps.Core.AI.Copilot.Services;
 using CrestApps.Core.AI.DataSources;
@@ -811,44 +812,38 @@ public sealed class ChatInteractionController : Controller
         return parameters.Count > 0 ? parameters : null;
     }
 
+    // A new interaction has nothing saved, so the shared picker rule (AIToolPickerSelection) keeps only what the user
+    // may pick: a tampered form post cannot save a tool, agent or connection the user may not pick. The chat page saves
+    // later changes through the hub, by the same rule.
     private async Task<List<string>> GetValidA2AConnectionIdsAsync(IEnumerable<string> selectedIds)
     {
-        var allIds = (await _a2aConnectionCatalog.GetAllAsync())
-            .Select(connection => connection.ItemId)
-            .ToHashSet(StringComparer.Ordinal);
-
-        return (selectedIds ?? [])
-                    .Where(id => !string.IsNullOrWhiteSpace(id) && allIds.Contains(id))
-
-                    .Distinct(StringComparer.Ordinal)
-                    .ToList();
+        return [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+            HttpContext.RequestServices.GetServices<IAIConnectionSelectionFilter>(),
+            AIConnectionSelectionTypes.A2A,
+            savedConnectionIds: null,
+            selectedIds,
+            HttpContext.RequestAborted)];
     }
 
     private async Task<List<string>> GetValidMcpConnectionIdsAsync(IEnumerable<string> selectedIds)
     {
-        var allIds = (await _mcpConnectionCatalog.GetAllAsync())
-            .Select(c => c.ItemId)
-            .ToHashSet(StringComparer.Ordinal);
-
-        return (selectedIds ?? [])
-                    .Where(id => !string.IsNullOrWhiteSpace(id) && allIds.Contains(id))
-
-                    .Distinct(StringComparer.Ordinal)
-                    .ToList();
+        return [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+            HttpContext.RequestServices.GetServices<IAIConnectionSelectionFilter>(),
+            AIConnectionSelectionTypes.Mcp,
+            savedConnectionIds: null,
+            selectedIds,
+            HttpContext.RequestAborted)];
     }
 
     private async Task<List<string>> GetValidToolNamesAsync(IEnumerable<string> selectedNames)
     {
-        // Reject any persisted tool name the current user is not authorized to select, so a tampered
-        // form post cannot save a listable tool the caller lacks access to. This complements the
-        // runtime check performed when a Chat Interaction actually sends a message.
-        var validToolNames = await SelectableToolAccessFilter.GetAuthorizedSelectableToolNamesAsync(_toolOptions, _toolAccessEvaluator, User);
-
-        return (selectedNames ?? [])
-            .Where(name => !string.IsNullOrWhiteSpace(name) && validToolNames.Contains(name))
-
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return [.. await AIToolPickerSelection.ApplyToolNamesAsync(
+            _toolOptions,
+            _toolAccessEvaluator,
+            User,
+            savedToolNames: null,
+            selectedNames,
+            HttpContext.RequestAborted)];
     }
 
     private async Task<List<string>> GetValidToolInstanceNamesAsync(IEnumerable<string> selectedNames)
@@ -868,17 +863,7 @@ public sealed class ChatInteractionController : Controller
     {
         var agentProfiles = await _profileManager.GetAsync(AIProfileType.Agent);
 
-        var allNames = agentProfiles
-            .Where(profile => profile.IsUserSelectableAgent())
-            .Select(p => p.Name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return (selectedNames ?? [])
-                    .Where(name => !string.IsNullOrWhiteSpace(name) && allNames.Contains(name))
-
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+        return [.. AIToolPickerSelection.ApplyAgentNames(agentProfiles, savedAgentNames: null, selectedNames)];
     }
 
     private async Task UploadDocumentsAsync(ChatInteraction interaction, List<IFormFile> files)
