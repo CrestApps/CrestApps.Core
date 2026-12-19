@@ -74,7 +74,6 @@ However, some scenarios require a different execution model:
 
 - **GitHub Copilot subscribers** want to use their existing Copilot subscription without managing API keys.
 - **GitHub OAuth flows** delegate authentication and model access to GitHub, requiring a dedicated SDK integration.
-- **The Copilot SDK** handles MCP tool invocation natively, eliminating duplication with the framework's own MCP pipeline.
 - **BYOK (Bring Your Own Key)** mode lets tenant admins configure any OpenAI-compatible provider while still using the Copilot SDK's session management and streaming.
 
 The Copilot orchestrator addresses all of these by wrapping the GitHub Copilot Extensions SDK behind the same `IOrchestrator` interface.
@@ -95,7 +94,15 @@ When a host exposes admin editors for AI profiles, templates, or chat interactio
 
 ### GitHub OAuth Mode
 
-Users authenticate through a standard GitHub OAuth flow. The framework exchanges the authorization code for an access token and refresh token, then stores them encrypted via `ICopilotCredentialStore`. Each user's Copilot subscription determines which models are available.
+Users authenticate through a standard GitHub OAuth flow. The framework exchanges the authorization code for an access token and stores it encrypted via `ICopilotCredentialStore`. No refresh token and no expiry are stored, and nothing refreshes the token: when it stops working, the user connects their GitHub account again. Each user's Copilot subscription determines which models are available.
+
+An administrator can also connect a GitHub account to an AI profile: its encrypted token is stored in the profile's `CopilotSessionMetadata.ProtectedAccessToken`. Each run picks its token this way:
+
+1. The profile's token, when it has one, for every caller.
+2. Otherwise the token of the person the run acts as (`IUserAccessor.User`, the principal its tools run as), read from `ICopilotCredentialStore`. A run under a service identity (workflows, post-session processing, an API key client mapped to one) or as a visitor never uses a person's token, even one whose principal carries a signed-in user's claims: it signs in only with the profile's token.
+3. Otherwise the run is refused before the Copilot runtime starts, and the chat gets this answer: "Copilot is not signed in to GitHub for this request, so it cannot run. Connect your GitHub account to Copilot, or ask an administrator to connect a GitHub account to this AI profile." The refusal is logged at Warning and counted as a failure of type `MissingGitHubToken`.
+
+The runtime never signs in with the GitHub login of the account the site runs as (`UseLoggedInUser` is always `false`), and no GitHub token in the site's environment reaches it (see [Isolation from the host](#isolation-from-the-host)).
 
 ### BYOK (API Key) Mode
 
@@ -203,9 +210,9 @@ public interface ICopilotCredentialStore
 
 ### What the Host Must Do
 
-1. **Encrypt at rest** — Store the `CopilotProtectedCredential` fields (access token, refresh token) using your platform's data protection mechanism (e.g., ASP.NET Core Data Protection API).
+1. **Encrypt at rest** — The `CopilotProtectedCredential` fields arrive already protected with ASP.NET Core Data Protection; store them as they are, in a store only the site can read.
 2. **Scope to user** — Credentials are keyed by `userId`. Multi-tenant hosts should also scope by tenant.
-3. **Handle expiry** — The `GitHubOAuthService` calls `GetProtectedCredentialAsync` to check for a valid token before each request. If the token is expired, it uses the refresh token automatically.
+3. **Return what was saved** — The orchestrator calls `GetProtectedCredentialAsync` for the person a run acts as when the profile has no token of its own, and uses the stored access token as it is. It does not check `ExpiresAt` or refresh the token, and `ExchangeCodeForTokenAsync` leaves `ProtectedRefreshToken` and `ExpiresAt` empty.
 
 ### Example Implementation
 
@@ -280,10 +287,10 @@ The `GitHubOAuthService` manages the full GitHub OAuth lifecycle. It is register
 | Method | Description |
 |--------|-------------|
 | `GetAuthorizationUrl(callbackUrl, returnUrl)` | Builds the GitHub OAuth authorization URL with the configured `ClientId` and `Scopes` |
-| `ExchangeCodeForTokenAsync(code, userId)` | Exchanges the authorization code for access/refresh tokens and stores them via `ICopilotCredentialStore` |
+| `ExchangeCodeForTokenAsync(code, userId)` | Exchanges the authorization code for an access token and stores it, encrypted, via `ICopilotCredentialStore` |
 | `GetCredentialAsync(userId)` | Returns credential metadata (expiry, username) without decrypting the token |
-| `GetValidAccessTokenAsync(userId)` | Returns a decrypted, valid access token — refreshes automatically if expired |
-| `ListModelsAsync(userId)` | Lists Copilot models available to the authenticated user |
+| `GetValidAccessTokenAsync(userId)` | Returns the user's decrypted access token, or `null` when none is stored or it cannot be decrypted. It does not refresh the token |
+| `ListModelsAsync(userId)` | Lists Copilot models available to the authenticated user. The runtime it starts is isolated from the host like a session's (see [Isolation from the host](#isolation-from-the-host)) |
 | `IsAuthenticatedAsync(userId)` | Returns `true` if the user has a stored, non-expired credential |
 | `DisconnectAsync(userId)` | Clears the stored credential for the user |
 
@@ -368,22 +375,31 @@ BYOK mode does **not** require an `ICopilotCredentialStore` implementation. The 
 public sealed class CopilotSessionMetadata
 {
     public string CopilotModel { get; set; }
-    public bool IsAllowAll { get; set; } = true;
+
+    [JsonPropertyName("AllowAllPermissions")]
+    public bool IsAllowAll { get; set; }
+
     public string GitHubUsername { get; set; }
     public string ProtectedAccessToken { get; set; }
     public string ProtectedRefreshToken { get; set; }
     public DateTime? ExpiresAt { get; set; }
+    public CopilotReasoningEffort ReasoningEffort { get; set; }
 }
 ```
 
 | Property | Description |
 |----------|-------------|
 | `CopilotModel` | The model identifier to use for this session (e.g., `"gpt-4o"`, `"claude-sonnet-4"`) |
-| `IsAllowAll` | When `true`, all available tools are included in the session |
-| `GitHubUsername` | The GitHub username of the authenticated user (OAuth mode only) |
-| `ProtectedAccessToken` | Encrypted access token for the session (OAuth mode only) |
-| `ProtectedRefreshToken` | Encrypted refresh token for the session (OAuth mode only) |
-| `ExpiresAt` | Token expiration timestamp (OAuth mode only) |
+| `IsAllowAll` | When `true`, the session approves every permission request it makes (the CLI's `--allow-all`). Defaults to `false`: the session approves calls of the tools the orchestrator handed over and denies every other request, because no person is there to answer it. Honored only on an `AIProfile`, which an administrator configures; ignored on a `ChatInteraction`, whose user cannot turn it on. Stored as `AllowAllPermissions` |
+| `GitHubUsername` | The GitHub username of the account whose token is stored on the profile (OAuth mode only) |
+| `ProtectedAccessToken` | The encrypted GitHub access token of the profile (OAuth mode only). When set, every run of the profile signs in with it, whoever the caller is |
+| `ProtectedRefreshToken` | Not used: no refresh token is stored or used |
+| `ExpiresAt` | Not read by the orchestrator |
+| `ReasoningEffort` | The reasoning effort level for the session |
+
+:::warning Recipes and stored JSON use `AllowAllPermissions`
+The property is serialized as `AllowAllPermissions`, not `IsAllowAll`. A recipe, a migration or any JSON written by hand sets `"AllowAllPermissions": true`. Earlier versions stored it as `IsAllowAll` and turned it on by default, so that key is no longer read: an administrator turns allow-all on again where it is wanted.
+:::
 
 ## Execution Flow
 
@@ -391,7 +407,7 @@ The `CopilotOrchestrator` follows this pipeline when `ExecuteStreamingAsync` is 
 
 ### 1. Build Tools
 
-Tools are loaded from `IToolRegistry`, which merges tools from all registered `IToolRegistryProvider` instances (system tools, profile tools, agent tools). **MCP tools are excluded** because the Copilot SDK handles MCP natively.
+Tools are loaded from `IToolRegistry`, which merges tools from all registered `IToolRegistryProvider` instances (system tools, profile tools, agent tools) and keeps the ones the [access gate](../core/tools.md#tool-access-control) offers to the caller. A request with `DisableTools` set on the orchestration or the completion context gets no tools. **MCP tool entries are left out** of the tools handed to the session: the session reaches MCP servers only through the `mcp_invoke` system tool (see [Describe MCP Servers](#5-describe-mcp-servers)). The rest go through `IToolMaterializer`, as in the default orchestrator, which wraps each tool in its access check and prepares the tools that require an approval: this orchestrator cannot pause for one, so such a tool does not run unless the profile lets it run without asking.
 
 ### 2. Wrap Tools for DI
 
@@ -404,20 +420,36 @@ A `SessionConfig` is assembled with:
 - **Streaming** enabled
 - **Model** from `CopilotSessionMetadata.CopilotModel` or `CopilotOptions.DefaultModel`
 - **Tools** from the wrapped tool list
+- **Tool filters** that keep the session to those tools: `AvailableTools` allows only the tools the orchestrator hands over (`custom:*`), and `ExcludedTools` excludes every built-in tool of the Copilot runtime (`builtin:*`) and every MCP tool the runtime would discover on its own (`mcp:*`)
+- **Permission handler** that approves a call of a tool the orchestrator handed over (the tool checks its own access rule and approval before it runs) and denies every other request, unless the profile sets `IsAllowAll`. Each denied request is logged at warning level with its kind and tool name, so a tool the runtime names differently from the one handed over shows up in the log
 - **System message** from the orchestration context
+
+:::warning
+The Copilot runtime comes with built-in tools that act on the machine it runs on: a shell, file reads and writes, web fetch and more. Run in a web application, they would run in the site's process for any chat user. The orchestrator therefore never makes them available, whatever `IsAllowAll` says.
+:::
 
 ### 4. Configure Provider
 
 - **BYOK mode**: The provider type, base URL, and API key are set on the session config from `CopilotOptions`.
-- **OAuth mode**: A valid GitHub access token is resolved via `GitHubOAuthService.GetValidAccessTokenAsync()`.
+- **OAuth mode**: The GitHub access token is the profile's, or else the stored token of the person the run acts as; a service identity or a visitor gets only the profile's. Without one, the run is refused here and the runtime never starts (see [GitHub OAuth Mode](#github-oauth-mode)).
 
-### 5. Configure MCP Servers
+### 5. Describe MCP Servers
 
-If MCP server connections are present in the orchestration context, they are passed to the Copilot SDK's session configuration. The SDK manages MCP tool discovery and invocation directly.
+If MCP server connections are present in the orchestration context, their names are added to the system message. Their endpoints, commands and arguments are never written there. The connections are not configured on the Copilot session itself: the session reaches them through the `mcp_invoke` system tool, which is limited to the connections and tools the request selected.
 
 ### 6. Create Client and Session
 
-A `CopilotClient` and `Session` are created using the GitHub Copilot Extensions SDK with the assembled configuration.
+A `CopilotClient` and `Session` are created using the GitHub Copilot Extensions SDK with the assembled configuration, isolated from the host as described below.
+
+#### Isolation from the host
+
+Every Copilot runtime the orchestrator starts, for a session or for listing models, is kept apart from the site and from other requests:
+
+- **Server mode.** The client runs in the SDK's `CopilotClientMode.Empty` mode. Custom instructions, file hooks, custom agents, skills, plugins, config discovery, git context and the cross-session store are never loaded from the host or the organization, and the session skips embedding retrieval, whose cache a runtime shares across its sessions.
+- **A folder per request.** Each request gets a new, empty folder with a random `crestapps-copilot-*` name directly under the temporary folder, created in one step that fails if the name exists and readable only by the account the site runs as. It is the runtime's base directory (`COPILOT_HOME`) and working directory, and it is deleted afterwards (a folder that cannot be deleted is left behind and logged).
+- **A separate process over stdio.** The runtime always runs as a child process over stdio. The `COPILOT_SDK_DEFAULT_CONNECTION=inprocess` environment variable has no effect: the in-process transport would share one runtime, one `COPILOT_HOME`, one token and the site's whole environment across the users of the site.
+- **An allow-listed environment.** The runtime process does not inherit the site's environment. It gets only these variables of the host, with their values: `PATH`, `TEMP`, `TMP`, `TMPDIR`, `LANG` and every `LC_*` variable; the Windows variables `SystemRoot`, `windir`, `SystemDrive`, `ComSpec` and `PATHEXT`; `COPILOT_CLI_PATH`; `GH_HOST`; and the proxy and certificate settings `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `no_proxy`, `ALL_PROXY`, `all_proxy`, `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` point at the request's folder. The SDK adds the token it is given and `COPILOT_HOME`. No other variable reaches the runtime, so `GITHUB_TOKEN`, `GH_TOKEN`, `COPILOT_GITHUB_TOKEN`, `NODE_OPTIONS` and the site's other secrets never do.
+- **Only the token it is given.** `UseLoggedInUser` is always `false`, so the runtime never signs in with stored Copilot tokens or the `gh` CLI login of the account the site runs as.
 
 ### 7. Execute Streaming
 
@@ -430,11 +462,14 @@ The session is executed and streaming updates are yielded back through the `IAsy
                │
                ▼
 ┌──────────────────────────────────────────────────┐
-│  1. IToolRegistry → Load tools (exclude MCP)     │
+│  1. IToolRegistry → Load offered tools           │
+│     (MCP tools only through mcp_invoke)          │
 │  2. Wrap in ServiceInjectedAIFunction            │
 │  3. Build SessionConfig (model, tools, system)   │
+│     (custom:* only; builtin:*, mcp:* excluded)   │
 │  4. Configure provider (BYOK) or OAuth token     │
-│  5. Attach MCP servers (SDK-managed)             │
+│     (no token in OAuth mode → refused)           │
+│  5. Name MCP servers in the system message       │
 │  6. Create CopilotClient + Session               │
 │  7. Execute streaming → yield updates            │
 └──────────────────────────────────────────────────┘
@@ -446,13 +481,12 @@ The Copilot orchestrator handles MCP differently from the [default orchestrator]
 
 | Aspect | Default Orchestrator | Copilot Orchestrator |
 |--------|---------------------|---------------------|
-| **MCP tool discovery** | Framework resolves MCP tools via `IMcpClientManager` | Copilot SDK discovers MCP tools natively |
-| **MCP tool invocation** | Framework invokes MCP tools through the tool registry | Copilot SDK invokes MCP tools directly |
-| **Tool registry** | MCP tools appear in `IToolRegistry` | MCP tools are **excluded** from `IToolRegistry` |
-| **MCP server config** | Managed by framework | Passed to Copilot SDK session config |
+| **MCP tool discovery** | Framework resolves MCP tools through `McpToolRegistryProvider` | The model finds them through the `mcp_invoke` system tool |
+| **MCP tool invocation** | Framework invokes MCP tools through the tool registry | Through `mcp_invoke`; MCP tools the runtime discovers itself are excluded |
+| **Tool registry** | MCP tools appear in `IToolRegistry` | MCP tools are **excluded** from the tools handed to the session |
+| **MCP server config** | Managed by framework | Only the connection names are written in the system message |
 
 This means:
 
-- MCP tools registered through the framework still work — they are passed to the SDK as server configurations.
-- You do **not** need to change MCP server registrations. The orchestrator translates them automatically.
-- Tool access is governed by the AI Profile configuration (the tools and MCP connections its author selected), not by a per-user check at completion time.
+- The Copilot orchestrator reaches MCP servers only through `mcp_invoke`, never through MCP servers of its own.
+- The AI Profile configuration decides which tools and MCP connections a request could use; the access gate keeps the ones its caller may use, and checks each call again.

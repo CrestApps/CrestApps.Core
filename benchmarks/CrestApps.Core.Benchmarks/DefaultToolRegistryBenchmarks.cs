@@ -60,6 +60,7 @@ public class DefaultToolRegistrySearchBenchmarks
             providers,
             Options.Create(options),
             tokenizer,
+            new OpenToolAccessGate(),
             NullLogger<DefaultToolRegistry>.Instance);
 
         var legacyResult = _legacyRegistry
@@ -155,6 +156,7 @@ public class DefaultToolRegistrySearchBenchmarks
                 },
             };
 
+            entry.AccessSubject = OpenToolAccessGate.Subject(entry.Name);
             entries.Add(entry);
         }
 
@@ -221,6 +223,7 @@ public class DefaultToolRegistryDependencyBenchmarks
             providers,
             Options.Create(options),
             tokenizer,
+            new OpenToolAccessGate(),
             NullLogger<DefaultToolRegistry>.Instance);
 
         var legacyResult = _legacyRegistry.GetAllAsync(_legacyContext).GetAwaiter().GetResult();
@@ -390,6 +393,7 @@ public class DefaultToolRegistryDependencyBenchmarks
             Name = name,
             Description = $"Executes the {name} benchmark operation.",
             Source = ToolRegistryEntrySource.Local,
+            AccessSubject = OpenToolAccessGate.Subject(name),
         };
     }
 
@@ -751,4 +755,26 @@ internal sealed class EmptyTextTokenizer : ITextTokenizer
     {
         return [];
     }
+}
+
+/// <summary>
+/// Offers every benchmark tool, which is open to every caller, so the registry measures its own work.
+/// </summary>
+internal sealed class OpenToolAccessGate : IAIToolAccessGate
+{
+    /// <summary>
+    /// Creates the subject of a benchmark tool, which every caller may use.
+    /// </summary>
+    /// <param name="name">The name of the tool.</param>
+    /// <returns>The subject.</returns>
+    public static AIToolAccessSubject Subject(string name)
+        => AIToolAccessSubject.Create(AIToolAccessSubjectType.ToolInstance, name, "benchmark", AIToolAccessRule.AnonymousSafe);
+
+    /// <inheritdoc />
+    public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+        => ValueTask.FromResult(true);
+
+    /// <inheritdoc />
+    public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, Microsoft.Extensions.AI.AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+        => ValueTask.FromResult(AIToolAccessDecision.Allow());
 }

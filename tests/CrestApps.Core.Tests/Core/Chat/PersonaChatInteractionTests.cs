@@ -59,7 +59,7 @@ public sealed class PersonaChatInteractionTests
             .Setup(resolver => resolver.ResolveAsync(It.IsAny<ExtensibleEntity>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(persona);
 
-        var interactionHandler = new ChatInteractionCompletionContextBuilderHandler(Mock.Of<ITemplateService>());
+        var interactionHandler = new ChatInteractionCompletionContextBuilderHandler(Mock.Of<ITemplateService>(), []);
         var personaHandler = new AIPersonaCompletionContextBuilderHandler(personaResolver.Object);
         var interaction = new ChatInteraction
         {

@@ -70,20 +70,50 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                     continue;
                 }
 
-                foreach (var skill in agentCard.Skills)
+                // Skills whose names are the same once they are made valid (compared ignoring case, as tool names are
+                // matched) are all left out: which one the model would get must not depend on the order the remote
+                // agent lists them in.
+                var named = agentCard.Skills
+                    .Select(skill => (Skill: skill, Name: SanitizeToolName(skill?.Id ?? skill?.Name ?? connection.DisplayText)))
+                    .Where(pair => pair.Skill is not null && pair.Name is not null)
+                    .ToList();
+                var nameCounts = named
+                    .GroupBy(pair => pair.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+
+                foreach (var (skill, skillName) in named)
                 {
-                    var skillName = SanitizeToolName(skill.Id ?? skill.Name ?? connection.DisplayText);
+                    if (nameCounts[skillName] > 1)
+                    {
+                        _logger.LogWarning(
+                            "The skill '{SkillName}' of A2A connection '{ConnectionId}' is not offered because another skill of the agent has the same name.",
+                            skillName,
+                            connectionId);
+
+                        continue;
+                    }
+
                     var capturedConnectionId = connectionId;
+
+                    // The remote agent wrote the description: it is cut to a length so it cannot crowd out the prompt.
+                    var description = RemoteToolText.Limit(skill.Description ?? agentCard.Description);
+                    var subject = connection.CreateAccessSubject(skillName);
 
                     entries.Add(new ToolRegistryEntry
                     {
                         Id = $"a2a:{connectionId}:{skillName}",
                         Name = skillName,
-                        Description = skill.Description ?? agentCard.Description,
+                        Description = description,
                         Source = ToolRegistryEntrySource.A2AAgent,
                         SourceId = connectionId,
+                        Kind = subject.Kind,
+                        RequiresApproval = subject.RequiresApproval,
+
+                        // An administrator's "always ask" on the connection is a floor no approval policy lowers.
+                        ApprovalFloor = subject.ApprovalFloor,
+                        AccessSubject = subject,
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
-                            new A2AAgentProxyTool(skillName, skill.Description ?? agentCard.Description, connection.Endpoint, capturedConnectionId)),
+                            new A2AAgentProxyTool(skillName, description, connection.Endpoint, capturedConnectionId)),
                     });
                 }
             }
@@ -97,17 +127,25 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
     }
 
     /// <summary>
-    /// Replaces characters that are not valid in tool identifiers.
+    /// Replaces each character that is not an ASCII letter, an ASCII digit or an underscore with an underscore. Letters
+    /// and digits of other alphabets are replaced too, so a skill cannot take a name that only looks like another tool's.
     /// </summary>
     /// <param name="name">The tool name.</param>
-    /// <returns>The original name when valid; otherwise, a sanitized name.</returns>
+    /// <returns>
+    /// The original name when valid; otherwise, a sanitized name, or <see langword="null"/> when there is no name.
+    /// </returns>
     private static string SanitizeToolName(string name)
     {
+        if (string.IsNullOrEmpty(name))
+        {
+            return null;
+        }
+
         for (var i = 0; i < name.Length; i++)
         {
             var c = name[i];
 
-            if (char.IsLetterOrDigit(c) || c == '_')
+            if (char.IsAsciiLetterOrDigit(c) || c == '_')
             {
                 continue;
             }
@@ -118,7 +156,7 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                 {
                     var character = value[j];
 
-                    if (char.IsLetterOrDigit(character) || character == '_')
+                    if (char.IsAsciiLetterOrDigit(character) || character == '_')
                     {
                         sanitized[j] = character;
                     }

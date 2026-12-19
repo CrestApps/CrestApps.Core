@@ -41,9 +41,37 @@ public static class HttpApiRequestToolServiceCollectionExtensions
             // parameter editor for instances built from it.
             entry.Parameters = HttpApiRequestParameterBindings.CreateCapabilities();
 
+            // A request leaves the site with stored credentials, so it reaches the outside world at least, and a DELETE
+            // destroys data. Nobody may open an instance to anyone unless the host allows it here, on purpose.
+            entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.External,
+                MinimumKindResolver = GetMinimumKind,
+                AllowsAnyone = false,
+            };
+
             configure?.Invoke(entry);
         });
 
         return builder;
+    }
+
+    /// <summary>
+    /// Gets the kind an HTTP API request instance is at least, from its HTTP method: <see cref="AIToolKind.Destructive"/>
+    /// for <c>DELETE</c>, otherwise <see cref="AIToolKind.External"/> (a request that changes data, such as <c>POST</c>,
+    /// <c>PUT</c> or <c>PATCH</c>, also writes, and <see cref="AIToolKind.External"/> ranks above
+    /// <see cref="AIToolKind.Write"/>).
+    /// </summary>
+    /// <param name="instance">The instance.</param>
+    /// <returns>The kind.</returns>
+    public static AIToolKind GetMinimumKind(AIToolInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+
+        var method = instance.GetOrCreate<HttpApiRequestToolSettings>().HttpMethod;
+
+        return string.Equals(method?.Trim(), "DELETE", StringComparison.OrdinalIgnoreCase)
+            ? AIToolKind.Destructive
+            : AIToolKind.External;
     }
 }

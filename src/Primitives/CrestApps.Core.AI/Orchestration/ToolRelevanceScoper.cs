@@ -106,35 +106,7 @@ public sealed class ToolRelevanceScoper
                 title += ' ' + tool.Description;
             }
 
-            var toolTokens = _tokenizer.Tokenize(title);
-
-            if (toolTokens.Count == 0)
-            {
-                scored.Add((tool, 0));
-                continue;
-            }
-
-            var matchCount = 0;
-
-            foreach (var scoringToken in scoringTokens)
-            {
-                if (toolTokens.Contains(scoringToken))
-                {
-                    matchCount++;
-                }
-            }
-
-            if (matchCount == 0)
-            {
-                scored.Add((tool, 0));
-                continue;
-            }
-
-            // Max of forward and reverse ratios: forward measures how much of the text the tool covers, reverse
-            // how much of the tool the text covers. Either alone under-ranks short tool names or long texts.
-            var forwardScore = (double)matchCount / scoringTokens.Count;
-            var reverseScore = (double)matchCount / toolTokens.Count;
-            scored.Add((tool, Math.Max(forwardScore, reverseScore)));
+            scored.Add((tool, Score(scoringTokens, _tokenizer.Tokenize(title))));
         }
 
         var scoped = scored
@@ -161,5 +133,72 @@ public sealed class ToolRelevanceScoper
         }
 
         return scoped;
+    }
+
+    /// <summary>
+    /// Ranks the given tools by relevance to <paramref name="query"/>, the way tool search does, without resolving the
+    /// tool registry again. Use it to search the tools a request already handed to the model.
+    /// </summary>
+    /// <param name="query">The text to rank the tools against.</param>
+    /// <param name="topK">The most tools to return.</param>
+    /// <param name="tools">The tools to rank.</param>
+    /// <returns>The <paramref name="topK"/> most relevant tools, most relevant first; empty when the query is empty.</returns>
+    public IReadOnlyList<ToolRegistryEntry> Search(string query, int topK, IEnumerable<ToolRegistryEntry> tools)
+    {
+        ArgumentNullException.ThrowIfNull(tools);
+
+        if (string.IsNullOrWhiteSpace(query) || topK <= 0)
+        {
+            return [];
+        }
+
+        var queryTokens = _tokenizer.Tokenize(query);
+
+        if (queryTokens.Count == 0)
+        {
+            return tools.Take(topK).ToList();
+        }
+
+        return tools
+            .Select(tool => (Entry: tool, Score: Score(queryTokens, _tokenizer.Tokenize(tool.Name + " " + (tool.Description ?? string.Empty)))))
+            .OrderByDescending(s => s.Score)
+            .Take(topK)
+            .Select(s => s.Entry)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Scores how relevant a tool is to a text: the larger of how much of the text the tool covers and how much of the
+    /// tool the text covers. Either alone under-ranks short tool names or long texts.
+    /// </summary>
+    /// <param name="textTokens">The tokens of the text.</param>
+    /// <param name="toolTokens">The tokens of the tool's name and description.</param>
+    /// <returns>A score from 0 (no token in common) to 1.</returns>
+    internal static double Score(HashSet<string> textTokens, HashSet<string> toolTokens)
+    {
+        if (textTokens.Count == 0 || toolTokens.Count == 0)
+        {
+            return 0;
+        }
+
+        var matchCount = 0;
+
+        foreach (var token in textTokens)
+        {
+            if (toolTokens.Contains(token))
+            {
+                matchCount++;
+            }
+        }
+
+        if (matchCount == 0)
+        {
+            return 0;
+        }
+
+        var forwardScore = (double)matchCount / textTokens.Count;
+        var reverseScore = (double)matchCount / toolTokens.Count;
+
+        return Math.Max(forwardScore, reverseScore);
     }
 }

@@ -109,14 +109,16 @@ The MVC sample host does this in `Views/Shared/_WebMcp.cshtml`, and the Blazor s
 
 | Property | Default | What it does |
 | --- | --- | --- |
-| `ExposeAllTools` | `false` | Gives every selectable tool and tool instance, except the tools registered as destructive or security tools and the tools that require an approval. System tools and hidden tools are never given. |
-| `Tools` | empty | The tool and tool instance names given, matched without regard to case. A tool is also matched by one of its [aliases](../core/tools.md#renaming-a-tool). When `ExposeAllTools` is `true`, the list only decides which destructive and security tools, and which tools that require an approval, are given. |
+| `ExposeAllTools` | `false` | Gives every selectable tool instance and every selectable tool that declares a kind, except destructive and security tools. A tool that requires an approval is never given. System tools and hidden tools are never given. |
+| `Tools` | empty | The tool and tool instance names given, matched without regard to case. A tool is also matched by one of its [aliases](../core/tools.md#renaming-a-tool). When `ExposeAllTools` is `true`, the list only decides which destructive and security tools, and which tools without a kind, are given. |
 
-A tool registered with `.AsDestructive()` or `.AsSecurity()` (see [Tool Kinds](../core/tools.md#tool-kinds)) is given only when `Tools` names it, so `ExposeAllTools` never hands such a tool to every browser agent. A browser agent cannot be asked to approve a call either, so the same holds for a tool that requires an approval (`.RequireApproval()`, or `.AsExternal()` without `.RequireApproval(false)`); once named, it runs without one. Tools registered without a kind and without `.RequireApproval()` are given by `ExposeAllTools` as before. Each tool in the list the endpoint returns has a `kind` value (`read`, `write`, `destructive`, `external` or `security`) when its registration sets one.
+A tool registered with `.AsDestructive()` or `.AsSecurity()` (see [Tool Kinds](../core/tools.md#tool-kinds)) is given only when `Tools` names it, so `ExposeAllTools` never hands such a tool to every browser agent. A browser agent cannot be asked to approve a call, so a tool that requires an approval (`.RequireApproval()`, or `.AsExternal()` without `.RequireApproval(false)`) is never given, even when `Tools` names it. A tool registered without a kind is given only when `Tools` names it, because nothing says what it does. These are the rules of the [MCP server](./server.md) too (`AIToolExposureExtensions.IsExposedToDirectClients`). A tool that declares no [access rule](../core/tools.md#tools-that-declare-no-rule) is never given. Each tool in the list the endpoint returns has a `kind` value (`read`, `write`, `destructive`, `external` or `security`) when its registration sets one.
 
 The sample hosts edit these on their settings page, in the **WebMCP** card, and store them with `SiteSettingsConfigureStoredOptions<WebMcpOptions>`. That page stores an empty `Tools` list while **Give all tools** is ticked; to give a destructive or security tool from it, untick the box and pick the tools by name.
 
-A tool is listed and callable for a user only when it is selectable, `WebMcpOptions` allows it, and `IAIToolAccessEvaluator` authorizes it for that user. The same tool catalog (`AddCoreAITool<T>()`) and tool instances the rest of the AI services use are the source; WebMCP adds no tools of its own.
+A [tool instance](../core/tool-instances.md#who-may-call-an-instance) follows the same rules as on the MCP server: the settings name it or expose every tool of a kind they may, it needs no approval (an HTTP API request instance needs one by default, so it is never given), and the gate offers it to the user. Its `kind` is its effective kind, and each call checks the user's access again. An instance that fails any of these is not found.
+
+A tool is listed and callable for a user only when it is selectable, `WebMcpOptions` allows it, and the [access gate](../core/tools.md#tool-access-control) offers it to that user; each call runs only when the gate allows that call. `IAIToolAccessEvaluator`, which decides what a user may pick in an editor, is not asked: WebMCP saves no choice of tools, it calls them for the user as a chat does, so each tool's access rule decides. The same tool catalog (`AddCoreAITool<T>()`) and tool instances the rest of the AI services use are the source; WebMCP adds no tools of its own.
 
 ### Who may use them
 
@@ -135,7 +137,7 @@ builder.Services.AddSingleton<IWebMcpAccessEvaluator, AdministratorsOnlyWebMcpAc
 | `GET {prefix}/tools` | Lists the tools the user may call: `{ "tools": [{ "name", "title", "description", "inputSchema" }] }` | `401` when not signed in, `403` when `IWebMcpAccessEvaluator` refuses |
 | `POST {prefix}/tools/{name}/invoke` | Calls a tool with the JSON object in the body, inside an `AIInvocationScope`, and answers an MCP-style result: `{ "content": [{ "type": "text", "text" }], "isError" }` | `401`, `403`, `400` without a valid antiforgery token in the request header or when the body is not a JSON object or is larger than 256 KB, `404` when the tool is not listed for the user |
 
-A tool that throws answers `isError: true` with a generic message; the exception goes to the log only. A tool the user may not call answers `404` whatever the reason, so the endpoint does not tell which tools exist.
+A tool that throws answers `isError: true` with a generic message; the exception goes to the log only. A call the tool refuses, for example because its access rule denies the user, answers `isError: true` with the tool's refusal. A tool the user may not call answers `404` whatever the reason, so the endpoint does not tell which tools exist.
 
 ### The page script
 
@@ -242,6 +244,8 @@ Every other tool, including one a third-party script registered, one from a fram
 
 WebMCP names may contain `.`, which AI providers do not accept in function names. The model sees each tool under a function name: characters other than letters, digits, `_` and `-` become `_`, and a name longer than 64 characters keeps its start and ends with a short hash. `store.add_to_cart` is offered as `store_add_to_cart`, and the tab still runs `store.add_to_cart`. `WebMcpPageToolValidator.ToFunctionName` does the mapping.
 
+A page tool whose function name is that of a tool of the application is never offered, whether or not the caller may use that tool: a page cannot stand in for a tool of the application. The limits on page tools are `AIClientToolLimits`, shared with AG-UI frontend tools.
+
 ### Annotations
 
 The chat honors the annotations the page sets:
@@ -281,7 +285,7 @@ Both sample hosts have a **WebMCP Playground** page (`/webmcp/playground`) for c
 ## Security
 
 - Nothing is given by default: you select the tools, and only signed-in users get the script.
-- The server checks the user, `IWebMcpAccessEvaluator`, `WebMcpOptions` and `IAIToolAccessEvaluator` on every list and every call. The script's list only decides what is registered in the browser.
+- The server checks the user, `IWebMcpAccessEvaluator`, `WebMcpOptions` and the access gate on every list and every call. `IAIToolAccessEvaluator` is not asked: restrict a tool with its access rule. The script's list only decides what is registered in the browser.
 - Calls need the antiforgery token, so another site cannot make the user's browser call a tool.
 - A browser agent acts as the signed-in user. Give agents only the tools you would let the user run, and prefer read-only tools.
 - Page tools never leave the site, and filling in a form does not save it, so the user reviews what an agent changes. The agent submits a form only with `page_submit_form`, which waits for the user's approval. A field in no form may be saved as soon as it changes, so the agent changes it only with `page_set_live_field`, which waits for the user's approval. Mark fields an agent must not read or change with `data-webmcp-ignore`.

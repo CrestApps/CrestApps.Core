@@ -209,6 +209,69 @@ public sealed class MyChatInteractionHandler : CatalogEntryHandlerBase<ChatInter
 }
 ```
 
+### `IAIConnectionSelectionFilter`
+
+A chat interaction's user picks the MCP and A2A connections it uses. The ids the client sends are not trusted: when the
+settings are saved, a posted id is added only when the filters keep it (see
+[Saving a picker's selection](#saving-a-pickers-selection)), and the stored ones are filtered again each time a
+completion context is built, so a made-up id, or one of a connection deleted since, never reaches the tools.
+
+The MCP and A2A client features each register a filter that keeps the connections that exist. When a feature is off, or
+no filter handles a kind of connection, no id of that kind is kept. Register your own filter to restrict the selection
+further, for example by the current user:
+
+```csharp
+public sealed class MyMcpConnectionFilter : IAIConnectionSelectionFilter
+{
+    private readonly IUserAccessor _userAccessor;
+
+    public MyMcpConnectionFilter(IUserAccessor userAccessor)
+    {
+        _userAccessor = userAccessor;
+    }
+
+    public string ConnectionType => AIConnectionSelectionTypes.Mcp;
+
+    public ValueTask<IReadOnlyCollection<string>> FilterAsync(
+        IReadOnlyCollection<string> connectionIds,
+        CancellationToken cancellationToken = default)
+    {
+        var allowed = connectionIds
+            .Where(id => MayUse(_userAccessor.User, id))
+            .ToArray();
+
+        return ValueTask.FromResult<IReadOnlyCollection<string>>(allowed);
+    }
+}
+
+services.TryAddEnumerable(ServiceDescriptor.Scoped<IAIConnectionSelectionFilter, MyMcpConnectionFilter>());
+```
+
+Every filter of a kind runs; an id is kept only when all of them keep it.
+
+### Saving a picker's selection
+
+`AIToolPickerSelection` (in `CrestApps.Core.AI`, namespace `CrestApps.Core.AI.Tooling`) applies what a user posts from a
+picker of tools, agents or connections to what is already saved, by one rule. `ChatInteractionHubBase.SaveSettings` uses
+it, and so do the pages of the MVC and Blazor sample hosts that create a chat interaction (a new interaction has nothing
+saved, so only what the user may pick is kept).
+
+The posted selection replaces the saved one only for the values the user may pick. A value the user may not pick keeps
+its saved state: it stays when it was saved, whether or not it was posted, and it is never added. A user can neither add a
+value they may not pick, by posting its name, nor remove one that someone with more access chose, by saving a picker that
+does not show it. The access gate still decides each offer and call when the interaction runs.
+
+| Method | What the user may pick |
+| --- | --- |
+| `ApplyToolNamesAsync` | A registered, selectable tool that `IAIToolAccessEvaluator` lets the user pick, by its name or an alias that carries access. Names saved or posted under an alias are stored under the tool's current name. Without an evaluator, no tool is pickable: the saved tools are kept and none is added |
+| `ApplyAgentNames` | A user-selectable agent (`IsUserSelectableAgent()`), the agents the pickers list |
+| `ApplyConnectionIdsAsync` | A connection every `IAIConnectionSelectionFilter` of its kind keeps; none when no filter handles the kind |
+| `Apply` | Whatever the given `isPickable` function accepts, for a picker of your own |
+
+The result keeps the saved values in their saved order, followed by the newly picked values in their posted order, without
+empty values or duplicates. The hub reads the saved selection before any `IChatInteractionSettingsHandler` runs, so a
+handler that changes the selection cannot change what is kept.
+
 ### Chat document authorization
 
 The shared document endpoints use standard ASP.NET Core resource authorization through `IAuthorizationService`.

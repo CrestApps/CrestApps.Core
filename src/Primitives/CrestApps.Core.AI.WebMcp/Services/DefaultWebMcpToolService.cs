@@ -11,15 +11,20 @@ using Microsoft.Extensions.Options;
 namespace CrestApps.Core.AI.WebMcp.Services;
 
 /// <summary>
-/// Lists and calls the AI tools a user may give to browser agents, from the same tool catalog, tool instances and
-/// per-tool permission the rest of the AI services use.
+/// Lists and calls the AI tools a user may give to browser agents, from the same tool catalog and tool instances the rest
+/// of the AI services use. As for the MCP server, <see cref="IAIToolAccessGate"/> alone decides at run time: a tool is
+/// listed when the gate offers it to the user, and each call runs only when the gate allows that call. A call of a tool
+/// that is not listed is not found.
 /// </summary>
+/// <remarks>
+/// The rules for picking a tool in an editor (<see cref="IAIToolAccessEvaluator"/>) do not apply here: WebMCP does not
+/// save a choice of tools, it calls them for the user, as a chat does.
+/// </remarks>
 public sealed class DefaultWebMcpToolService : IWebMcpToolService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly AIToolDefinitionOptions _toolDefinitions;
     private readonly IOptionsMonitor<WebMcpOptions> _options;
-    private readonly IAIToolAccessEvaluator _toolAccessEvaluator;
     private readonly ILogger _logger;
 
     /// <summary>
@@ -28,19 +33,16 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
     /// <param name="serviceProvider">The request services, which resolve the tools and are given to them.</param>
     /// <param name="toolDefinitions">The registered AI tool definitions.</param>
     /// <param name="options">The WebMCP options.</param>
-    /// <param name="toolAccessEvaluator">The evaluator of the per-tool permission.</param>
     /// <param name="logger">The logger.</param>
     public DefaultWebMcpToolService(
         IServiceProvider serviceProvider,
         IOptions<AIToolDefinitionOptions> toolDefinitions,
         IOptionsMonitor<WebMcpOptions> options,
-        IAIToolAccessEvaluator toolAccessEvaluator,
         ILogger<DefaultWebMcpToolService> logger)
     {
         _serviceProvider = serviceProvider;
         _toolDefinitions = toolDefinitions.Value;
         _options = options;
-        _toolAccessEvaluator = toolAccessEvaluator;
         _logger = logger;
     }
 
@@ -49,7 +51,17 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
     {
         ArgumentNullException.ThrowIfNull(user);
 
-        var tools = await ResolveToolsAsync(user, cancellationToken);
+        var denied = new List<AIToolAccessSubject>();
+        var tools = await ResolveToolsAsync(user, denied, cancellationToken);
+
+        // The tools the user may not use are audited in one entry for the request.
+        await AIToolAuditor.RecordOfferDenialsAsync(
+            _serviceProvider,
+            AIToolCaller.FromPrincipal(user),
+            denied.Select(subject => subject.Name).ToList(),
+            _logger,
+            cancellationToken,
+            AIToolCallPath.WebMcp);
 
         return tools
             .Select(tool => tool.Descriptor)
@@ -70,11 +82,28 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             return WebMcpToolInvocationResult.NotFound();
         }
 
-        var tools = await ResolveToolsAsync(user, cancellationToken);
+        var denied = new List<AIToolAccessSubject>();
+        var tools = await ResolveToolsAsync(user, denied, cancellationToken);
         var tool = tools.FirstOrDefault(candidate => string.Equals(candidate.Descriptor.Name, name, StringComparison.Ordinal));
 
         if (tool.Function is null)
         {
+            // A call of a tool the user may not use is audited; a call of a name nothing exposes is not.
+            var refused = denied.FirstOrDefault(subject => string.Equals(subject.Name, name, StringComparison.Ordinal));
+
+            if (refused is not null)
+            {
+                await AIToolAuditor.RecordCallAsync(
+                    _serviceProvider,
+                    refused,
+                    AIToolCaller.FromPrincipal(user),
+                    AIToolAuditOutcome.Denied,
+                    "not_offered",
+                    null,
+                    _logger,
+                    cancellationToken);
+            }
+
             return WebMcpToolInvocationResult.NotFound();
         }
 
@@ -95,10 +124,15 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         {
             // A WebMCP call stands in for a top-level completion, so it opens the invocation scope tools expect.
             using var invocationScope = AIInvocationScope.Begin();
+            using var callPath = AIToolCallPath.Begin(AIToolCallPath.WebMcp);
 
-            var result = await AIToolInvocation.InvokeAsync(tool.Function, functionArguments, "webmcp", cancellationToken);
+            var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(tool.Function, functionArguments, "webmcp", cancellationToken);
+            var text = WebMcpToolResultFormatter.Format(outcome.Result);
 
-            return WebMcpToolInvocationResult.Success(WebMcpToolResultFormatter.Format(result));
+            // A call the tool refused, such as one its access rule denied, is an error to the agent, not a result.
+            return outcome.Failed
+                ? WebMcpToolInvocationResult.Failure(text)
+                : WebMcpToolInvocationResult.Success(text);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -114,22 +148,32 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
 
     private async Task<List<(WebMcpToolDescriptor Descriptor, AIFunction Function)>> ResolveToolsAsync(
         ClaimsPrincipal user,
+        List<AIToolAccessSubject> denied,
         CancellationToken cancellationToken)
     {
         var options = _options.CurrentValue;
         var namedTools = BuildAllowList(options.Tools);
-        var allowList = options.ExposeAllTools
-            ? null
-            : namedTools;
         var tools = new List<(WebMcpToolDescriptor Descriptor, AIFunction Function)>();
         var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        var caller = AIToolCaller.FromPrincipal(user);
 
         foreach (var (key, definition) in _toolDefinitions.Tools)
         {
+            // A tool that declares no rule would refuse every call, and a tool the gate does not offer to the user would
+            // refuse their calls, so neither is given. A tool registered in code checks each call itself.
             if (!definition.IsSelectable() ||
-                !IsToolGiven(options.ExposeAllTools, namedTools, key, definition) ||
-                !await _toolAccessEvaluator.IsAuthorizedAsync(user, key, definition))
+                definition.AccessRule is null ||
+                !definition.IsExposedToDirectClients(key, options.ExposeAllTools, namedTools))
             {
+                continue;
+            }
+
+            var definitionSubject = AIToolAccessSubject.ForDefinition(definition);
+
+            if (!await IsOfferedAsync(definitionSubject, caller, cancellationToken))
+            {
+                denied.Add(definitionSubject);
+
                 continue;
             }
 
@@ -150,8 +194,9 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         }
 
         var instanceCatalog = _serviceProvider.GetService<INamedCatalog<AIToolInstance>>();
+        var aiOptions = _serviceProvider.GetService<IOptions<AIOptions>>()?.Value;
 
-        if (instanceCatalog is null)
+        if (instanceCatalog is null || aiOptions is null)
         {
             return tools;
         }
@@ -164,10 +209,32 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             }
 
             var functionName = instance.GetFunctionName();
+            AIToolInstanceEffectiveAccess access;
+            AIToolAccessSubject subject;
 
-            if (!IsAllowed(allowList, functionName, instance.Name) ||
-                !await _toolAccessEvaluator.IsAuthorizedAsync(user, functionName))
+            try
             {
+                access = aiOptions.GetEffectiveAccess(instance);
+                subject = aiOptions.CreateToolInstanceSubject(instance, functionName);
+            }
+            catch (Exception ex)
+            {
+                // A source whose rules cannot be read for one instance leaves that instance out, not the whole list.
+                _logger.LogError(ex, "The access rules of the AI tool instance '{InstanceName}' could not be read, so it is not exposed.", instance.Name);
+
+                continue;
+            }
+            // The same rules as the MCP server: the settings expose it, it needs no approval (nobody can approve a page
+            // agent's call), the instance is exposed to WebMCP, and the gate offers it to the user.
+            if (!access.IsExposedToDirectClients(options.ExposeAllTools, namedTools, functionName, instance.Name))
+            {
+                continue;
+            }
+
+            if (!await IsOfferedAsync(subject, caller, cancellationToken))
+            {
+                denied.Add(subject);
+
                 continue;
             }
 
@@ -178,10 +245,29 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
                 continue;
             }
 
-            tools.Add((CreateDescriptor(function, instance.Name, instance.Description), function));
+            var descriptor = CreateDescriptor(function, instance.Name, instance.Description);
+
+            descriptor.Kind = access.Kind == AIToolKind.Unspecified
+                ? null
+                : access.Kind.ToString().ToLowerInvariant();
+
+            // The call checks the user's access again, as a call from a chat does.
+            tools.Add((descriptor, function.WithAccessCheck(subject, _logger)));
         }
 
         return tools;
+    }
+
+    private async ValueTask<bool> IsOfferedAsync(AIToolAccessSubject subject, AIToolCaller caller, CancellationToken cancellationToken)
+    {
+        var gate = _serviceProvider.GetService<IAIToolAccessGate>();
+
+        if (gate is null)
+        {
+            return subject.Rule?.IsAnonymousSafe == true;
+        }
+
+        return await gate.CanOfferAsync(subject, caller, cancellationToken);
     }
 
     private AIFunction CreateFunction(string key)
@@ -242,46 +328,5 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         }
 
         return allowList;
-    }
-
-    /// <summary>
-    /// Determines whether a code-registered tool is given to browser agents: when the settings name it (by its name
-    /// or by one of its aliases), or when every tool is given and the tool is not a destructive or security tool and
-    /// does not require an approval. A browser agent calls the tool directly and cannot be asked for an approval, so a
-    /// tool that requires one is given only when the settings name it.
-    /// </summary>
-    /// <param name="exposeAll">Whether every tool is given.</param>
-    /// <param name="namedTools">The names the settings list.</param>
-    /// <param name="name">The name the tool is registered under.</param>
-    /// <param name="definition">The definition of the tool.</param>
-    /// <returns><see langword="true"/> when the tool is given.</returns>
-    private static bool IsToolGiven(bool exposeAll, HashSet<string> namedTools, string name, AIToolDefinitionEntry definition)
-    {
-        if (namedTools.Contains(name) || definition.IsNamedIn(namedTools))
-        {
-            return true;
-        }
-
-        return exposeAll &&
-            definition.Kind.IsExposedWithAllTools() &&
-            !definition.RequiresApproval;
-    }
-
-    private static bool IsAllowed(HashSet<string> allowList, params string[] candidates)
-    {
-        if (allowList is null)
-        {
-            return true;
-        }
-
-        foreach (var candidate in candidates)
-        {
-            if (!string.IsNullOrEmpty(candidate) && allowList.Contains(candidate))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

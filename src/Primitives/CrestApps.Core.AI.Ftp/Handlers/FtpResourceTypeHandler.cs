@@ -47,6 +47,12 @@ public sealed class FtpResourceTypeHandler : RemoteFileResourceHandlerBase<FtpCo
     protected override string TransportName => "FTP";
 
     /// <inheritdoc />
+    protected override string GetRootPath(FtpConnectionMetadata metadata)
+    {
+        return metadata?.RootPath;
+    }
+
+    /// <inheritdoc />
     protected override long? GetMaxResourceBytes(FtpConnectionMetadata metadata)
     {
         return metadata.MaxResourceBytes;

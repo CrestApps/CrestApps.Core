@@ -11,6 +11,12 @@ public sealed class SftpConnectionMetadata
     public string Host { get; set; }
 
     /// <summary>
+    /// Gets or sets the folder on the server the resource reads under, such as <c>/public/reports</c>. A request can
+    /// never read outside it. Empty is the server's root.
+    /// </summary>
+    public string RootPath { get; set; }
+
+    /// <summary>
     /// Gets or sets the port.
     /// </summary>
     public int? Port { get; set; }

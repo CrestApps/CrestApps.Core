@@ -71,6 +71,24 @@ public static class AIToolInvocation
     /// <returns>The tool's result, unchanged.</returns>
     public static async ValueTask<object> InvokeAsync(AIFunction function, AIFunctionArguments arguments, string toolSource, CancellationToken cancellationToken = default)
     {
+        var outcome = await InvokeWithOutcomeAsync(function, arguments, toolSource, cancellationToken);
+
+        return outcome.Result;
+    }
+
+    /// <summary>
+    /// Invokes a tool the same way as <see cref="InvokeAsync(AIFunction, AIFunctionArguments, string, CancellationToken)"/>,
+    /// and also says whether the tool reported a failure with <see cref="ReportFailure"/>, as a tool does when it
+    /// refuses a call or hands its error back as its result. A caller that answers a client directly, such as the MCP
+    /// server, uses it to mark that answer as an error.
+    /// </summary>
+    /// <param name="function">The tool to invoke.</param>
+    /// <param name="arguments">The arguments the caller passed to it.</param>
+    /// <param name="toolSource">The bounded <see cref="AITelemetry.ToolSourceTag"/> value, such as <c>mcp_server</c>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The tool's result, unchanged, and whether the tool reported a failure.</returns>
+    public static async ValueTask<AIToolInvocationOutcome> InvokeWithOutcomeAsync(AIFunction function, AIFunctionArguments arguments, string toolSource, CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(function);
         ArgumentException.ThrowIfNullOrEmpty(toolSource);
 
@@ -94,7 +112,7 @@ public static class AIToolInvocation
                 activity?.SetStatus(ActivityStatusCode.Error);
             }
 
-            return result;
+            return new AIToolInvocationOutcome(result, failure.Value);
         }
         catch (Exception ex)
         {
@@ -109,6 +127,36 @@ public static class AIToolInvocation
                 Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds,
                 new KeyValuePair<string, object>(AITelemetry.ToolSourceTag, toolSource),
                 new KeyValuePair<string, object>(CrestAppsTelemetry.OutcomeTag, outcome));
+        }
+    }
+
+    /// <summary>
+    /// Runs a call with a failure mark of its own, so the caller learns whether this call reported a failure. A failure
+    /// is also passed on to the mark of the invocation around it.
+    /// </summary>
+    /// <param name="invoke">The call.</param>
+    /// <returns>The result of the call and whether it reported a failure.</returns>
+    internal static async ValueTask<(object Result, bool Failed)> InvokeTrackingFailureAsync(Func<ValueTask<object>> invoke)
+    {
+        var previous = _failure.Value;
+        var failure = new StrongBox<bool>();
+
+        _failure.Value = failure;
+
+        try
+        {
+            var result = await invoke();
+
+            return (result, failure.Value);
+        }
+        finally
+        {
+            _failure.Value = previous;
+
+            if (failure.Value && previous is not null)
+            {
+                previous.Value = true;
+            }
         }
     }
 

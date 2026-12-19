@@ -71,4 +71,44 @@ public sealed class McpServerOptions
     /// <see cref="Tools"/>, nor made directly callable by being listed here.
     /// </remarks>
     public IList<string> Agents { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets a value indicating whether every prompt is exposed. Off by default: a prompt is exposed only when
+    /// it is named in <see cref="Prompts"/> or this is on. A prompt stored in the catalog must also let the client in
+    /// (its <see cref="McpCapabilityAccessMetadata"/>).
+    /// </summary>
+    public bool ExposeAllPrompts { get; set; }
+
+    /// <summary>
+    /// Gets or sets the names of the prompts exposed when <see cref="ExposeAllPrompts"/> is off.
+    /// </summary>
+    public IList<string> Prompts { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets a value indicating whether every resource and resource template is exposed. Off by default: a
+    /// resource is exposed only when its name, URI or catalog id is named in <see cref="Resources"/> or this is on. A
+    /// resource stored in the catalog must also let the client in (its <see cref="McpCapabilityAccessMetadata"/>).
+    /// </summary>
+    public bool ExposeAllResources { get; set; }
+
+    /// <summary>
+    /// Gets or sets the names, URIs or catalog ids of the resources exposed when <see cref="ExposeAllResources"/> is off.
+    /// </summary>
+    public IList<string> Resources { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the origins (such as <c>https://app.example.com</c>) a browser may call the MCP server from. A request
+    /// without an <c>Origin</c> header (a client that is not a browser) is let through; a request from the server's own
+    /// origin is let through only under a host in <see cref="AllowedHosts"/> or a loopback name; any other origin is
+    /// refused. See <see cref="McpOriginCheck"/>.
+    /// </summary>
+    public IList<string> AllowedOrigins { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the host names the MCP server answers to, besides loopback names (patterns such as
+    /// <c>*.example.com</c> are allowed). Once any host is listed here or in ASP.NET Core host filtering, a request
+    /// under another <c>Host</c> is refused, which stops DNS rebinding. A browser calling the server from its own origin
+    /// needs its host listed here (or in host filtering) unless it is a loopback name.
+    /// </summary>
+    public IList<string> AllowedHosts { get; set; } = [];
 }

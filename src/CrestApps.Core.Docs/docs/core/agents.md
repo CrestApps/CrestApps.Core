@@ -111,6 +111,20 @@ agent.Put(new AgentMetadata { Availability = AgentAvailability.AlwaysAvailable }
 
 `AlwaysAvailable` agents are **hidden from the user-facing agent selection list** (they are included automatically, so there is nothing to select), yet they remain discoverable and invocable — including through the A2A host — like any other agent.
 
+### Who may call an agent
+
+An agent profile says who may call it in `AIAgentAccessMetadata` (stored in `Properties`): `Callers` is `Default`, `Anyone`, `SignedInUsers` or `Permissions` (any of the names in `Permissions`, which the application's `IAIToolPermissionResolver` resolves). A profile saved without it needs its **default permission**: the resolver's `ResolveDefaultAsync` for an `AgentProfile` resource. Orchard Core maps it to `AccessAIAgent` with the agent's name, that is the agent's own `Access AI agent - {name}` permission. A host that maps no default lets nobody call such an agent.
+
+The gate checks the rule:
+
+- when the agent is offered, whether it is ticked on the profile or always available, and when the system prompt lists it;
+- when it is called (`AgentProxyTool`), whatever path reached it: a profile chat, the MCP server or an A2A host. A caller who may not call it gets the same answer as for a missing agent;
+- in the A2A discovery tools (`listAvailableAgents`, `findAgentForTask`).
+
+An agent is of kind `External` (open world for MCP clients): it runs its own tools, which can reach anything. It needs no approval of its own, because each of its tools is offered, checked and approved for the same caller when the agent calls it. An agent that names tools, none of which its caller may use, and that has no data source, documents, MCP or A2A connections, could do nothing for that caller: it is not offered to them. An agent that names no tools is offered as before.
+
+An agent defined in code (`AddAIAgent`) takes its rule from `AIAgentDefinition.Callers` and `Permissions`; the default needs its default permission too.
+
 ### Tool-capable agents (controlled recursion)
 
 By default a sub-agent runs as a single isolated completion with **tools disabled** (see [Recursion Prevention](#recursion-prevention)). Set `AllowToolInvocation` to let an agent run its own tools:
@@ -125,7 +139,7 @@ agent.Put(new AgentMetadata
 
 The MVC and Blazor sample hosts set it from the agent profile editor's Capabilities tab: an agent saved with at least one tool, tool instance, MCP connection or A2A connection picked gets `AllowToolInvocation = true`, and one saved with none gets `false`.
 
-When a tool-capable agent is invoked, `AgentProxyTool` runs it through the orchestrator so its configured tools are available. A recursion-depth guard (`AIInvocationContext.AgentInvocationDepth`) suppresses nested agents, so an agent can never invoke another agent — bounding recursion to a single level. This is how the system [Tabular Data Agent](./ai-documents.md#tabular-files) runs its SQL tools, and the system [Presentation Agent](./ai-documents.md#presentations-and-the-presentation-agent) its PowerPoint tools.
+When a tool-capable agent is invoked, `AgentProxyTool` runs it through the orchestrator so its configured tools are available. The agent's run goes through the same tool registry as the request that called it, for the same caller: an agent never gets a tool its caller may not use, and the agent is itself offered only when the [access gate](./tools.md#tool-access-control) offers it. A recursion-depth guard (`AIInvocationContext.AgentInvocationDepth`) suppresses nested agents, so an agent can never invoke another agent — bounding recursion to a single level. This is how the system [Tabular Data Agent](./ai-documents.md#tabular-files) runs its SQL tools, and the system [Presentation Agent](./ai-documents.md#presentations-and-the-presentation-agent) its PowerPoint tools.
 
 ### An agent keeps all its tools while it runs
 
@@ -146,8 +160,9 @@ stored agents made in an editor, [agents defined with `AddAIAgent`](#agents-defi
 - **A name stored before its tool was renamed** is resolved to the tool's current name first, the name the tool
   registry offers it under.
 - **Only names are kept in scope.** A tool the tool registry does not return for the agent, such as one that is not
-  registered, is never added. Keeping a tool in scope grants no access: `DefaultToolMaterializer` still checks access
-  when it turns the scoped tools into tools for the model.
+  registered, is never added. Keeping a tool in scope grants no access: the tool registry only returns the tools the
+  [access gate](./tools.md#tool-access-control) offers to the caller, and the materializer wraps each one in the
+  access check.
 - Tool instances, MCP connections and A2A connections the agent picks are scoped as before.
 
 Keep an agent's tools to what its job needs: each tool's definition is sent with every request the agent makes.
@@ -329,7 +344,10 @@ The `Names` array maps to agent profile names. At orchestration time, the `Agent
 
 `AlwaysAvailable` agents do **not** need to be listed here — they are included automatically regardless of `AgentInvocationMetadata`.
 
-An agent is never offered to itself. `AICompletionContext.RunningAgentName` names the agent profile the context was built for, and `AgentToolRegistryProvider`, the system message enrichment and the A2A `listAvailableAgents` and `findAgentForTask` tools all leave that agent out through the `IsRunningAgent()` extension, even when it is `AlwaysAvailable` or its own `AgentInvocationMetadata` lists it. Inside a sub-agent, which never calls other agents, the two A2A tools list no local agent at all.
+`AgentOfferExtensions.OffersAgent(context, agent)` decides whether a request offers an agent, and `AgentToolRegistryProvider` and the A2A `listAvailableAgents` and `findAgentForTask` tools all use it. It offers an agent that has a name and a description and is `AlwaysAvailable` or named in `AICompletionContext.AgentNames`, except:
+
+- the agent the context was built for (`AICompletionContext.RunningAgentName`, checked with the `IsRunningAgent()` extension), so an agent is never offered to itself, even when it is `AlwaysAvailable` or its own `AgentInvocationMetadata` lists it. The system message enrichment leaves it out the same way
+- any agent inside a sub-agent (`OffersAgents()` is `false` while `AIInvocationContext.AgentInvocationDepth` is above zero), so an agent never calls another agent
 
 ## Agent Execution Flow
 

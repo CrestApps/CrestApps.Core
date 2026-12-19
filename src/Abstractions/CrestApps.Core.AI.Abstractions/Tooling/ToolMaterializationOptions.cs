@@ -8,24 +8,24 @@ namespace CrestApps.Core.AI.Tooling;
 public sealed class ToolMaterializationOptions
 {
     /// <summary>
-    /// Gets the default options: no per-user access enforcement. This matches AI Session / profile-driven
-    /// requests, where the profile is the authorization boundary (including realtime sessions).
+    /// Gets the default options: the caller cannot ask a person for an approval and no approval policy applies. Which
+    /// tools are offered is decided for the caller of the request by <see cref="IAIToolAccessGate"/>, whatever the
+    /// options.
     /// </summary>
     public static ToolMaterializationOptions Default { get; } = new();
 
     /// <summary>
-    /// Gets a value indicating whether each listable (user-selectable) tool is checked against
-    /// <see cref="IAIToolAccessEvaluator"/> for <see cref="User"/>. Used for Chat Interaction requests,
-    /// where a caller-persisted tool selection must be re-verified at send time. System and
-    /// hidden/dependency tools are never checked.
+    /// Gets a value that is no longer read. Every entry is offered only when <see cref="IAIToolAccessGate"/> offers it to
+    /// the caller of the request, for every kind of request.
     /// </summary>
+    [Obsolete("Every request is checked: the materializer offers an entry only when IAIToolAccessGate offers it to the caller. This value is ignored.")]
     public bool EnforceListableAccess { get; init; }
 
     /// <summary>
-    /// Gets the principal to authorize when <see cref="EnforceListableAccess"/> is <see langword="true"/>.
-    /// A <see langword="null"/> principal means there is no caller (e.g., a background task), so the
-    /// request is treated as trusted server-side and no check is applied.
+    /// Gets a value that is no longer read. The caller of the request comes from <see cref="CrestApps.Core.Security.IUserAccessor"/>,
+    /// and a <see langword="null"/> principal is a visitor.
     /// </summary>
+    [Obsolete("The caller comes from IUserAccessor; background work sets it with IUserAccessor.BeginScope. This value is ignored.")]
     public ClaimsPrincipal User { get; init; }
 
     /// <summary>

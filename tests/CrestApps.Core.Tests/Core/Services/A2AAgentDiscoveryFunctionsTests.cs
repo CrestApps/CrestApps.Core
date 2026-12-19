@@ -7,6 +7,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Speech;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,24 +19,59 @@ namespace CrestApps.Core.Tests.Core.Services;
 
 public sealed class A2AAgentDiscoveryFunctionsTests
 {
-    [Fact]
-    public async Task ListAvailableAgents_NoAgentRunning_ListsEveryAgent()
-    {
-        using var scope = AIInvocationScope.Begin();
-        scope.Context.CompletionContext = new AICompletionContext();
+    private const string RemoteConnection = "remote-connection";
 
-        var result = await new ListAvailableAgentsFunction().InvokeAsync(CreateArguments(), TestContext.Current.CancellationToken);
+    [Fact]
+    public async Task ListAvailableAgents_ListsTheAgentsTheRequestOffers()
+    {
+        var arguments = CreateArguments(offered: new AICompletionContext { AgentNames = ["research-agent", "email-agent"] });
+
+        var result = await new ListAvailableAgentsFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
 
         Assert.Equal(["research-agent", "email-agent"], ReadIds(result));
     }
 
     [Fact]
+    public async Task ListAvailableAgents_LeavesOutAgentsAndConnectionsTheRequestDidNotSelect()
+    {
+        // The ambient context of a caller that selected everything does not widen what the tool was offered for.
+        using var scope = AIInvocationScope.Begin();
+        scope.Context.CompletionContext = new AICompletionContext
+        {
+            AgentNames = ["research-agent", "email-agent"],
+            A2AConnectionIds = [RemoteConnection],
+        };
+
+        var arguments = CreateArguments(CreateRemoteCard(), new AICompletionContext { AgentNames = ["email-agent"] });
+
+        var result = await new ListAvailableAgentsFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["email-agent"], ReadIds(result));
+    }
+
+    [Fact]
+    public async Task DiscoveryTools_WithoutAnOfferedRequest_TellOfNothing()
+    {
+        var arguments = CreateArguments(CreateRemoteCard());
+        arguments["taskDescription"] = "research summaries";
+
+        var listed = await new ListAvailableAgentsFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+        var found = await new FindAgentForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal("No agents are currently available.", listed);
+        Assert.Equal("No agents were found matching the given task description.", found);
+    }
+
+    [Fact]
     public async Task ListAvailableAgents_AgentRunDirectly_LeavesItselfOut()
     {
-        using var scope = AIInvocationScope.Begin();
-        scope.Context.CompletionContext = new AICompletionContext { RunningAgentName = "Research-Agent" };
+        var arguments = CreateArguments(offered: new AICompletionContext
+        {
+            RunningAgentName = "Research-Agent",
+            AgentNames = ["research-agent", "email-agent"],
+        });
 
-        var result = await new ListAvailableAgentsFunction().InvokeAsync(CreateArguments(), TestContext.Current.CancellationToken);
+        var result = await new ListAvailableAgentsFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
 
         Assert.Equal(["email-agent"], ReadIds(result));
     }
@@ -43,10 +79,11 @@ public sealed class A2AAgentDiscoveryFunctionsTests
     [Fact]
     public async Task FindAgentForTask_AgentRunDirectly_NeverSuggestsItself()
     {
-        using var scope = AIInvocationScope.Begin();
-        scope.Context.CompletionContext = new AICompletionContext { RunningAgentName = "research-agent" };
-
-        var arguments = CreateArguments();
+        var arguments = CreateArguments(offered: new AICompletionContext
+        {
+            RunningAgentName = "research-agent",
+            AgentNames = ["research-agent", "email-agent"],
+        });
         arguments["taskDescription"] = "research summaries";
 
         var result = await new FindAgentForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
@@ -58,12 +95,15 @@ public sealed class A2AAgentDiscoveryFunctionsTests
     public async Task ListAvailableAgents_InsideSubAgent_ListsOnlyRemoteAgents()
     {
         using var scope = AIInvocationScope.Begin();
-
-        // Inside a sub-agent run the completion context is still the caller's.
-        scope.Context.CompletionContext = new AICompletionContext { RunningAgentName = "email-agent" };
         scope.Context.AgentInvocationDepth = 1;
 
-        var result = await new ListAvailableAgentsFunction().InvokeAsync(CreateArguments(CreateRemoteCard()), TestContext.Current.CancellationToken);
+        var arguments = CreateArguments(CreateRemoteCard(), new AICompletionContext
+        {
+            AgentNames = ["research-agent"],
+            A2AConnectionIds = [RemoteConnection],
+        });
+
+        var result = await new ListAvailableAgentsFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
 
         Assert.Equal(["remote-agent"], ReadIds(result));
     }
@@ -72,12 +112,13 @@ public sealed class A2AAgentDiscoveryFunctionsTests
     public async Task FindAgentForTask_InsideSubAgent_SuggestsOnlyRemoteAgents()
     {
         using var scope = AIInvocationScope.Begin();
-
-        // Inside a sub-agent run the completion context is still the caller's.
-        scope.Context.CompletionContext = new AICompletionContext { RunningAgentName = "email-agent" };
         scope.Context.AgentInvocationDepth = 1;
 
-        var arguments = CreateArguments(CreateRemoteCard());
+        var arguments = CreateArguments(CreateRemoteCard(), new AICompletionContext
+        {
+            AgentNames = ["research-agent"],
+            A2AConnectionIds = [RemoteConnection],
+        });
         arguments["taskDescription"] = "research summaries";
 
         var result = await new FindAgentForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
@@ -85,7 +126,79 @@ public sealed class A2AAgentDiscoveryFunctionsTests
         Assert.Equal(["remote-agent"], ReadIds(result));
     }
 
-    private static AIFunctionArguments CreateArguments(AgentCard remoteCard = null)
+    [Fact]
+    public async Task FindToolsForTask_SearchesOnlyTheToolsTheRequestHandedToTheModel()
+    {
+        var offered = new AICompletionContext { A2AConnectionIds = [RemoteConnection] };
+        var translate = CreateToolEntry("translate_text", "Translates text into another language.");
+        var deniedTranslate = CreateToolEntry("translate_secret_files", "Translates the secret files.");
+
+        // The request scoped both, and the materializer left out the second (the caller may not use it).
+        offered.SetOfferedToolEntries([translate, deniedTranslate], [AIFunctionFactory.Create(() => "ok", "translate_text")]);
+        var propertiesBefore = offered.AdditionalProperties.Keys.ToArray();
+
+        // The registry is never resolved again: a strict mock fails any call.
+        var registry = new Mock<IToolRegistry>(MockBehavior.Strict);
+        var arguments = CreateToolSearchArguments(registry.Object, offered);
+
+        var result = await new FindToolsForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["translate_text"], ReadNames(result));
+        Assert.Equal(propertiesBefore, offered.AdditionalProperties.Keys.ToArray());
+    }
+
+    [Fact]
+    public async Task FindToolsForTask_ARequestThatRecordedNoOfferedTools_FindsNothing()
+    {
+        var registry = new Mock<IToolRegistry>(MockBehavior.Strict);
+        var arguments = CreateToolSearchArguments(registry.Object, new AICompletionContext { A2AConnectionIds = [RemoteConnection] });
+
+        var result = await new FindToolsForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal("No tools were found matching the given task description.", Assert.IsType<string>(result));
+    }
+
+    private static AIFunctionArguments CreateToolSearchArguments(IToolRegistry registry, AICompletionContext offered)
+    {
+        var tokenizer = new Mock<ITextTokenizer>();
+        tokenizer
+            .Setup(t => t.Tokenize(It.IsAny<string>()))
+            .Returns((string text) => text.ToLowerInvariant().Split([' ', '.', '_'], StringSplitOptions.RemoveEmptyEntries).ToHashSet());
+
+        var arguments = new AIFunctionArguments
+        {
+            Services = new ServiceCollection()
+                .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
+                .AddSingleton(registry)
+                .AddSingleton(new ToolRelevanceScoper(tokenizer.Object, new DefaultOrchestratorOptions()))
+                .BuildServiceProvider(),
+            ["taskDescription"] = "translate",
+        };
+        arguments.SetOfferedCompletionContext(offered);
+
+        return arguments;
+    }
+
+    private static ToolRegistryEntry CreateToolEntry(string name, string description)
+    {
+        return new ToolRegistryEntry
+        {
+            Id = name,
+            Name = name,
+            Description = description,
+            Source = ToolRegistryEntrySource.Local,
+            CreateAsync = _ => ValueTask.FromResult<AITool>(AIFunctionFactory.Create(() => "ok", name)),
+        };
+    }
+
+    private static string[] ReadNames(object result)
+    {
+        using var document = JsonDocument.Parse(Assert.IsType<string>(result));
+
+        return [.. document.RootElement.EnumerateArray().Select(tool => tool.GetProperty("name").GetString())];
+    }
+
+    private static AIFunctionArguments CreateArguments(AgentCard remoteCard = null, AICompletionContext offered = null)
     {
         var profileManager = new Mock<IAIProfileManager>();
         profileManager
@@ -98,15 +211,18 @@ public sealed class A2AAgentDiscoveryFunctionsTests
 
         var remoteConnection = new A2AConnection
         {
-            ItemId = "remote-connection",
+            ItemId = RemoteConnection,
             DisplayText = "Remote host",
             Endpoint = "https://example.com",
         };
 
+        remoteConnection.Put(new A2AConnectionAccessMetadata { Callers = AIToolCallers.Anyone });
+
         var connectionStore = new Mock<ICatalog<A2AConnection>>();
         connectionStore
-            .Setup(store => store.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(remoteCard is null ? [] : [remoteConnection]);
+            .Setup(store => store.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<string> ids, CancellationToken _) =>
+                remoteCard is not null && ids.Contains(RemoteConnection) ? [remoteConnection] : []);
 
         var agentCardCache = new Mock<IA2AAgentCardCacheService>();
         agentCardCache
@@ -126,12 +242,19 @@ public sealed class A2AAgentDiscoveryFunctionsTests
             .AddSingleton(tokenizer.Object)
             .BuildServiceProvider();
 
-        return new AIFunctionArguments { Services = services };
+        var arguments = new AIFunctionArguments { Services = services };
+
+        if (offered is not null)
+        {
+            arguments.SetOfferedCompletionContext(offered);
+        }
+
+        return arguments;
     }
 
     private static AIProfile CreateAgent(string name, string description)
     {
-        return new AIProfile
+        var agent = new AIProfile
         {
             ItemId = $"{name}-id",
             Name = name,
@@ -139,6 +262,10 @@ public sealed class A2AAgentDiscoveryFunctionsTests
             Description = description,
             Type = AIProfileType.Agent,
         };
+
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+
+        return agent;
     }
 
     private static AgentCard CreateRemoteCard()

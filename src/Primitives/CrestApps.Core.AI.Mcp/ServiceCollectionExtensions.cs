@@ -1,4 +1,5 @@
 using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Mcp.Functions;
 using CrestApps.Core.AI.Mcp.Handlers;
 using CrestApps.Core.AI.Mcp.Models;
@@ -41,6 +42,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IMcpCapabilityEmbeddingCacheProvider, InMemoryMcpCapabilityEmbeddingCacheProvider>();
         services.TryAddScoped<IMcpServerMetadataCacheProvider, DefaultMcpServerMetadataProvider>();
         services.TryAddScoped<IMcpCapabilityResolver, DefaultMcpCapabilityResolver>();
+        services.TryAddScoped<IMcpToolPinService, DefaultMcpToolPinService>();
+        services.TryAddSingleton<McpUnsavedToolPins>();
 
         services.AddOptions<McpCapabilityResolverOptions>();
         services.AddOptions<McpMetadataCacheOptions>();
@@ -61,6 +64,7 @@ public static class ServiceCollectionExtensions
         services.AddCoreCredentialReader();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IMcpClientTransportProvider, SseClientTransportProvider>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<ICatalogEntryHandler<McpConnection>, SseMcpConnectionSettingsHandler>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<ICatalogEntryHandler<McpConnection>, McpConnectionAccessCatalogHandler>());
 
         services.Configure<McpClientAIOptions>(options =>
         {
@@ -120,7 +124,12 @@ public static class ServiceCollectionExtensions
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAICompletionContextBuilderHandler, McpAICompletionContextBuilderHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IToolRegistryProvider, McpToolRegistryProvider>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>());
+
+        // The tool reaches only the MCP connections selected for the request it runs in, so it is offered only when
+        // the request has some, and it refuses any other connection when it is called.
         services.AddCoreAITool<McpInvokeFunction>(McpInvokeFunction.FunctionName)
+            .WithPurpose(AIToolPurposes.McpInvoke)
             .AnonymousSafe();
 
         return services;

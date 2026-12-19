@@ -21,9 +21,22 @@ public static class McpToolResultMapper
     /// <returns>The call result.</returns>
     public static CallToolResult ToCallToolResult(object result)
     {
+        return ToCallToolResult(result, isError: false);
+    }
+
+    /// <summary>
+    /// Maps a tool result to a call result, marked as an error when the tool did not do what it was asked, such as a
+    /// call it refused.
+    /// </summary>
+    /// <param name="result">Whatever the tool returned.</param>
+    /// <param name="isError">Whether the result reports an error rather than the work the tool was asked for.</param>
+    /// <returns>The call result.</returns>
+    public static CallToolResult ToCallToolResult(object result, bool isError)
+    {
         return new CallToolResult
         {
             Content = ToContentBlocks(result),
+            IsError = isError ? true : null,
         };
     }
 

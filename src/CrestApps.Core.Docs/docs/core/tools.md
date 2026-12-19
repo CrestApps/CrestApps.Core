@@ -60,7 +60,7 @@ Returns an `AIToolBuilder<TTool>` for fluent configuration:
 | `.RequireApproval()` | Asks the user to approve each call before it runs, in chat runs that can ask (AG-UI runs). Where nobody can be asked (other chats, realtime, workflows, background work), the tool does not run, and the model is told why. `.RequireApproval(false)` lets a tool run without asking. See [AG-UI tool approvals](./ag-ui.md#tool-approvals) |
 | `.AsRead()` / `.AsWrite()` / `.AsDestructive()` / `.AsExternal()` / `.AsSecurity()` | Says what the tool does (its kind). See [Tool Kinds](#tool-kinds) |
 | `.WithKind(AIToolKind)` | Sets the kind from a value |
-| `.AnonymousSafe()` / `.RequirePermission(IAuthorizationRequirement)` / `.RequirePolicy<TPolicy>()` | Says who may call the tool. Declare exactly one. See [Access rules](#access-rules-who-may-call-a-tool) |
+| `.AnonymousSafe()` / `.RequireSignedInUser()` / `.RequirePermission(IAuthorizationRequirement)` / `.RequirePolicy<TPolicy>()` | Says who may call the tool. Declare exactly one. See [Access rules](#access-rules-who-may-call-a-tool) |
 | `.WithAlias(string, bool grantsAccess = false)` / `.WithAliases(params string[])` | Adds an earlier name of the tool, so stored references keep working; `grantsAccess: true` also carries the earlier name's access (for a rename). See [Renaming a Tool](#renaming-a-tool) |
 
 ### Tool Kinds
@@ -90,11 +90,12 @@ builder.Services
 The kind does these things:
 
 - A `Destructive`, `External` or `Security` tool requires an approval, as if its registration called `.RequireApproval()`. Call `.RequireApproval()` for the exceptions: on a tool of another kind that should ask, or as `.RequireApproval(false)` on a tool of one of these kinds that should not ask. The explicit call wins, whichever is called first.
-- `ExposeAllTools` of the [MCP server](../mcp/server.md) and of [WebMCP](../mcp/webmcp.md) leaves out the `Destructive` and `Security` tools, and every tool that requires an approval (so `External` tools too, unless they call `.RequireApproval(false)`), because their clients call a tool directly and cannot be asked. Name such a tool in the `Tools` list to expose it.
+- `ExposeAllTools` of the [MCP server](../mcp/server.md) and of [WebMCP](../mcp/webmcp.md) leaves out the `Destructive` and `Security` tools and the tools registered without a kind. Name such a tool in the `Tools` list to expose it.
+- A tool that requires an approval (so an `External`, `Destructive` or `Security` tool too, unless it calls `.RequireApproval(false)`) is never exposed to the MCP server or WebMCP, even when the `Tools` list names it, because their clients call a tool directly and nobody can be asked. A `Destructive` or `Security` tool is exposed only when it calls `.RequireApproval(false)` and the `Tools` list names it.
 - The MCP server tells its clients the kind through the MCP tool annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), and the WebMCP tool list has a `kind` value for each tool.
 - `AIToolDefinitionEntry.Kind` and `ToolRegistryEntry.Kind` carry the kind, so a tool picker or a custom tool pipeline can read it.
 
-A tool registered without a kind has `AIToolKind.Unspecified` and behaves as before: it asks for an approval only when its registration calls `.RequireApproval()`, and `ExposeAllTools` includes it unless it does. An approval is a confirmation for the person in the chat, not an access check. Callers that cannot ask for an approval are described in [AG-UI tool approvals](./ag-ui.md#tool-approvals).
+A tool registered without a kind has `AIToolKind.Unspecified`: it asks for an approval only when its registration calls `.RequireApproval()`. `ExposeAllTools` leaves it out, because nothing says what it does; name it in the `Tools` list, or give it a kind, to expose it. An approval is a confirmation for the person in the chat, not an access check. Callers that cannot ask for an approval are described in [AG-UI tool approvals](./ag-ui.md#tool-approvals).
 
 ### Running a Profile's Tools Without Asking
 
@@ -123,10 +124,10 @@ The MVC and Blazor sample hosts show it in the **AI Tools** section of the profi
 | Ask for approval (default) | Asks first: **Allow** or **Deny** | Does not run, and the model is told why |
 | Allow all tools without asking | Runs at once | Runs at once |
 
-- **A tool's own floor is never lowered.** A tool registered with an explicit `.RequireApproval()` (`AIToolDefinitionEntry.RequiresApprovalExplicit`), and a consequential WebMCP page tool while **Allow consequential page tools** is off, have an approval floor (`ToolRegistryEntry.ApprovalFloor`): they ask, whatever the profile says.
+- **A tool's own floor is never lowered.** A tool registered with an explicit `.RequireApproval()` (`AIToolDefinitionEntry.RequiresApprovalExplicit`), and a consequential WebMCP page tool while **Allow consequential page tools** is off, have an approval floor (`ToolRegistryEntry.ApprovalFloor`): they ask, whatever the profile says. So does a tool whose administrator asked for an approval explicitly: `RequiresApproval` on a [tool instance](./tool-instances.md#who-may-call-an-instance), on an [MCP connection or one of its tools](../mcp/client.md#who-may-call-a-connections-tools), or on an [A2A connection](../a2a/client.md#who-may-call-a-connections-agent). Its access subject carries the floor (`AIToolAccessSubject.ApprovalFloor`, `EveryCall`), the tool registry providers and `mcp_invoke` copy it to the entry, and `ToolApprovalPolicy.RunsWithoutAsking` checks both. An approval that comes only from the tool's kind has no floor.
 - **Inside an agent, the stricter side wins.** A call an agent makes runs without asking only when both the agent's profile and the profile that calls it allow it (`ToolApprovalPolicy.ForAgent`). An agent set to Allow all still asks when its caller asks, so one shared or always-available agent cannot take approvals away from the profiles that use it. A caller with no profile, such as an MCP client that calls the agent directly, allows nothing.
 - **Each call is audited.** A tool that runs without asking is wrapped so that every call writes an Information log (the tool, its kind, whether an agent made the call, and the chat session) and adds to the `crestapps.core.ai.tool.auto_approved` counter, tagged with the reason, the tool kind and whether an agent made the call. A tool that is not an `AIFunction` cannot be audited, so it is still left out.
-- **Only the approval is skipped.** The profile still has only the tools picked for it, and the access checks are unchanged: a Chat Interaction checks each listable tool it picked with `IAIToolAccessEvaluator`, and an AI Session runs the profile's tools as configured. An agent's tools follow the agent, not the person who reaches it, so control who can use an agent that runs its tools without asking.
+- **Only the approval is skipped.** The profile still has only the tools picked for it, and the access checks are unchanged: in AI sessions and chat interactions alike, the [access gate](#tool-access-control) (`IAIToolAccessGate`) offers a tool only to a caller its rule allows and checks each call. The tools an agent uses are offered and checked for the agent's caller, so an agent set this way runs, without asking, each tool its caller may use.
 - `AIProfileCompletionContextBuilderHandler` resolves each profile's settings into a `ToolApprovalPolicy` under `AICompletionContextKeys.ToolApprovalPolicy` (read it with `GetToolApprovalPolicy()`), and the tool pipeline passes it to the tool materializer as `ToolMaterializationOptions.ApprovalPolicy`.
 - It does not change `ExposeAllTools` of the MCP server or WebMCP, nor the post-session tasks, where a tool that requires an approval never runs.
 
@@ -139,7 +140,7 @@ An approval needs a person who can click **Allow** or **Deny**. These callers ha
 | Caller | What it is | Ask for approval (default) | Allow all tools without asking |
 |---|---|---|---|
 | MCP client calling an agent | Another app, such as VS Code or Claude Desktop, calls one of your agents through the [MCP server](../mcp/server.md) | The agent's tools that require an approval do not run | Still do not run: there is no calling profile, and inside an agent the stricter side wins |
-| MCP client calling a tool | The MCP server exposes a tool itself, not through a profile | The profile setting does not apply. `ExposeAllTools` leaves the tool out; a tool named in the `Tools` list runs, because naming it is the host's decision | Same |
+| MCP client calling a tool | The MCP server exposes a tool itself, not through a profile | The profile setting does not apply. A tool that requires an approval is never exposed, even when the `Tools` list names it | Same |
 | A2A client | Another AI agent calls one of your agents through the [A2A host](../a2a/host.md) | The sample hosts' A2A host runs the agent with its tools turned off, so no tool runs. A host that turns them on follows this table | Same in the sample hosts: no tool runs |
 | A2A connection | Your profile calls a remote agent, picked on the Capabilities tab | The remote agent runs on its own system, under that system's rules | Same |
 | Voice | A realtime voice conversation | The tool does not run | It runs |
@@ -177,9 +178,15 @@ Purpose tags allow the orchestrator to include tools automatically based on cont
 
 | Constant | Value | When Auto-Included |
 |----------|-------|-------------------|
-| `AIToolPurposes.ContentGeneration` | `"ContentGeneration"` | When the model wants to generate images or charts |
-| `AIToolPurposes.DocumentProcessing` | `"DocumentProcessing"` | When documents are attached to the session |
-| `AIToolPurposes.DataSourceSearch` | `"DataSourceSearch"` | When data sources are configured |
+| `AIToolPurposes.ContentGeneration` | `"content_generation"` | When the model wants to generate images or charts |
+| `AIToolPurposes.DocumentProcessing` | `"document_processing"` | When documents are attached to the session |
+| `AIToolPurposes.DataSourceSearch` | `"data_source_search"` | When data sources are configured |
+| `AIToolPurposes.McpInvoke` | `"mcp_invoke"` | When the request has MCP connections (`AICompletionContext.McpConnectionIds`) |
+| `AIToolPurposes.AgentDiscovery` | `"agent_discovery"` | When the request has A2A connections (`AICompletionContext.A2AConnectionIds`) or names agents (`AICompletionContext.AgentNames`) |
+
+Purpose values are snake_case, like every value of `AIToolPurposes`.
+
+A tool with the `McpInvoke` or `AgentDiscovery` purpose is bound to the completion context it is offered for. It reads that context with `AIFunctionArguments.GetOfferedCompletionContext()` and checks each call against its selection, so what it reaches is what decided to offer it. Only these tools are bound, by `SystemToolRegistryProvider`, and only for the length of a call; every other tool reads `null`. There is no way yet for another tool to ask for a binding.
 
 ## Tool Dependencies
 
@@ -244,25 +251,34 @@ builder.Services
 
 ## Tool Access Control
 
-Two things decide whether a tool runs:
+One component decides who gets a tool: `IAIToolAccessGate`. It answers two questions with the same rules:
 
-- **The tool's access rule** says who may call it. The framework checks it right before every call, whichever way the call came in.
-- **The profile or the interaction** decides which tools the model is offered, described further down.
+- **May the tool be offered to this caller?** Asked with no arguments, before anything reaches the model. A tool that is not offered leaves no trace in the request: it is not in the tool list, the system prompt, the plan, `findToolsForTask`, the MCP server's list or WebMCP.
+- **May this call run?** Asked with the arguments the model chose, right before the tool runs, whichever way the call came in.
+
+The profile or the interaction still decides which tools a request could use. The gate then keeps the ones its caller may use.
 
 ### Access rules: who may call a tool
 
 A tool runs in many places: a signed-in person's chat, a public chat, a phone call, an MCP client with an API key, an agent, or background work. So a tool does not check permissions in its own code. It declares one rule when it is registered:
 
-| Method | Who may call the tool |
-|--------|-----------------------|
-| `.AnonymousSafe()` | Anyone, signed in or not. For a tool that only reads public data or acts on the caller's own session |
-| `.RequirePermission(requirement)` | A caller who meets an ASP.NET Core `IAuthorizationRequirement`, checked with the application's `IAuthorizationService`. A visitor can meet it too, where the application grants the permission to visitors |
-| `.RequirePolicy<TPolicy>()` | A signed-in caller your `IAIToolAccessPolicy` allows. For an answer that depends on the record or the arguments |
+| Method | Offered to | A call runs when |
+|--------|------------|------------------|
+| `.AnonymousSafe()` | Everyone, signed in or not | Always. For a tool that only reads public data or acts on the caller's own session |
+| `.RequireSignedInUser()` | A signed-in person | The caller is a signed-in person. A visitor and a [service identity](#callers-visitors-people-and-services) are refused |
+| `.RequirePermission(requirement)` | A caller who meets the ASP.NET Core `IAuthorizationRequirement` | The same check, with the application's `IAuthorizationService`. A visitor or a service identity can meet it too, where the application grants it |
+| `.RequirePolicy<TPolicy>()` | A caller the policy's `CanOfferAsync` allows: one who could call the tool for some record | Your `IAIToolAccessPolicy` allows this call. For an answer that depends on the record or the arguments |
+
+A rule such as `.RequirePermission(...)` decides who may call the tool, not which records it returns or changes. A tool that works on records still lets its domain services decide, for each record, what the caller may see or change, or uses `.RequirePolicy<TPolicy>()` so a policy decides each call with the record in hand. A permission to list orders does not mean the caller may see every order.
 
 ```csharp
 builder.Services
     .AddCoreAITool<SearchHelpTool>("searchHelp")
         .AnonymousSafe();
+
+builder.Services
+    .AddCoreAITool<SaveNoteTool>("saveNote")
+        .RequireSignedInUser();
 
 builder.Services
     .AddCoreAITool<ListOrdersTool>("listOrders")
@@ -273,7 +289,11 @@ builder.Services
         .RequirePolicy<OwnInvoicePolicy>();
 ```
 
-A policy gets the caller, the arguments the model chose and the services of the call. Pass the record it loaded to `Allow`, and the tool reads it with `GetAuthorizedRecord<T>()` instead of loading it again:
+A tool without a rule is never offered and never runs.
+
+#### Policies
+
+A policy gets the caller (`context.Caller`, with its `Trust`), the arguments the model chose and the services of the call. Pass the record it loaded to `Allow`, and the tool reads it with `GetAuthorizedRecord<T>()` instead of loading it again:
 
 ```csharp
 public sealed class OwnInvoicePolicy : IAIToolAccessPolicy
@@ -284,6 +304,10 @@ public sealed class OwnInvoicePolicy : IAIToolAccessPolicy
     {
         _store = store;
     }
+
+    // Offered to anyone who has at least one invoice.
+    public async ValueTask<bool> CanOfferAsync(AIToolOfferContext context, CancellationToken cancellationToken = default)
+        => !context.Caller.IsVisitor && await _store.HasAnyAsync(context.User.Identity.Name, cancellationToken);
 
     public async ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
     {
@@ -302,27 +326,82 @@ public sealed class OwnInvoicePolicy : IAIToolAccessPolicy
 var invoice = arguments.GetAuthorizedRecord<Invoice>();
 ```
 
+- `CanOfferAsync` is optional. By default a policy tool is offered to a signed-in person, and to a visitor when the policy sets `DecidesForVisitors`. It is not offered to a service identity, since a policy that declares nothing cannot say what a service may do. Each call is decided by `AuthorizeAsync`.
+- A policy that has a permission behind it derives from `AIToolPermissionPolicyBase` and returns that permission's requirement from `Requirement`. The tool is then offered to every caller who holds the permission without a record, people and service identities alike, and `AuthorizeAsync` still decides each record.
+- `context.IsSignedInUser` is `true` only for a signed-in person. `context.IsAuthenticated` is also `true` for a service identity.
+- A policy never runs for a visitor: the tool is not offered and a call is refused, so a policy that forgets to look at the caller does not open its tool. A policy that serves visitors on purpose, such as one that identifies a phone or SMS customer from the conversation, sets `DecidesForVisitors => true`.
+- `.RequirePolicy<TPolicy>()` creates the policy from the services of the call. Register it yourself only to choose its lifetime.
+
 `GetAuthorizedRecord<T>()` returns `null` when the policy passed no record of that type on. A tool that works on the caller's own data, such as the user memory tools, still reads who the caller is to find that data; what it no longer does is decide whether they may call it.
 
-How the check behaves:
+#### Callers: visitors, people and services
 
-- A call nobody makes, such as post-session work, a workflow or a background task, runs only the `AnonymousSafe` tools, because there is nobody to check. A host that trusts such work registers an [`IAIToolCallAuthorizer`](#changing-a-rule-or-the-decision).
-- A visitor who is not signed in is checked against a permission like anyone else. To keep visitors out of a tool whatever they are granted, use a requirement that needs a signed-in user, such as `DenyAnonymousAuthorizationRequirement`. A policy never runs for a visitor: the call is refused, so a policy that forgets to look at the caller does not open its tool.
+The caller of a request comes from [`IUserAccessor`](#iuseraccessor). The gate sees it as an `AIToolCaller` with a `Trust`:
+
+| Trust | Who | Notes |
+|-------|-----|-------|
+| `Visitor` | Nobody is signed in, or there is no principal at all | A `null` principal is a visitor. Nothing is trusted because nobody is named |
+| `User` | A signed-in person | |
+| `Service` | Work without a person, run as a service identity | Its principal carries the `AIServiceIdentity.ClaimType` claim and the `AIServiceIdentity.AuthenticationType`. `RequireSignedInUser` refuses it; permissions and policies decide on its grants |
+
+Work that runs without a person, such as post-session processing, a workflow, or a call from an MCP or A2A client with a key, asks the host for its identity through `IAIServiceIdentityProvider`:
+
+```csharp
+public sealed class MyServiceIdentityProvider : IAIServiceIdentityProvider
+{
+    public ValueTask<ClaimsPrincipal> GetPrincipalAsync(AIServiceIdentityContext context, CancellationToken cancellationToken = default)
+    {
+        if (context.Kind != AIServiceIdentityKind.PostSession)
+        {
+            // Null: the work runs as a visitor.
+            return ValueTask.FromResult<ClaimsPrincipal>(null);
+        }
+
+        return ValueTask.FromResult(AIServiceIdentity.CreatePrincipal("post-session", [new Claim(ClaimTypes.Role, "Analyst")]));
+    }
+}
+
+builder.Services.AddScoped<IAIServiceIdentityProvider, MyServiceIdentityProvider>();
+```
+
+The default provider returns `null`, so such work runs as a visitor and only gets `AnonymousSafe` tools. Post-session processing asks for `AIServiceIdentityKind.PostSession` and runs as the returned identity, or as a visitor, never as the person who closed the chat. To run your own background work as a service identity:
+
+```csharp
+var principal = await serviceProvider.ResolveAIServiceIdentityAsync(
+    new AIServiceIdentityContext(AIServiceIdentityKind.Workflow, serviceProvider) { WorkflowId = workflowId },
+    cancellationToken);
+
+// Begin the scope here, in the method that runs the work. A null principal runs the work as a visitor.
+using var caller = serviceProvider.BeginAIServiceIdentityScope(principal);
+
+// Every tool offered and called here is decided for that identity.
+```
+
+:::warning Begin the scope in the method that runs the work
+The caller lives in an `AsyncLocal<T>`. A value set inside an `async` method is undone when that method returns, so a helper that is `async` cannot begin the scope for its caller. Resolve the principal with the `async` method, then call `BeginAIServiceIdentityScope` (or `IUserAccessor.BeginScope`) synchronously where the work runs.
+:::
+
+A client that signs in with a key, such as the A2A host's API key or the MCP server's API key in the sample hosts, is let in by the key, and the key grants it nothing more. `GetKeyClientPrincipalAsync` asks the provider with `AIServiceIdentityKind.A2AKey` or `McpKey`; the client is the service identity the provider returns, or else a visitor. So a key shared by every client never passes `RequireSignedInUser`, and it gets no permission the application does not grant to visitors or to the service identity it chose. An endpoint that lets in only clients with the key remembers that it accepted the key (the sample A2A host uses `HttpContext.Items`), because the principal of a key client cannot say so.
+
+`AIServiceIdentity.IsServicePrincipal` accepts only an authenticated identity whose authentication type is `AIServiceIdentity.AuthenticationType` and that carries the `AIServiceIdentity.ClaimType` claim, as `CreatePrincipal` and `EnsureServicePrincipal` make. The claim on any other identity, such as one mapped from an external token, is ignored. The authentication type `AIService` is reserved for the service principals Core makes: a host must not name an authentication scheme or a token type `AIService`.
+
+:::warning App-only tokens are signed-in users by default
+`AIToolCaller.FromPrincipal` treats any authenticated principal that is not a service identity as a signed-in user (`User`). That includes an app-only token, such as one issued with the OAuth client credentials grant, which names an application and no person, so `RequireSignedInUser` lets it through. A host that accepts such tokens should classify them as service callers: register its own `IAIToolAccessGate` that turns such a caller into a service caller (mark the principal with `AIServiceIdentity.EnsureServicePrincipal` and read it again with `AIToolCaller.FromPrincipal`) and passes the call on to `DefaultAIToolAccessGate`. CrestApps.OrchardCore does this for API keys, host keys and OpenID applications that sign in without a user.
+:::
+
+#### How a call is checked
+
+- Every tool a request gets, whatever its source, is wrapped in one access check. The check is outside the approval wrapper, so a call the caller may not make is refused before the tool runs, and an earlier approval does not stand in for it. A tool the caller's rule does not allow is never offered, so no approval card is shown for it. A policy that decides per record can still refuse a call after a person approved it.
 - A refused call does not run the tool. The model gets a short text that says so, and the call is counted in `crestapps.core.ai.tool.denied`.
-- A check that cannot run refuses the call: the policy throws, or `AIFunctionArguments.Services` is not set.
-- `.RequirePolicy<TPolicy>()` creates the policy from the services of the call. Register it yourself only to choose its lifetime.
+- A check that cannot run refuses the call: the policy throws, or `AIFunctionArguments.Services` is not set. An offer check that throws does not offer the tool and logs the error.
+- The decision to offer is cached for the request, per tool and caller.
 - A second rule on the same tool throws, and so does `.AnonymousSafe()` on a `Destructive` or `Security` tool.
-- An approval is asked before the rule is checked, so a person can be asked to approve a call that is then refused.
 
 #### Tools that declare no rule
 
-There is no default rule. A tool that declares nothing runs without a check until the host asks for rules:
+There is no default rule. A tool that declares nothing is not offered, is not listed or callable over the [MCP server](../mcp/server.md) or [WebMCP](../mcp/webmcp.md), and a call that still reaches it is refused and logs an error with the name of the tool. `AIToolDefinitionOptions.RequireAccessRules` is obsolete and has no effect.
 
-```csharp
-builder.Services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
-```
-
-Every such tool is then refused, and each refused call logs an error with the name of the tool. The setting is off by default, so upgrading does not stop the tools of a host that has not declared rules yet. `AIToolDefinitionOptions.GetToolsWithoutAccessRule()` names the tools that still need one; assert in a test that it is empty. Every tool the framework ships declares a rule, and a rule that is declared is always checked.
+`AIToolDefinitionOptions.GetToolsWithoutAccessRule()` names the tools that still need one; assert in a test that it is empty. Every tool the framework ships declares a rule.
 
 #### Changing a rule or the decision
 
@@ -333,36 +412,29 @@ builder.Services.PostConfigure<AIToolDefinitionOptions>(options =>
     options.Tools["generate_image"].AccessRule = AIToolAccessRule.ForPermission(new StaffRequirement()));
 ```
 
-To decide the calls differently, for example to trust background work or to accept a caller the application identifies in another way, register an `IAIToolCallAuthorizer`. It is asked about every call of a tool that needs a permission or a policy.
+To decide differently, register your own `IAIToolAccessGate`, or derive from `DefaultAIToolAccessGate` and override `AuthorizePermissionAsync`, `OfferPolicyAsync` or `AuthorizePolicyAsync`. Both the offer and the call go through the gate, so they never disagree. `IAIToolCallAuthorizer` is obsolete. An authorizer a host still registers is asked about each call of a tool that needs a permission or a policy, after the gate allows it, and both must allow the call. It is not asked about offers, so move its logic into the gate.
 
-#### What the rules do not cover
+#### Tools that are not registered in code
 
-Access rules belong to tools registered with `AddCoreAITool`. Tools that are created in another way have none: [tool instances](./tool-instances.md), tools of a remote MCP server, agents, page tools of the browser and the shared state tool. The tools an agent uses are checked as usual, for the caller of the agent.
+Every entry a [tool registry provider](#custom-tool-registry-provider) returns carries an `AIToolAccessSubject`: the rule, kind and approval of the tool, and who it is. The registry drops an entry without one and logs a warning. The framework's own sources set one:
+
+| Source | Subject |
+|--------|---------|
+| Tools registered with `AddCoreAITool` | `AIToolAccessSubject.ForDefinition`: the tool's own rule |
+| [Tool instances](./tool-instances.md) | `ForToolInstance` |
+| Tools of a remote MCP server | `ForMcpTool` |
+| A2A agents | `ForA2AAgent` |
+| Agent profiles | `ForAgentProfile` |
+| Client tools (AG-UI) and browser page tools (WebMCP) | `ForClientTool` |
+| The shared state tool | `ForSessionFunction` |
+
+Tool instances, MCP connections, A2A connections and agent profiles store their own access rules on the record: `AIToolInstanceAccessMetadata`, `McpConnectionAccessMetadata`, `A2AConnectionAccessMetadata` and `AIAgentAccessMetadata`, each an `AIToolCallerSettings`. A record saved without one needs its default permission. See [Who may call an instance](./tool-instances.md#who-may-call-an-instance), [Who may call a connection's tools](../mcp/client.md#who-may-call-a-connections-tools), [Who may call a connection's agent](../a2a/client.md#who-may-call-a-connections-agent) and [Who may call an agent](./agents.md#who-may-call-an-agent). Client tools, WebMCP page tools and the shared state tool are `AnonymousSafe`: the client that declared a client tool runs it with its own rights, and the shared state tool acts only on the session of its request. The tools an agent uses are offered and checked for the caller of the agent.
 
 A tool you resolve yourself (`GetKeyedService<AITool>(name)`) comes with its check, so it is not an instance of the tool's class. Use `tool.GetService<MyTool>()` to reach the class.
 
-### AI Sessions — the profile decides which tools are offered
+### Which tools a user may pick
 
-For an **AI Session**, the **AI Profile decides which tools the model is offered**. A profile only exposes the
-tools its author selected — the profile-selected functions, the MCP connections attached to the
-profile, and the context-driven system tools. Every one of those is curated by an operator when the
-profile is configured. The runtime does **not** hide a tool from a caller who may not use it: the tool's
-[access rule](#access-rules-who-may-call-a-tool) refuses the call instead, and a tool without a rule runs for
-everyone who can use the profile. This matters because a session may be **anonymous** — it runs the profile
-exactly as configured.
-
-Which tools are offered is therefore decided where the profile is configured — for example, the
-profile's Capabilities tab in the consuming application — rather than at completion time. Profile editors already list only selectable (non-system, non-hidden) tools; consuming
-applications own that selection UI and any permission checks around it.
-
-### Chat Interactions — `IAIToolAccessEvaluator` re-verifies listable tools
-
-A **Chat Interaction** is different: there is no session. Each interaction persists its own settings
-(model, prompt, and the selected tool names) and starts a chat from them. Because those saved tool
-names are attacker-controllable, a caller who tampered with an interaction could reference a
-selectable tool they were never granted. To close that gap, when a Chat Interaction sends a message
-the completion pipeline re-checks every **listable** (user-selectable) tool against
-`IAIToolAccessEvaluator`:
+`IAIToolAccessEvaluator` decides which tools a user may pick in the editors of profiles, templates and chat interactions. It does not decide offers or calls: the gate does that for every request, AI sessions and chat interactions alike.
 
 ```csharp
 public interface IAIToolAccessEvaluator
@@ -371,32 +443,26 @@ public interface IAIToolAccessEvaluator
 }
 ```
 
-Tools the caller is not authorized for are excluded from the request (and reported in a single
-`Warning` log entry) rather than failing it. Only listable tools are checked — **system tools**
-(auto-injected by the orchestrator) and **hidden/dependency tools** are never subject to the check.
-A `null` caller (a trusted server-side invocation such as a background task) skips the check
-entirely.
-
-The default implementation permits every tool. Consuming applications that enforce per-user tool
-permissions replace it with an authorization-aware implementation, using the same permission model
-that backs the Chat Interaction tool-selection UI.
+The default evaluator lets a user pick a tool registered in code when the gate would offer it to them, and any tool that is not registered in code. Hosts layer their editor permissions on top by registering their own evaluator. A saved interaction that names a tool its caller may not use does not get it: the gate leaves it out of the request.
 
 ### `IUserAccessor`
 
-The caller principal used by the completion pipeline (for auditing, rate limiting, and any
-host-side policy) comes from `IUserAccessor`, not from `IHttpContextAccessor`:
+The caller of the completion pipeline comes from `IUserAccessor`, not from `IHttpContextAccessor`:
 
 ```csharp
 public interface IUserAccessor
 {
     ClaimsPrincipal User { get; set; }
+
+    IDisposable BeginScope(ClaimsPrincipal user);
 }
 ```
 
-It follows the same shape as `IHttpContextAccessor`. The default implementation resolves the caller in two steps:
+It follows the same shape as `IHttpContextAccessor`. The default implementation resolves the caller in three steps:
 
-1. If a principal was assigned on the current asynchronous flow, that principal wins.
-2. Otherwise it falls back to `HttpContext.User` for ordinary HTTP requests.
+1. A principal set with `BeginScope` wins, until the returned scope is disposed.
+2. Otherwise a principal assigned on the current asynchronous flow.
+3. Otherwise `HttpContext.User` for ordinary HTTP requests.
 
 This indirection exists because `IHttpContextAccessor.HttpContext` is unreliable inside SignalR hub invocations. Long-lived transports such as WebSockets, backplane-delivered invocations, and hosted SignalR services all run hub methods outside the request that opened the connection, so the accessor is frequently `null` there. The built-in hubs therefore assign `Context.User` at the start of every invocation:
 
@@ -408,13 +474,46 @@ await DoWorkAsync();
 
 The principal is tracked with an `AsyncLocal<T>`, exactly as `HttpContextAccessor` tracks the current request, so the assignment is confined to the invocation that made it. Concurrent connections never observe one another's caller, and the value does not leak back to the caller of the method that assigned it.
 
-:::info Null means "no caller"
-`User` returns `null` only when there is no caller at all, such as a background task, a workflow, or a recipe running server-side. An unauthenticated caller is different: hubs and HTTP requests always provide a non-`null` `ClaimsPrincipal` with an unauthenticated identity.
-
-The Chat Interaction check above skips a call that has no caller. A tool's [access rule](#access-rules-who-may-call-a-tool) does not: without a caller, only `AnonymousSafe` tools run.
+:::info A null principal is a visitor
+`User` returns `null` when there is no caller at all, such as a background task. The gate treats it as a visitor: only `AnonymousSafe` tools, and permissions granted to visitors. Nothing runs as trusted because nobody is named. Work that needs more runs as a [service identity](#callers-visitors-people-and-services).
 :::
 
-Custom hosts that invoke completions outside of an HTTP request or a hub should assign the caller themselves so host-side policy sees the right principal.
+Custom hosts that invoke completions outside of an HTTP request or a hub should set the caller themselves, with `BeginScope`, so the gate sees the right principal.
+
+Scopes of the default `UserAccessor` may be disposed in any order and in any flow:
+
+- Disposing a scope that is not the current one only marks it: the current scope keeps the flow, and when that one ends, the flow goes back to the nearest enclosing scope that is still open, never to one that was disposed.
+- Ending a scope ends, for the flow that ends it, every scope begun inside it.
+- A flow gets the principal it falls back to (the one assigned with `User`, or the HTTP request's) only once it has ended its scopes itself. A scope that ends in another flow fails closed for the flows that still hold it: a task started inside a scope that outlives it, or a flow whose scope another flow disposed, runs as a visitor, never as the user, until it ends the scope itself. A scope that encloses it and is still open keeps the flow. A visitor or service scope can narrow a person's rights, so falling back to the person would widen them.
+- Setting `User` inside a scope does not replace the scope's principal. Setting it to `null` clears the assigned user; use `BeginScope(null)` for a visitor.
+
+:::warning A custom accessor must override `BeginScope`
+The default `BeginScope` on the interface sets `User` and puts the earlier principal back when the scope is disposed. That is only as isolated as your `User` setter. An accessor that keeps the principal in a singleton field or in `HttpContext.User` shows it to concurrent work while the scope is open, and work started inside the scope, such as `Task.Run`, may keep it after the scope is disposed. An accessor that is used for background work overrides `BeginScope` and keeps the principal per asynchronous flow, as the default `UserAccessor` does.
+:::
+
+### Auditing tool calls
+
+Every call of a tool that writes, deletes, reaches outside the application or touches security (`Write`, `Destructive`, `External`, `Security`) goes to `IAIToolAuditSink` when it ends, with its outcome (`Succeeded` or `Failed`). So does every call the gate refuses, whatever the tool's kind (`Denied`), and, once per request, the tools the gate did not offer to the caller (`NotOffered`, one record that names them all). The default sink, `LoggingAIToolAuditSink`, writes each record to the log at `Information`, with the names of the arguments but not their values: arguments often hold personal data. Set `AIToolAuditOptions.LogArgumentValues` to log the redacted values too.
+
+An `AIToolAuditRecord` holds:
+
+| Property | Content |
+| --- | --- |
+| `ToolName`, `SubjectType`, `Kind` | The tool, what it is (code tool, instance, MCP tool, agent...) and what it does. |
+| `Outcome`, `Reason` | What became of the call, and a short code for a refusal or a failure, such as `call_access`. |
+| `CallerTrust`, `CallerName` | Visitor, user or service, and the identity name (never claims or tokens). |
+| `Path` | `chat`, `mcp`, `webmcp`, `a2a`, `voice`, `post-session` or `agent` (`AIToolCallPath`). |
+| `ProfileId`, `InteractionId`, `SessionId` | What the call ran under, when known. |
+| `Arguments` | The arguments, redacted by `AIToolAuditArguments.Redact`: names that look like secrets (password, token, key, auth, bearer, session, otp, pin, cvv, ssn, cookie, signature...) are left out at any depth of a JSON value or object, values are cut to 256 characters, and line breaks are replaced. A sink that keeps the values should treat them as personal data. |
+| `DeniedTools` | The tools a request did not offer. |
+
+Replace the sink to keep an audit trail:
+
+```csharp
+services.AddSingleton<IAIToolAuditSink, MyAuditTrailSink>();
+```
+
+Code that starts tool calls on a path of its own names it with `AIToolCallPath.Begin(path)` (or, for a scope that lives as long as a voice session, `AIInvocationContext.Items[AIToolCallPath.ItemKey]`). A host that checks access itself records with `AIToolAuditor.RecordCallAsync` and `AIToolAuditor.RecordOfferDenialsAsync`. A sink that throws does not stop the call; the failure is logged.
 
 ## Custom Tool Registry Provider
 
@@ -423,17 +522,38 @@ Supply tools from an external source (database, API, etc.):
 ```csharp
 public sealed class MyToolRegistryProvider : IToolRegistryProvider
 {
-    public async ValueTask<IEnumerable<AIToolMetadataEntry>> GetToolsAsync(
+    public Task<IReadOnlyList<ToolRegistryEntry>> GetToolsAsync(
         AICompletionContext context,
         CancellationToken cancellationToken = default)
     {
-        // Return tools dynamically based on context
+        IReadOnlyList<ToolRegistryEntry> entries =
+        [
+            new ToolRegistryEntry
+            {
+                Id = "crm:lookup",
+                Name = "lookupCustomer",
+                Description = "Finds a customer by e-mail.",
+                Source = ToolRegistryEntrySource.Local,
+
+                // Required: says who may be offered and call the tool. An entry without one is dropped.
+                AccessSubject = AIToolAccessSubject.Create(
+                    AIToolAccessSubjectType.ToolInstance,
+                    "lookupCustomer",
+                    sourceId: "crm",
+                    AIToolAccessRule.ForPermission(new ViewCustomersRequirement())),
+                CreateAsync = _ => ValueTask.FromResult<AITool>(new LookupCustomerFunction()),
+            },
+        ];
+
+        return Task.FromResult(entries);
     }
 }
 
 // Register
 builder.Services.AddScoped<IToolRegistryProvider, MyToolRegistryProvider>();
 ```
+
+The registry runs every provider, then keeps only the entries the [access gate](#tool-access-control) offers to the caller of the request. The materializer checks the offer again and wraps each tool in the access check, so an entry that never reaches the model also never runs.
 
 ## Complex Tool Example
 

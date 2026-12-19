@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Extensions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using Cysharp.Text;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -103,6 +104,20 @@ internal sealed class AgentProxyTool : AIFunction
                 return $"Agent '{_agentProfileName}' is not available.";
             }
 
+            // The agent's own rule decides whether this caller may call it, whatever path reached it (a profile chat,
+            // the MCP server or an A2A host): a caller who may not gets the same answer as for a missing agent.
+            if (!await MayCallAsync(arguments, agentProfile, cancellationToken))
+            {
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    logger.LogInformation("The caller may not call the agent '{AgentName}'.", _agentProfileName);
+                }
+
+                AIToolInvocation.ReportFailure();
+
+                return $"Agent '{_agentProfileName}' is not available.";
+            }
+
             if (ShouldRunWithTools(agentProfile))
             {
                 return await RunWithToolsAsync(arguments.Services, agentProfile, task, callId, functionInvocation, cancellationToken);
@@ -120,6 +135,22 @@ internal sealed class AgentProxyTool : AIFunction
 
             return $"An error occurred while executing agent '{_agentProfileName}'.";
         }
+    }
+
+    private static async ValueTask<bool> MayCallAsync(AIFunctionArguments arguments, AIProfile agentProfile, CancellationToken cancellationToken)
+    {
+        var subject = AIToolAccessSubject.ForAgentProfile(agentProfile);
+        var gate = arguments.Services.GetService<IAIToolAccessGate>();
+
+        if (gate is null)
+        {
+            return subject.Rule?.IsAnonymousSafe == true;
+        }
+
+        var caller = AIToolCaller.From(arguments.Services.GetService<IUserAccessor>());
+        var decision = await gate.CanCallAsync(subject, caller, arguments, cancellationToken);
+
+        return decision?.IsAllowed == true;
     }
 
     private static bool ShouldRunWithTools(AIProfile agentProfile)

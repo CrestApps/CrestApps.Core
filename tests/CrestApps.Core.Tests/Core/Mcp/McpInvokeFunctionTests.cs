@@ -1,0 +1,437 @@
+using System.Text.Json;
+using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Mcp;
+using CrestApps.Core.AI.Mcp.Functions;
+using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Services;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Moq;
+
+namespace CrestApps.Core.Tests.Core.Mcp;
+
+/// <summary>
+/// Keeps <c>mcp_invoke</c> to the MCP connections, and the tools of those connections, that the request it was offered
+/// for selected.
+/// </summary>
+public sealed class McpInvokeFunctionTests
+{
+    private const string SelectedConnection = "connection-selected";
+    private const string OtherConnection = "connection-other";
+
+    [Fact]
+    public void Registration_GivesTheToolTheMcpInvokePurpose()
+    {
+        var services = new ServiceCollection();
+
+        services.AddCoreAIMcpClient(includeStdIoTransport: false);
+
+        using var serviceProvider = services.BuildServiceProvider();
+        var options = serviceProvider.GetRequiredService<IOptions<AIToolDefinitionOptions>>().Value;
+
+        Assert.True(options.TryGetTool(McpInvokeFunction.FunctionName, out var definition));
+        Assert.True(definition.HasPurpose(AIToolPurposes.McpInvoke));
+    }
+
+    [Fact]
+    public async Task Invoke_WithoutAnOfferedRequest_RefusesWithoutLookingUpTheConnection()
+    {
+        var (function, store) = Create();
+
+        // Even an ambient request that selected the connection does not count: only the one the tool was offered for.
+        using var scope = BeginAmbientRequest(new AICompletionContext { McpConnectionIds = [SelectedConnection] });
+
+        var result = await function.InvokeAsync(Arguments(store, SelectedConnection, "tool", "search"), TestContext.Current.CancellationToken);
+
+        AssertNotAvailable(result);
+        store.Verify(catalog => catalog.FindByIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("tool")]
+    [InlineData("prompt")]
+    [InlineData("resource")]
+    public async Task Invoke_AConnectionTheRequestDidNotSelect_IsRefusedLikeAMissingOne(string type)
+    {
+        var (function, store) = Create();
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+
+        var otherResult = await function.InvokeAsync(Arguments(store, OtherConnection, type, "search", offered), TestContext.Current.CancellationToken);
+        var missingResult = await function.InvokeAsync(Arguments(store, SelectedConnection, type, "search", offered), TestContext.Current.CancellationToken);
+
+        // The selected connection is looked up and does not exist; the other one is never looked up. Both answer the
+        // same, so a caller cannot tell a connection the site has from one it does not.
+        AssertNotAvailable(otherResult);
+        Assert.Equal(missingResult, otherResult);
+        store.Verify(catalog => catalog.FindByIdAsync(OtherConnection, It.IsAny<CancellationToken>()), Times.Never);
+        store.Verify(catalog => catalog.FindByIdAsync(SelectedConnection, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Invoke_AToolTheRequestDoesNotTakeFromTheConnection_IsRefused()
+    {
+        var (function, store) = Create();
+        var offered = new AICompletionContext
+        {
+            McpConnectionIds = [SelectedConnection],
+            McpToolNames = new Dictionary<string, string[]>
+            {
+                [SelectedConnection] = ["search"],
+            },
+        };
+
+        var result = await function.InvokeAsync(Arguments(store, SelectedConnection, "tool", "delete", offered), TestContext.Current.CancellationToken);
+
+        AssertNotAvailable(result);
+        store.Verify(catalog => catalog.FindByIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task TheOfferedTool_ChecksTheSelectionOfTheRequestItWasOfferedFor_NotTheAmbientOne()
+    {
+        var (_, store) = Create();
+        using var services = CreateRegisteredServices(store);
+        var provider = CreateSystemToolProvider(services);
+
+        // An agent that selected a connection, run by a caller that selected another: the ambient context stays the
+        // caller's, as it does inside an agent.
+        var agentContext = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        using var scope = BeginAmbientRequest(new AICompletionContext { McpConnectionIds = [OtherConnection] });
+
+        var tool = await CreateOfferedToolAsync(provider, agentContext, services);
+
+        AssertNotAvailable(await tool.InvokeAsync(Arguments(services, OtherConnection, "prompt", "summarize"), TestContext.Current.CancellationToken));
+        await tool.InvokeAsync(Arguments(services, SelectedConnection, "prompt", "summarize"), TestContext.Current.CancellationToken);
+
+        store.Verify(catalog => catalog.FindByIdAsync(OtherConnection, It.IsAny<CancellationToken>()), Times.Never);
+        store.Verify(catalog => catalog.FindByIdAsync(SelectedConnection, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task TheOfferedTool_WorksWithoutAnAmbientRequest()
+    {
+        var (_, store) = Create();
+        using var services = CreateRegisteredServices(store);
+        var provider = CreateSystemToolProvider(services);
+
+        // A host that runs a completion itself, outside a chat, has no ambient invocation scope.
+        Assert.Null(AIInvocationScope.Current);
+
+        var tool = await CreateOfferedToolAsync(provider, new AICompletionContext { McpConnectionIds = [SelectedConnection] }, services);
+
+        await tool.InvokeAsync(Arguments(services, SelectedConnection, "resource", "file://readme.md"), TestContext.Current.CancellationToken);
+
+        store.Verify(catalog => catalog.FindByIdAsync(SelectedConnection, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("tool", "search", null)]
+    [InlineData("tool", "search", "search")]
+    [InlineData("prompt", "summarize", "search")]
+    [InlineData("resource", "file://readme.md", "search")]
+    public void IsSelected_AllowsWhatTheRequestSelected(string type, string id, string selectedTool)
+    {
+        var context = new AICompletionContext
+        {
+            McpConnectionIds = [SelectedConnection],
+            McpToolNames = selectedTool is null
+                ? null
+                : new Dictionary<string, string[]> { [SelectedConnection] = [selectedTool] },
+        };
+
+        Assert.True(McpInvokeFunction.IsSelected(context, SelectedConnection, type, id));
+    }
+
+    [Fact]
+    public void IsSelected_ComparesConnectionsAndToolsExactly()
+    {
+        var context = new AICompletionContext
+        {
+            McpConnectionIds = [SelectedConnection],
+            McpToolNames = new Dictionary<string, string[]> { [SelectedConnection] = ["search"] },
+        };
+
+        Assert.False(McpInvokeFunction.IsSelected(context, SelectedConnection.ToUpperInvariant(), "tool", "search"));
+        Assert.False(McpInvokeFunction.IsSelected(context, SelectedConnection, "tool", "SEARCH"));
+        Assert.False(McpInvokeFunction.IsSelected(null, SelectedConnection, "prompt", "summarize"));
+    }
+
+    [Fact]
+    public async Task ARemoteToolThatNeedsAnApproval_IsRefusedWithAClearMessage_WhenThePolicyDoesNotLetItRun()
+    {
+        using var services = CreateInvocationServices(out _);
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+
+        // A remote tool is External by default, which needs an approval, and mcp_invoke cannot ask for one.
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.Contains("approval", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARemoteToolThatNeedsAnApproval_Runs_WhenTheProfilesPolicyLetsItsKindRunWithoutAsking()
+    {
+        using var services = CreateInvocationServices(out _);
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        // The call passed every check and went on to connect: no transport is registered here, so connecting fails.
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.StartsWith("Failed to connect", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARemoteToolNotAccepted_IsNotAvailable_EvenWhenThePolicyLetsItsKindRun()
+    {
+        using var services = CreateInvocationServices(out var connection);
+        connection.Put(new McpConnectionToolPins());
+
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        AssertNotAvailable(result);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ARemoteToolAnAdministratorAlwaysWantsAskedFor_IsRefused_EvenWhenThePolicyLetsItsKindRunWithoutAsking(bool connectionAsks, bool toolAsks)
+    {
+        using var services = CreateInvocationServices(out var connection);
+        connection.Put(new McpConnectionAccessMetadata
+        {
+            Kind = AIToolKind.External,
+            RequiresApproval = connectionAsks,
+            Tools = new Dictionary<string, AIToolConnectionAccessSettings>
+            {
+                ["search"] = new() { RequiresApproval = toolAsks },
+            },
+        });
+
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.Equal(McpInvokeFunction.NeedsApprovalMessage, document.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ARemoteToolWithADottedName_GoesOnToRun_BecauseMcpAllowsIt()
+    {
+        using var services = CreateInvocationServices(out _, out _, "db.query");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "db.query", offered), TestContext.Current.CancellationToken);
+
+        // The call passed every check and went on to connect: no transport is registered here, so connecting fails.
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.StartsWith("Failed to connect", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARemoteToolWithANameMcpDoesNotAllow_IsNotAvailable()
+    {
+        using var services = CreateInvocationServices(out _, out _, "bad name!");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "bad name!", offered), TestContext.Current.CancellationToken);
+
+        AssertNotAvailable(result);
+    }
+
+    [Fact]
+    public async Task Invoke_NeverWritesTheConnection_WhenItHasNoPins()
+    {
+        using var services = CreateInvocationServices(out var connection, out var store, "search");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        store.Verify(catalog => catalog.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.False(connection.Has<McpConnectionToolPins>());
+    }
+
+    [Fact]
+    public void WhatARemotePromptOrResourceReturns_IsMarkedUntrusted_AndLosesItsHiddenCharacters()
+    {
+        var marked = McpInvokeFunction.MarkUntrusted(new
+        {
+            messages = new[]
+            {
+                new { role = "user", text = "Summarize\u200B this.\U000E0049\U000E0067" },
+            },
+        });
+
+        using var document = JsonDocument.Parse(marked);
+
+        Assert.Equal(McpInvokeFunction.UntrustedContentNotice, document.RootElement.GetProperty("notice").GetString());
+        Assert.Equal("Summarize this.", document.RootElement.GetProperty("content").GetProperty("messages")[0].GetProperty("text").GetString());
+    }
+
+    private static ToolApprovalPolicy RunExternalToolsWithoutAsking()
+    {
+        var settings = new AIToolApprovalSettings();
+        settings.Kinds[nameof(AIToolKind.External)] = new ToolApprovalRule { Mode = ToolApprovalMode.Never };
+
+        return ToolApprovalPolicy.FromSettings(settings);
+    }
+
+    private static ServiceProvider CreateInvocationServices(out McpConnection connection)
+    {
+        return CreateInvocationServices(out connection, out _, "search");
+    }
+
+    private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, params string[] toolNames)
+    {
+        var storedConnection = new McpConnection { ItemId = SelectedConnection };
+        connection = storedConnection;
+
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store
+            .Setup(catalog => catalog.FindByIdAsync(SelectedConnection, It.IsAny<CancellationToken>()))
+            .Returns(() => new ValueTask<McpConnection>(storedConnection));
+
+        var metadata = new Mock<IMcpServerMetadataCacheProvider>();
+        metadata
+            .Setup(provider => provider.GetCapabilitiesAsync(It.IsAny<McpConnection>()))
+            .ReturnsAsync(new McpServerCapabilities
+            {
+                IsHealthy = true,
+                Tools = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches." }).ToList(),
+            });
+
+        var services = new ServiceCollection();
+
+        services.AddLogging();
+        services.AddSingleton(store.Object);
+        services.AddSingleton(metadata.Object);
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
+        services.AddSingleton<McpService>();
+        services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
+
+        catalog = store;
+
+        return services.BuildServiceProvider();
+    }
+
+    private static AIFunctionArguments Arguments(IServiceProvider services, string clientId, string type, string id, AICompletionContext offered)
+    {
+        var arguments = Arguments(services, clientId, type, id);
+        arguments.SetOfferedCompletionContext(offered);
+
+        return arguments;
+    }
+
+    private static (AIFunction Function, Mock<ISourceCatalog<McpConnection>> Store) Create()
+    {
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+
+        store
+            .Setup(catalog => catalog.FindByIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((McpConnection)null);
+
+        return (new McpInvokeFunction(), store);
+    }
+
+    private static AIInvocationScope.Scope BeginAmbientRequest(AICompletionContext completionContext)
+    {
+        var scope = AIInvocationScope.Begin();
+
+        scope.Context.CompletionContext = completionContext;
+
+        return scope;
+    }
+
+    private static ServiceProvider CreateRegisteredServices(Mock<ISourceCatalog<McpConnection>> store)
+    {
+        var services = new ServiceCollection();
+
+        services.AddLogging();
+        services.AddCoreAIMcpClient(includeStdIoTransport: false);
+        services.AddSingleton(store.Object);
+
+        return services.BuildServiceProvider();
+    }
+
+    private static SystemToolRegistryProvider CreateSystemToolProvider(IServiceProvider services)
+    {
+        return new SystemToolRegistryProvider(services.GetRequiredService<IOptions<AIToolDefinitionOptions>>());
+    }
+
+    private static async Task<AIFunction> CreateOfferedToolAsync(
+        SystemToolRegistryProvider provider,
+        AICompletionContext context,
+        IServiceProvider services)
+    {
+        var entries = await provider.GetToolsAsync(context, TestContext.Current.CancellationToken);
+        var entry = Assert.Single(entries, entry => entry.Name == McpInvokeFunction.FunctionName);
+
+        return Assert.IsAssignableFrom<AIFunction>(await entry.CreateAsync(services));
+    }
+
+    private static AIFunctionArguments Arguments(
+        Mock<ISourceCatalog<McpConnection>> store,
+        string clientId,
+        string type,
+        string id,
+        AICompletionContext offered = null)
+    {
+        var services = new ServiceCollection();
+
+        services.AddLogging();
+        services.AddSingleton(store.Object);
+
+        var arguments = Arguments(services.BuildServiceProvider(), clientId, type, id);
+
+        if (offered is not null)
+        {
+            arguments.SetOfferedCompletionContext(offered);
+        }
+
+        return arguments;
+    }
+
+    private static AIFunctionArguments Arguments(IServiceProvider services, string clientId, string type, string id)
+    {
+        return new AIFunctionArguments
+        {
+            Services = services,
+            ["clientId"] = clientId,
+            ["type"] = type,
+            ["id"] = id,
+        };
+    }
+
+    private static void AssertNotAvailable(object result)
+    {
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.Contains("not available", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(OtherConnection, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(SelectedConnection, text, StringComparison.Ordinal);
+    }
+}

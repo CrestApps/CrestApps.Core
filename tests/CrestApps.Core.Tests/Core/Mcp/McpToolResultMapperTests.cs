@@ -26,6 +26,20 @@ public sealed class McpToolResultMapperTests
     }
 
     /// <summary>
+    /// Verifies that a result marked as an error says so to the client, and an ordinary result leaves the flag out.
+    /// </summary>
+    [Fact]
+    public void ToCallToolResult_Error_SetsIsError()
+    {
+        var error = McpToolResultMapper.ToCallToolResult("The tool was not run.", isError: true);
+        var success = McpToolResultMapper.ToCallToolResult("the answer");
+
+        Assert.True(error.IsError);
+        Assert.Equal("The tool was not run.", Assert.IsType<TextContentBlock>(Assert.Single(error.Content)).Text);
+        Assert.Null(success.IsError);
+    }
+
+    /// <summary>
     /// Verifies that nothing at all is still one block, because a call result with no content is not valid.
     /// </summary>
     [Fact]

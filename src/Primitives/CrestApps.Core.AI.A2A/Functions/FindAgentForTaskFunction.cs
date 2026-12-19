@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Extensions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
@@ -91,25 +92,31 @@ internal sealed class FindAgentForTaskFunction : AIFunction
             return "Unable to analyze the task description. Please provide more details.";
         }
 
+        // Only the agents and A2A connections of the request the tool was offered for are suggested.
+        var offeredContext = arguments.GetOfferedCompletionContext();
+
+        if (offeredContext is null)
+        {
+            return "No agents were found matching the given task description.";
+        }
+
         var scoredAgents = new List<(object Agent, double Score)>();
         try
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
-            var invocationContext = AIInvocationScope.Current;
 
-            // A sub-agent never calls other agents (AgentToolRegistryProvider offers it none), so no local agent is
-            // suggested to it, itself included. Its completion context is still its caller's, so RunningAgentName names the caller.
-            var localProfiles = invocationContext?.AgentInvocationDepth > 0
-                ? null
-                : await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
-            var completionContext = invocationContext?.CompletionContext;
+            // Inside an agent no local agent is offered (see OffersAgents), so the profiles are not even loaded.
+            var localProfiles = offeredContext.OffersAgents()
+                ? await profileManager.GetAsync(AIProfileType.Agent, cancellationToken)
+                : null;
 
             if (localProfiles is not null)
             {
                 foreach (var profile in localProfiles)
                 {
-                    // An agent run directly is never suggested to itself, matching AgentToolRegistryProvider.
-                    if (completionContext.IsRunningAgent(profile.Name))
+                    // Only the agents the request offers and the caller may call, matching AgentToolRegistryProvider.
+                    if (!offeredContext.OffersAgent(profile) ||
+                        !await arguments.Services.IsAIAgentOfferedAsync(profile, cancellationToken))
                     {
                         continue;
                     }
@@ -129,10 +136,14 @@ internal sealed class FindAgentForTaskFunction : AIFunction
         {
             var connectionStore = arguments.Services.GetRequiredService<ICatalog<A2AConnection>>();
             var agentCardCache = arguments.Services.GetRequiredService<IA2AAgentCardCacheService>();
-            var connections = await connectionStore.GetAllAsync(cancellationToken);
+            var connections = offeredContext.A2AConnectionIds is { Length: > 0 } connectionIds
+                ? await connectionStore.GetAsync(connectionIds, cancellationToken)
+                : [];
             foreach (var connection in connections)
             {
-                if (string.IsNullOrWhiteSpace(connection.Endpoint))
+                // A connection whose agent the caller may not call leaves no trace in the list.
+                if (string.IsNullOrWhiteSpace(connection.Endpoint) ||
+                    !await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(connection.DisplayText ?? connection.ItemId), cancellationToken))
                 {
                     continue;
                 }
@@ -154,7 +165,7 @@ internal sealed class FindAgentForTaskFunction : AIFunction
                         }
 
                         var score = ScoreRelevance(queryTokens, tokenizer.Tokenize(text));
-                        scoredAgents.Add((new { name = skill.Name ?? skill.Id, id = skill.Id, description = skill.Description ?? agentCard.Description, source = "remote", host = connection.DisplayText, tags = skill.Tags, relevanceScore = Math.Round(score, 3), }, score));
+                        scoredAgents.Add((new { name = skill.Name ?? skill.Id, id = skill.Id, description = RemoteToolText.Limit(skill.Description ?? agentCard.Description), source = "remote", host = connection.DisplayText, tags = skill.Tags, relevanceScore = Math.Round(score, 3), }, score));
                     }
                 }
                 catch (Exception ex)

@@ -2,6 +2,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Templates.Services;
 using Microsoft.Extensions.Logging;
 
@@ -82,8 +83,10 @@ internal sealed class AgentOrchestrationContextBuilderHandler : IOrchestrationCo
 
             var isAlwaysAvailable = agent.TryGet<AgentMetadata>(out var agentMetadata)
                 && agentMetadata.Availability == AgentAvailability.AlwaysAvailable;
-            if (isAlwaysAvailable || (requestedAgentNames is { Length: > 0 } && requestedAgentNames.Contains(agent.Name, StringComparer.OrdinalIgnoreCase)))
+            if ((isAlwaysAvailable || (requestedAgentNames is { Length: > 0 } && requestedAgentNames.Contains(agent.Name, StringComparer.OrdinalIgnoreCase))) &&
+                await context.OrchestrationContext.ServiceProvider.IsAIAgentOfferedAsync(agent, cancellationToken))
             {
+                // The system prompt names only the agents the caller may be offered, as the registry does.
                 availableAgents.Add(new AgentInfo { Name = agent.Name, Description = agent.Description, });
             }
         }

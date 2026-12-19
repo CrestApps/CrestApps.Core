@@ -1,20 +1,27 @@
 using System.Text.Json;
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using McpServerOptions = CrestApps.Core.AI.Mcp.Models.McpServerOptions;
 
 namespace CrestApps.Core.AI.Mcp.Services;
 
 /// <summary>
-/// Represents the default MCP Server Prompt Service.
+/// Represents the default MCP Server Prompt Service. It lists and gets only the prompts the server's settings expose
+/// (<see cref="McpServerOptions.ExposeAllPrompts"/> or <see cref="McpServerOptions.Prompts"/>), and a prompt stored in
+/// the catalog only for a client its access rule lets in. Any other prompt is not found.
 /// </summary>
 public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
 {
     private readonly INamedCatalog<McpPrompt> _catalog;
     private readonly IEnumerable<IMcpPromptProvider> _promptProviders;
     private readonly IEnumerable<McpServerPrompt> _sdkPrompts;
+    private readonly IServiceProvider _services;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultMcpServerPromptService"/> class.
@@ -22,11 +29,14 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
     /// <param name="catalog">The catalog.</param>
     /// <param name="promptProviders">The prompt providers.</param>
     /// <param name="sdkPrompts">The sdk prompts.</param>
+    /// <param name="services">The services of the request, which hold the server's settings and the access gate. Without them nothing is exposed.</param>
     public DefaultMcpServerPromptService(
         INamedCatalog<McpPrompt> catalog,
         IEnumerable<IMcpPromptProvider> promptProviders = null,
-        IEnumerable<McpServerPrompt> sdkPrompts = null)
+        IEnumerable<McpServerPrompt> sdkPrompts = null,
+        IServiceProvider services = null)
     {
+        _services = services;
         _catalog = catalog;
         _promptProviders = promptProviders ?? [];
         _sdkPrompts = sdkPrompts ?? [];
@@ -41,6 +51,8 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         var prompts = new List<Prompt>(catalogEntries.Count);
         var promptNames = new HashSet<string>(StringComparer.Ordinal);
 
+        var options = GetServerOptions(_services);
+
         foreach (var entry in catalogEntries)
         {
             if (entry.Prompt is null)
@@ -48,8 +60,12 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
                 continue;
             }
 
-            prompts.Add(entry.Prompt);
-            promptNames.Add(entry.Prompt.Name);
+            // A name is taken by the catalog entry whether or not this client may see it, so a provider prompt of the
+            // same name never stands in for it.
+            if (promptNames.Add(entry.Prompt.Name) && await IsCatalogPromptAvailableAsync(_services, options, entry, CancellationToken.None))
+            {
+                prompts.Add(entry.Prompt);
+            }
         }
 
         // Include prompts from registered providers (e.g., agent skill files).
@@ -57,7 +73,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         {
             foreach (var skillPrompt in await provider.GetPromptsAsync())
             {
-                if (promptNames.Add(skillPrompt.ProtocolPrompt.Name))
+                if (promptNames.Add(skillPrompt.ProtocolPrompt.Name) && McpServerCapabilityAccess.IsPromptExposed(options, skillPrompt.ProtocolPrompt.Name))
                 {
                     prompts.Add(skillPrompt.ProtocolPrompt);
                 }
@@ -67,7 +83,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         // Include prompts registered via the MCP C# SDK.
         foreach (var sdkPrompt in _sdkPrompts)
         {
-            if (promptNames.Add(sdkPrompt.ProtocolPrompt.Name))
+            if (promptNames.Add(sdkPrompt.ProtocolPrompt.Name) && McpServerCapabilityAccess.IsPromptExposed(options, sdkPrompt.ProtocolPrompt.Name))
             {
                 prompts.Add(sdkPrompt.ProtocolPrompt);
             }
@@ -85,10 +101,24 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        var services = request.Services ?? _services;
+        var options = GetServerOptions(services);
+
+        if (!McpServerCapabilityAccess.IsPromptExposed(options, request.Params.Name))
+        {
+            throw new McpException($"Prompt '{request.Params.Name}' not found.");
+        }
+
         var entry = (await _catalog.GetAllAsync(cancellationToken)).FirstOrDefault(entry => entry.Prompt?.Name == request.Params.Name);
 
         if (entry?.Prompt is not null)
         {
+            // A catalog prompt the client may not use is not found, and no other prompt stands in for it.
+            if (!await IsCatalogPromptAvailableAsync(services, options, entry, cancellationToken))
+            {
+                throw new McpException($"Prompt '{request.Params.Name}' not found.");
+            }
+
             return new GetPromptResult
             {
                 Description = entry.Prompt.Description,
@@ -117,6 +147,17 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         }
 
         throw new McpException($"Prompt '{request.Params.Name}' not found.");
+    }
+
+    private static McpServerOptions GetServerOptions(IServiceProvider services)
+    {
+        return services?.GetService<IOptionsMonitor<McpServerOptions>>()?.CurrentValue;
+    }
+
+    private static async ValueTask<bool> IsCatalogPromptAvailableAsync(IServiceProvider services, McpServerOptions options, McpPrompt entry, CancellationToken cancellationToken)
+    {
+        return McpServerCapabilityAccess.IsPromptExposed(options, entry.Prompt.Name) &&
+            await services.IsAIToolOfferedAsync(entry.CreateAccessSubject(), cancellationToken);
     }
 
     private static List<PromptMessage> BuildMessages(McpPrompt entry, IDictionary<string, JsonElement> arguments)

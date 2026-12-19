@@ -1,7 +1,9 @@
 ﻿using CrestApps.Core.AI.DataSources;
 using CrestApps.Core.AI.Ingestion;
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Infrastructure.Indexing;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 
@@ -19,6 +21,8 @@ public sealed class DataSourceFigureResourceHandler : McpResourceTypeHandlerBase
 {
     private readonly IKnowledgeObjectStore _store;
     private readonly IDocumentFileStore _fileStore;
+    private readonly IMcpDataSourceReadAuthorizer _readAuthorizer;
+    private readonly IUserAccessor _userAccessor;
     private readonly ILogger<DataSourceFigureResourceHandler> _logger;
 
     /// <summary>
@@ -26,15 +30,21 @@ public sealed class DataSourceFigureResourceHandler : McpResourceTypeHandlerBase
     /// </summary>
     /// <param name="store">The knowledge object store.</param>
     /// <param name="fileStore">The store the figure bytes were written to.</param>
+    /// <param name="readAuthorizer">Decides whether the caller may read the figures of a data source.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="userAccessor">The caller of the request.</param>
     public DataSourceFigureResourceHandler(
         IKnowledgeObjectStore store,
         IDocumentFileStore fileStore,
-        ILogger<DataSourceFigureResourceHandler> logger)
+        IMcpDataSourceReadAuthorizer readAuthorizer,
+        ILogger<DataSourceFigureResourceHandler> logger,
+        IUserAccessor userAccessor = null)
         : base(DataSourceFigureResourceConstants.Type)
     {
         _store = store;
         _fileStore = fileStore;
+        _readAuthorizer = readAuthorizer;
+        _userAccessor = userAccessor;
         _logger = logger;
     }
 
@@ -68,6 +78,18 @@ public sealed class DataSourceFigureResourceHandler : McpResourceTypeHandlerBase
         if (string.IsNullOrEmpty(dataSourceId) || string.IsNullOrEmpty(figureId))
         {
             return CreateErrorResult(uri, "The figure address must name a data source and a figure.");
+        }
+
+        // The caller must be allowed to read the data source: a client that may read the resource must not reach a
+        // data source it was never given. A refusal reads as a missing figure, so it tells nothing about the source.
+        if (!await _readAuthorizer.CanReadAsync(dataSourceId, AIToolCaller.From(_userAccessor), cancellationToken))
+        {
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation("A figure of a data source the caller may not read was refused.");
+            }
+
+            return CreateErrorResult(uri, "The figure was not found.");
         }
 
         var entry = await _store.FindByCanonicalIdAsync(dataSourceId, figureId, cancellationToken);

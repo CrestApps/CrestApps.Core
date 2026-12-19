@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Memory;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Resilience;
 using CrestApps.Core.AI.Services;
@@ -180,7 +181,12 @@ internal sealed class ConversationMemoryOrchestrationHandler : IOrchestrationCon
             AIInvocationScope.Current?.Items.TryAdd(MemoryConstants.CompletionContextKeys.OlderConversationMessages, olderMessages);
             orchestration.CompletionContext.AdditionalProperties[AICompletionContextKeys.HasConversationMemory] = true;
             orchestration.MustIncludeTools.Add(SearchConversationTool.TheName);
-            arguments["searchToolName"] = SearchConversationTool.TheName;
+
+            // The search tool is named only when it is offered to the caller.
+            if (await _serviceProvider.IsAIToolOfferedAsync(SearchConversationTool.TheName, cancellationToken))
+            {
+                arguments["searchToolName"] = SearchConversationTool.TheName;
+            }
         }
 
         var block = await _templateService.RenderAsync(MemoryConstants.TemplateIds.ConversationMemoryContext, arguments, cancellationToken);
@@ -370,13 +376,27 @@ internal sealed class ConversationMemoryOrchestrationHandler : IOrchestrationCon
         orchestration.MustIncludeTools.Add(SearchPastConversationsTool.TheName);
         orchestration.MustIncludeTools.Add(ListRecentConversationsTool.TheName);
 
+        // Each tool is named only when it is offered to the caller; with neither, there is nothing to tell the model.
+        var toolNames = new Dictionary<string, object>();
+
+        if (await _serviceProvider.IsAIToolOfferedAsync(SearchPastConversationsTool.TheName, cancellationToken))
+        {
+            toolNames["searchToolName"] = SearchPastConversationsTool.TheName;
+        }
+
+        if (await _serviceProvider.IsAIToolOfferedAsync(ListRecentConversationsTool.TheName, cancellationToken))
+        {
+            toolNames["listToolName"] = ListRecentConversationsTool.TheName;
+        }
+
+        if (toolNames.Count == 0)
+        {
+            return;
+        }
+
         var instructions = await _templateService.RenderAsync(
             MemoryConstants.TemplateIds.PastConversationsAvailability,
-            new Dictionary<string, object>
-            {
-                ["searchToolName"] = SearchPastConversationsTool.TheName,
-                ["listToolName"] = ListRecentConversationsTool.TheName,
-            },
+            toolNames,
             cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(instructions))

@@ -7,7 +7,6 @@ using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.Benchmarks;
 
@@ -99,6 +98,7 @@ public class FunctionInvocationToolOrderingBenchmarks
                 Id = $"entry-{index}",
                 Name = tool.Name,
                 Source = source,
+                AccessSubject = AIToolAccessSubject.Create(AIToolAccessSubjectType.ToolInstance, tool.Name, "benchmark", AIToolAccessRule.AnonymousSafe),
                 CreateAsync = _ => new ValueTask<AITool>(tool),
             });
         }
@@ -108,17 +108,15 @@ public class FunctionInvocationToolOrderingBenchmarks
 
     private static FunctionInvocationAICompletionServiceHandler CreateCurrentHandler(IServiceProvider serviceProvider)
     {
-        // The benchmark inputs are not Chat Interactions, so the access evaluator is never consulted;
-        // these dependencies exist only to satisfy the shared tool materializer.
+        // Every benchmark tool is open to every caller, so the gate offers all of them.
         var materializer = new DefaultToolMaterializer(
-            new AllowAllToolAccessEvaluator(),
-            Options.Create(new AIToolDefinitionOptions()),
+            new AllowAllToolAccessGate(),
             serviceProvider,
-            NullLogger<DefaultToolMaterializer>.Instance);
+            NullLogger<DefaultToolMaterializer>.Instance,
+            new StaticUserAccessor());
 
         return new FunctionInvocationAICompletionServiceHandler(
             materializer,
-            new StaticUserAccessor(),
             NullLogger<FunctionInvocationAICompletionServiceHandler>.Instance);
     }
 
@@ -145,20 +143,20 @@ public class FunctionInvocationToolOrderingBenchmarks
 
         // Both partition non-MCP entries ahead of MCP entries while preserving the original order
         // within each group; equivalence is verified purely on the resulting tool ordering.
-        if (!legacyContext.ChatOptions.Tools.SequenceEqual(currentContext.ChatOptions.Tools))
+        // The current handler wraps each tool in its access check, so the names are compared.
+        if (!legacyContext.ChatOptions.Tools.Select(tool => tool.Name).SequenceEqual(currentContext.ChatOptions.Tools.Select(tool => tool.Name)))
         {
             throw new InvalidOperationException("Function invocation ordering behavior differs.");
         }
     }
 
-    private sealed class AllowAllToolAccessEvaluator : IAIToolAccessEvaluator
+    private sealed class AllowAllToolAccessGate : IAIToolAccessGate
     {
-        private static readonly Task<bool> _allowed = Task.FromResult(true);
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(true);
 
-        public Task<bool> IsAuthorizedAsync(ClaimsPrincipal user, string toolName)
-        {
-            return _allowed;
-        }
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(AIToolAccessDecision.Allow());
     }
 
     private sealed class StaticUserAccessor : IUserAccessor

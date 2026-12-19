@@ -25,6 +25,13 @@ internal sealed class CopilotOrchestrationContextHandler : IOrchestrationContext
 
         if (entity.TryGet<CopilotSessionMetadata>(out var metadata))
         {
+            // Only an AI profile, which an administrator configures, may approve every permission request. An
+            // interaction saved before this was enforced may still say it does.
+            if (metadata.IsAllowAll && entity is not AIProfile)
+            {
+                metadata.IsAllowAll = false;
+            }
+
             context.Context.Properties[nameof(CopilotSessionMetadata)] = metadata;
         }
 

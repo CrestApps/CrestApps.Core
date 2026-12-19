@@ -1,6 +1,9 @@
+using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Moq;
@@ -58,10 +61,85 @@ public sealed class DefaultMcpServerResourceServiceTests
         Assert.Equal("template", template.Name);
     }
 
+    [Fact]
+    public async Task NothingIsExposed_UntilTheSettingsExposeIt()
+    {
+        var service = CreateService(
+            [CreateCatalogResource("catalog", "resource://catalog"), CreateCatalogResource("template", "resource://items/{id}")],
+            [CreateServerResource("provider", "resource://provider")],
+            [],
+            McpExposureTestServices.Create(_ => { }));
+
+        Assert.Empty(await service.ListAsync());
+        Assert.Empty(await service.ListTemplatesAsync());
+    }
+
+    [Fact]
+    public async Task TheSettings_ExposeResourcesByNameUriOrId()
+    {
+        var service = CreateService(
+            [CreateCatalogResource("by-name", "resource://one"), CreateCatalogResource("by-uri", "resource://two"), CreateCatalogResource("hidden", "resource://three")],
+            [CreateServerResource("provider", "resource://provider")],
+            [],
+            McpExposureTestServices.Create(options => options.Resources = ["BY-NAME", "resource://two", "provider"]));
+
+        Assert.Equal(["resource://one", "resource://two", "resource://provider"], (await service.ListAsync()).Select(resource => resource.Uri));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACatalogResource_IsListedAndReadOnlyForTheCallersItsRuleLetsIn(bool signedIn)
+    {
+        var resource = CreateCatalogResource("catalog", "resource://catalog/item");
+        resource.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.SignedInUsers });
+
+        var services = McpExposureTestServices.Create(signedIn: signedIn);
+        var service = CreateService([resource], [], [], services);
+
+        Assert.Equal(signedIn, (await service.ListAsync()).Any(listed => listed.Uri == "resource://catalog/item"));
+
+        if (!signedIn)
+        {
+            var refused = await Assert.ThrowsAsync<McpException>(async () =>
+                await service.ReadAsync(CreateReadRequest("resource://catalog/item"), TestContext.Current.CancellationToken));
+
+            Assert.Equal("Resource 'resource://catalog/item' not found.", refused.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, "reports/q1.csv", "/reports/q1.csv")]
+    [InlineData("/public/", "reports/q1.csv", "/public/reports/q1.csv")]
+    [InlineData("public/data", "", "/public/data")]
+    [InlineData("/public", "../secret.txt", null)]
+    [InlineData("/public", "reports/../../secret.txt", null)]
+    [InlineData("/public/../etc", "passwd", null)]
+    [InlineData("/public", ".../secret.txt", null)]
+    [InlineData("/public", "reports/. ./secret.txt", null)]
+    [InlineData("/public", "reports/ /secret.txt", null)]
+    [InlineData("/public", "reports/v1.2/q1.csv", "/public/reports/v1.2/q1.csv")]
+    public void ARemoteFileResource_ReadsOnlyUnderItsRootFolder(string root, string requested, string expected)
+    {
+        var allowed = RemoteFileResourceHandlerBase<object>.TryGetRemotePath(root, requested, out var remotePath);
+
+        Assert.Equal(expected is not null, allowed);
+        Assert.Equal(expected, remotePath);
+    }
+
+    private static RequestContext<ReadResourceRequestParams> CreateReadRequest(string uri)
+    {
+        return new RequestContext<ReadResourceRequestParams>(
+            new Mock<McpServer>().Object,
+            new JsonRpcRequest { Method = "resources/read" },
+            new ReadResourceRequestParams { Uri = uri });
+    }
+
     private static DefaultMcpServerResourceService CreateService(
         IReadOnlyCollection<McpResource> catalogResources,
         IReadOnlyList<McpServerResource> providerResources,
-        IReadOnlyList<McpServerResource> sdkResources)
+        IReadOnlyList<McpServerResource> sdkResources,
+        IServiceProvider services = null)
     {
         var catalog = new Mock<ISourceCatalog<McpResource>>();
         catalog
@@ -73,12 +151,12 @@ public sealed class DefaultMcpServerResourceServiceTests
             .Setup(instance => instance.GetResourcesAsync())
             .ReturnsAsync(providerResources);
 
-        return new DefaultMcpServerResourceService(catalog.Object, [provider.Object], sdkResources);
+        return new DefaultMcpServerResourceService(catalog.Object, [provider.Object], sdkResources, services ?? McpExposureTestServices.Create());
     }
 
     private static McpResource CreateCatalogResource(string name, string uri)
     {
-        return new McpResource
+        var resource = new McpResource
         {
             ItemId = name,
             Source = "test",
@@ -88,6 +166,11 @@ public sealed class DefaultMcpServerResourceServiceTests
                 Uri = uri,
             },
         };
+
+        // Unless a test says otherwise, anyone may read the resource, so the tests are about the merge and the settings.
+        resource.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.Anyone });
+
+        return resource;
     }
 
     private static McpServerResource CreateServerResource(string name, string uri)

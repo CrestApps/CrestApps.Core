@@ -9,7 +9,9 @@ namespace CrestApps.Core.AI.Tooling;
 /// </summary>
 /// <remarks>
 /// A policy only lowers approvals that come from a tool's kind. It never lowers a tool's approval floor (an explicit
-/// <c>.RequireApproval()</c>, or a consequential WebMCP page tool), see <see cref="ToolRegistryEntry.ApprovalFloor"/>.
+/// <c>.RequireApproval()</c>, an administrator's "always ask" on a tool instance, a remote connection or one remote tool,
+/// or a consequential WebMCP page tool), see <see cref="ToolRegistryEntry.ApprovalFloor"/> and
+/// <see cref="AIToolAccessSubject.ApprovalFloor"/>.
 /// </remarks>
 public sealed class ToolApprovalPolicy
 {
@@ -89,6 +91,7 @@ public sealed class ToolApprovalPolicy
 
         return entry.RequiresApproval &&
             entry.ApprovalFloor is null &&
+            entry.AccessSubject?.ApprovalFloor is null &&
             _runWithoutAsking.Contains(entry.Kind);
     }
 }

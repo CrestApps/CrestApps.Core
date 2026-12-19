@@ -17,6 +17,7 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
 
     private readonly IMcpServerMetadataCacheProvider _metadataProvider;
     private readonly ISourceCatalog<McpConnection> _store;
+    private readonly IMcpToolPinService _pinService;
     private readonly ILogger<McpToolRegistryProvider> _logger;
 
     /// <summary>
@@ -24,14 +25,17 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
     /// </summary>
     /// <param name="metadataProvider">The metadata provider.</param>
     /// <param name="store">The store.</param>
+    /// <param name="pinService">The pins of the tools administrators accepted; only those tools are offered.</param>
     /// <param name="logger">The logger.</param>
     public McpToolRegistryProvider(
         IMcpServerMetadataCacheProvider metadataProvider,
         ISourceCatalog<McpConnection> store,
+        IMcpToolPinService pinService,
         ILogger<McpToolRegistryProvider> logger)
     {
         _metadataProvider = metadataProvider;
         _store = store;
+        _pinService = pinService;
         _logger = logger;
     }
 
@@ -75,6 +79,9 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
 
                 var connectionId = connection.ItemId;
 
+                // Only the tools an administrator accepted, exactly as they were accepted, are offered.
+                var acceptedTools = await _pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+
                 // A profile may take only some of a connection's tools. No entry for the connection means all of
                 // them, which keeps every existing profile behaving exactly as it did.
                 HashSet<string> allowedToolNames = null;
@@ -88,7 +95,7 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
 
                 var skipped = 0;
 
-                foreach (var tool in capabilities.Tools)
+                foreach (var tool in acceptedTools)
                 {
                     if (string.IsNullOrWhiteSpace(tool.Name))
                     {
@@ -102,8 +109,14 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
                     }
 
                     var toolName = tool.Name;
-                    var toolDescription = tool.Description ?? toolName;
-                    var toolSchema = tool.InputSchema ?? _emptySchema;
+
+                    // The remote server wrote the description: it is cut to a length so it cannot crowd out the prompt.
+                    var toolDescription = RemoteToolText.Limit(tool.Description) ?? toolName;
+                    // The descriptions and titles inside the input schema reach the model too: they are cleaned the same way.
+                    var toolSchema = tool.InputSchema is JsonElement inputSchema
+                        ? RemoteToolText.SanitizeSchema(inputSchema)
+                        : _emptySchema;
+                    var subject = connection.CreateToolAccessSubject(toolName);
 
                     entries.Add(new ToolRegistryEntry
                     {
@@ -112,6 +125,12 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
                         Description = toolDescription,
                         Source = ToolRegistryEntrySource.McpServer,
                         SourceId = connectionId,
+                        Kind = subject.Kind,
+                        RequiresApproval = subject.RequiresApproval,
+
+                        // An administrator's "always ask" on the connection or the tool is a floor no approval policy lowers.
+                        ApprovalFloor = subject.ApprovalFloor,
+                        AccessSubject = subject,
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
                             new McpToolProxyFunction(toolName, toolDescription, toolSchema, connectionId)),
                     });

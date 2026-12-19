@@ -20,6 +20,7 @@ public sealed class AgentProxyToolTests
     public async Task ToolAgent_RunsOnTheCallersDeployment_UnlessItNamesItsOwn(string agentDeployment, string expected)
     {
         var agent = new AIProfile { Name = "pdf-agent", Type = AIProfileType.Agent, ChatDeploymentName = agentDeployment };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
 
         var profiles = new Mock<IAIProfileManager>();
@@ -70,6 +71,7 @@ public sealed class AgentProxyToolTests
         // name stored before its tool was renamed.
         var toolNames = Enumerable.Range(1, 24).Select(index => $"tool{index}").Append("oldName").ToArray();
         var agent = new AIProfile { ItemId = "4fz8k2c1x9", Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
         agent.Put(new FunctionInvocationMetadata { Names = toolNames });
 
@@ -94,6 +96,7 @@ public sealed class AgentProxyToolTests
     public async Task ToolAgent_WithoutToolDefinitions_KeepsTheNamesAsStored()
     {
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
         agent.Put(new FunctionInvocationMetadata { Names = ["listOrders", "", "listOrders", "refundOrder"] });
 
@@ -108,6 +111,7 @@ public sealed class AgentProxyToolTests
     public void KeepAgentToolsInScope_AddsNothing_WhenToolsAreOff(bool orchestrationToolsOff, bool completionToolsOff)
     {
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new FunctionInvocationMetadata { Names = ["listOrders"] });
         var context = new OrchestrationContext
         {
@@ -124,6 +128,7 @@ public sealed class AgentProxyToolTests
     public void KeepAgentToolsInScope_AddsNothing_ForAnAgentWithoutTools()
     {
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         var context = new OrchestrationContext { CompletionContext = new AICompletionContext() };
 
         AgentProxyTool.KeepAgentToolsInScope(new ServiceCollection().BuildServiceProvider(), agent, context);
@@ -144,6 +149,8 @@ public sealed class AgentProxyToolTests
             .ToList();
 
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new FunctionInvocationMetadata { Names = agentToolNames });
         var context = new OrchestrationContext { CompletionContext = new AICompletionContext() };
 

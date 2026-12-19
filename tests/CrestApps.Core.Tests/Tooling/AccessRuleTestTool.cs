@@ -24,6 +24,9 @@ internal sealed class AccessRuleTestTool : AIFunction
 
     public override string Description => "Needs a signed-in caller.";
 
+    // An MCP listing accepts only an object schema.
+    public override System.Text.Json.JsonElement JsonSchema { get; } = System.Text.Json.JsonElement.Parse("""{"type":"object","properties":{}}""");
+
     protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _callCount);

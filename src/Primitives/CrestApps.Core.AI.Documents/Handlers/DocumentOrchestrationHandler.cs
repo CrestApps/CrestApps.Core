@@ -193,10 +193,12 @@ public sealed class DocumentOrchestrationHandler : IOrchestrationContextBuilderH
 
         // Discover document processing tools dynamically by purpose
         // to list their descriptions in the system message.
-        var docTools = _toolDefinitions.Tools
-            .Where(t => t.Value.HasPurpose(AIToolPurposes.DocumentProcessing))
-            .Select(t => t.Value)
-            .ToList();
+        // The system prompt names only the tools the caller may be offered.
+        var docTools = await context.OrchestrationContext.ServiceProvider.GetOfferedAIToolsAsync(
+            _toolDefinitions.Tools
+                .Where(t => t.Value.HasPurpose(AIToolPurposes.DocumentProcessing))
+                .Select(t => t.Value),
+            cancellationToken);
 
         var arguments = new Dictionary<string, object>
         {

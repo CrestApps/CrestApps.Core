@@ -4,6 +4,7 @@
 @using CrestApps.Core.AI.A2A.Models
 @using CrestApps.Core.AI.Chat
 @using CrestApps.Core.AI.Claude.Models
+@using CrestApps.Core.AI.Connections
 @using CrestApps.Core.AI.Claude.Services
 @using CrestApps.Core.AI.Copilot.Models
 @using CrestApps.Core.AI.Copilot.Services
@@ -35,6 +36,7 @@
 @inject IOptions<OrchestratorOptions> OrchestratorOptionsAccessor
 @inject IOptions<AIToolDefinitionOptions> ToolOptionsAccessor
 @inject IAIToolAccessEvaluator ToolAccessEvaluator
+@inject IEnumerable<IAIConnectionSelectionFilter> ConnectionFilters
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject IOptionsSnapshot<ClaudeOptions> ClaudeOptionsAccessor
 @inject ClaudeClientService ClaudeClientService
@@ -720,11 +722,29 @@
         interaction.PresencePenalty = _model.PresencePenalty;
         interaction.MaxTokens = _model.MaxTokens;
         interaction.PastMessagesCount = _model.PastMessagesCount;
-        interaction.A2AConnectionIds = _model.AvailableA2AConnections.Where(c => c.IsSelected).Select(c => c.ItemId).ToList();
-        interaction.McpConnectionIds = _model.AvailableMcpConnections.Where(c => c.IsSelected).Select(c => c.ItemId).ToList();
-        interaction.ToolNames = _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name).ToList();
+        // A new interaction has nothing saved, so the shared picker rule keeps only what the user may pick. The chat page
+        // saves later changes through the hub, by the same rule.
+        interaction.A2AConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+            ConnectionFilters,
+            AIConnectionSelectionTypes.A2A,
+            savedConnectionIds: null,
+            _model.AvailableA2AConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
+        interaction.McpConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+            ConnectionFilters,
+            AIConnectionSelectionTypes.Mcp,
+            savedConnectionIds: null,
+            _model.AvailableMcpConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
+        interaction.ToolNames = [.. await AIToolPickerSelection.ApplyToolNamesAsync(
+            ToolOptionsAccessor.Value,
+            ToolAccessEvaluator,
+            authState.User,
+            savedToolNames: null,
+            _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name))];
         _model.SelectedToolInstanceNames = _model.AvailableToolInstances.Where(i => i.IsSelected).Select(i => i.Name).ToArray();
-        interaction.AgentNames = _model.AvailableAgents.Where(a => a.IsSelected).Select(a => a.Name).ToList();
+        interaction.AgentNames = [.. AIToolPickerSelection.ApplyAgentNames(
+            await ProfileManager.GetAsync(AIProfileType.Agent),
+            savedAgentNames: null,
+            _model.AvailableAgents.Where(a => a.IsSelected).Select(a => a.Name))];
         interaction.CreatedUtc = DateTime.UtcNow;
 
         interaction.Alter<AIToolInstanceMetadata>(metadata =>

@@ -317,7 +317,7 @@ public sealed class MyService
 }
 ```
 
-This matters for host-side policy such as auditing, rate limiting, and the Chat Interaction tool-access check, which all run against the `ClaimsPrincipal` that the completion pipeline resolves through `IUserAccessor`. For an AI Session, tool access is decided by the AI Profile configuration; for a Chat Interaction, listable tools are re-verified per-user via `IAIToolAccessEvaluator`. See [Tools](./tools) for both models.
+This matters for host-side policy such as auditing, rate limiting, and the Chat Interaction tool-access check, which all run against the `ClaimsPrincipal` that the completion pipeline resolves through `IUserAccessor`. The [access gate](./tools#tool-access-control) decides which tools are offered to that principal and whether each call runs, for AI sessions and chat interactions alike; `IAIToolAccessEvaluator` only decides which tools a user may pick when saving an interaction's settings. See [Tools](./tools).
 
 ## Scale-out with Redis Backplane
 

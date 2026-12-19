@@ -363,6 +363,19 @@ internal sealed class McpToolProxyFunction : AIFunction
 }
 ```
 
+### `mcp_invoke`
+
+`AddCoreAIMcpClient()` also registers the `mcp_invoke` system tool, which calls a tool, a prompt or a resource of an MCP connection by its connection id. It is limited to what the request selected:
+
+- it has the `AIToolPurposes.McpInvoke` purpose, so the orchestrator offers it only when `AICompletionContext.McpConnectionIds` holds at least one connection
+- `SystemToolRegistryProvider` binds the tool to the completion context it offers it for, and each call is checked against that context (`AIFunctionArguments.GetOfferedCompletionContext()`), not the ambient `AIInvocationScope.Current.CompletionContext`. Inside an agent that is the agent's own selection; a host that runs a completion without a chat gets the same check as a chat
+- the connection must be one of the context's `McpConnectionIds`, and a tool must be one the request takes from that connection: when `McpToolNames` lists the connection, only the tools listed there; otherwise all of them, as `McpToolRegistryProvider` offers them. Prompts and resources need only the connection
+- a call of the tool that was not offered through the tool registry, for example one resolved from the service provider and invoked directly, has no selection and is refused
+- a refused call gets the same "not available" answer as a connection that does not exist, so a caller cannot find out which connections the site has
+- the tool name is an argument, not a function name of the model provider, so any name the MCP specification allows (`RemoteToolText.IsValidMcpToolName`: 1 to 128 ASCII letters, digits, `_`, `-` or `.`, such as `db.query`) can be called; a call that names anything else gets the same "not available" answer
+- a tool must be one an administrator accepted, exactly as it was accepted (see [Pinned tools](#pinned-tools))
+- a tool that needs an approval follows the approval policy of the request the tool was offered for, as the tool's own entry would: it runs when the policy lets its kind run without asking and no [approval floor](#who-may-call-a-connections-tools) applies, and each such call is logged and counted as an automatic approval. Otherwise the tool answers that the call needs a person's approval, which `mcp_invoke` cannot ask for
+
 ### McpAICompletionContextBuilderHandler
 
 Wires MCP connection IDs from the AI profile into the completion context:
@@ -380,6 +393,64 @@ internal sealed class McpAICompletionContextBuilderHandler
 ```
 
 This ensures the orchestrator knows which MCP connections to query for tools when processing a request.
+
+## Who may call a connection's tools
+
+A connection says who may call its remote tools, what they do and whether each call needs an approval, in `McpConnectionAccessMetadata` (stored in `Properties`). It has the fields of every tool configured as data (`Callers`: `Default`, `Anyone`, `SignedInUsers` or `Permissions`, and `Permissions`), a `Kind` and `RequiresApproval`, plus `Tools`, settings that override the connection's for single tools, keyed by the remote tool name.
+
+- A connection saved without it needs its **default permission** (the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `McpConnection` resource), is **`External`** and so **needs an approval** for each call.
+- An override with `Callers = Default` keeps the connection's callers, `Kind = Unspecified` keeps its kind, and an approval on either applies.
+- A remote tool of kind `Destructive` or `Security` is never open to anyone.
+- An explicit `RequiresApproval` on the connection or on one tool's override is an **approval floor** (`AIToolAccessSubject.ApprovalFloor`, carried to `ToolRegistryEntry.ApprovalFloor`): that tool asks before every call, even when a profile's approval policy lets its kind run without asking. An approval that comes only from the kind (`External` by default) is not a floor, and a profile's policy can lift it.
+- The connection-level rule also decides who may read the connection's prompts and resources through `mcp_invoke`. A remote tool that needs an approval runs through `mcp_invoke` only when the request's approval policy lets it run without asking, as it would as a direct entry; see [`mcp_invoke`](#mcp_invoke).
+
+:::warning A per-tool override can open a tool wider than its connection
+An override's `Callers` replaces the connection's callers for that tool; it is not combined with them. An override set to `Anyone` or `SignedInUsers` on a connection limited to a permission opens that tool to more callers than the connection's other tools. An override's `Kind` replaces the connection's kind too, so a tool overridden to `Read` on an `External` connection no longer needs the approval the connection's kind asked for. Only an explicit `RequiresApproval` on the connection still applies to every tool, as a floor. Review the overrides of a connection as carefully as the connection's own rule.
+:::
+
+`McpConnection.CreateToolAccessSubject(toolName)` and `CreateConnectionAccessSubject()` give the gate's subject. A caller who may not call a remote tool never sees it.
+
+A remote tool runs with the connection's own credentials (see [Authentication](#authentication)), the same for every caller. No user token is forwarded to the remote server. But the remote server cannot tell one user from another either: the access rule on the connection is the only control over who may use its tools, and everyone it lets in acts with the connection's rights.
+
+### Pinned tools
+
+Only the remote tools an administrator accepted, exactly as they were accepted, are offered. `McpConnectionToolPins` (in `Properties`) keeps a SHA-256 hash of each accepted tool's name, description and input schema (each field length-prefixed, the schema with its keys sorted, see `McpToolPinning`). A pin covers what the server says about a tool, not what it does: a server that changes a tool's behavior behind an unchanged name, description and schema is not detected. Other metadata the server sends, such as a tool's title, annotations or output schema, is not part of the pin. A tool whose hash differs, or that is new, is not offered (to the model, to `mcp_invoke`) until it is accepted, and each listing logs it at Warning. This stops a server from rewriting a tool after it was approved.
+
+`IMcpToolPinService`:
+
+| Method | Purpose |
+| --- | --- |
+| `GetAcceptedToolsAsync(connection, capabilities)` | The tools that may be offered |
+| `GetChanges(connection, capabilities)` | Each tool as `Accepted`, `New`, `Changed` or `Removed`, with its hash, for an editor |
+| `AcceptChangesAsync(connection, changes)` | Accept the changes the administrator reviewed, by the hashes they were shown; a `Removed` change unpins its tool |
+| `AcceptToolsAsync(connection, tools)` | Accept the given tools as they are now (for an editor that pins what it showed when the connection is saved) |
+| `RevokeToolsAsync(connection, names)` | Unpin tools |
+
+Accepting merges: the pins of tools a call does not name are kept. A tool that changed between the review and the acceptance stays hidden, because the reviewed hash no longer matches.
+
+A connection created from now on starts with an empty set of pins (the MCP connection catalog handler adds it when the connection is created), so it offers no tool until an administrator accepts its tools. The marker comes from the catalog manager's handlers: a host that writes connections straight to `ICatalog<McpConnection>` (as the sample hosts do) puts an empty `McpConnectionToolPins` on a new connection itself, or the connection is treated as one stored before pinning. Only a connection stored before pinning existed, or saved without accepting its tools, has no pins at all. Refusing every tool of every existing connection would break every site on upgrade, so such a connection uses the first successful listing this process sees as its accepted tools, logged at Warning for an administrator to review.
+
+A request never writes pins: neither the tool registry nor `mcp_invoke` saves the connection. The first listing is kept in memory only (`McpUnsavedToolPins`), never put on the connection, so an editor that saves the connection cannot store pins nobody reviewed:
+
+- each later request checks the tools against that listing, so a tool that changes or appears later is held back and logged at Warning, like any changed tool, until an administrator accepts the connection's tools
+- accepting tools (`AcceptChangesAsync` or `AcceptToolsAsync`) starts from the listing kept in memory, which the review showed as accepted, and stores the pins on the connection. Pins stored on the connection always win over the ones kept in memory
+- the entry kept in memory is dropped when the connection's pins are accepted, when the connection is saved with pins, or when it is deleted
+- nothing kept in memory is stored anywhere: after a restart, the first listing is trusted again
+- each host's service container keeps its own (so each tenant of a multi-tenant host does), for up to 1,024 connections. Past that, a new connection without pins offers no tools, and that is logged once
+- a connection without an id offers no tools until its tools are accepted
+
+`IMcpMetadataPromptGenerator` describes only what it is given: filter each connection's capabilities with `IMcpToolPinService.GetOfferedCapabilitiesAsync` first.
+
+Remote descriptions are cut to 1,024 characters (`RemoteToolText.MaxDescriptionLength`) before they reach a model, and the MCP capabilities prompt marks each as untrusted data from the remote server.
+
+### Remote text and names
+
+A remote server writes the names, descriptions and input schemas the model reads, so `RemoteToolText` removes the characters a person reviewing them cannot see: Unicode tag characters (U+E0000 to U+E007F), zero-width characters (U+200B to U+200F, U+2060 to U+2064, U+FEFF), bidirectional controls (U+202A to U+202E, U+2066 to U+2069), variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF), the soft hyphen (U+00AD), the Mongolian vowel separator (U+180E), the combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the interlinear annotation characters (U+FFF9 to U+FFFB).
+
+- Every `description` and `title` string inside a remote tool's input schema is cleaned the same way, and cut like a description or a name (`RemoteToolText.SanitizeSchema`). Other strings, such as `enum` values, are values the tool takes and are left as the server wrote them.
+- A pin hashes the cleaned description. A description that contained one of these characters gets a new hash, so its tool shows as changed, and is not offered, until an administrator accepts it again. Descriptions without them keep their pins.
+- A remote tool is offered only when its name matches `^[a-zA-Z0-9_-]{1,64}$`, a name every model provider accepts; one bad name does not break the request. A remote tool whose name matches, ignoring case, a tool of the application (a registered tool or alias, a tool instance or an agent) is not offered.
+- Remote tools that share a name, ignoring case, are all left out with a warning: tools of two MCP connections, or an MCP tool and an A2A skill. Neither remote server is trusted over the other, and the outcome never depends on the order the tools are listed in. Within one connection, of two tools whose names differ only by case, the first in ordinal order is offered and the other is logged.
 
 ## Capability Resolution
 

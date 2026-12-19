@@ -7,12 +7,15 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Services;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Infrastructure.Indexing;
 using CrestApps.Core.Infrastructure.Indexing.DataSources;
 using CrestApps.Core.Infrastructure.Indexing.Models;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
 using CrestApps.Core.Tests.Support;
+using CrestApps.Core.Tests.Tooling;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -25,8 +28,10 @@ namespace CrestApps.Core.Tests.Core.Orchestration;
 
 public sealed class DataSourcePreemptiveRagHandlerTests
 {
-    [Fact]
-    public async Task HandleAsync_PrioritizesRawUserQueryAndInjectsMatchingContext()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_PrioritizesRawUserQueryAndInjectsMatchingContext(bool searchToolOffered)
     {
         var dataSourceStore = new Mock<IAIDataSourceStore>();
         dataSourceStore.Setup(store => store.FindByIdAsync("data-source-1"))
@@ -60,7 +65,24 @@ public sealed class DataSourcePreemptiveRagHandlerTests
         textNormalizer.Setup(normalizer => normalizer.NormalizeTitle(It.IsAny<string>()))
             .Returns<string>(value => value);
 
-        var services = new ServiceCollection()
+        var serviceCollection = new ServiceCollection();
+
+        // A signed-in caller who is, or is not, offered the search tool.
+        serviceCollection.AddTestCaller(signedIn: true);
+        serviceCollection.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+
+        var searchTool = serviceCollection.AddCoreAITool<AccessRuleTestTool>(SystemToolNames.SearchDataSources);
+
+        if (searchToolOffered)
+        {
+            searchTool.AnonymousSafe();
+        }
+        else
+        {
+            searchTool.RequirePermission(new AssertionRequirement(_ => false));
+        }
+
+        var services = serviceCollection
             .AddSingleton<IAIDataSourceStore>(dataSourceStore.Object)
             .AddSingleton<ISearchIndexProfileStore>(indexProfileStore.Object)
             .AddSingleton<IAIDeploymentManager>(deploymentManager.Object)
@@ -118,6 +140,9 @@ public sealed class DataSourcePreemptiveRagHandlerTests
         Assert.Contains("Since 1941, the 20th Century Theater has been", systemMessage);
         Assert.DoesNotContain("Directions and parking information.", systemMessage);
         Assert.True(context.Properties.ContainsKey("DataSourceReferences"));
+
+        // The search tool is named only to a caller it is offered to.
+        Assert.Equal(searchToolOffered, systemMessage.Contains(SystemToolNames.SearchDataSources, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -1005,7 +1030,14 @@ public sealed class DataSourcePreemptiveRagHandlerTests
 
         public Task<string> RenderAsync(string id, IDictionary<string, object> arguments = null, CancellationToken cancellationToken = default)
         {
-            return Task.FromResult(id == AITemplateIds.DataSourceContextHeader ? "[Retrieved Data Source Context]" : string.Empty);
+            if (id != AITemplateIds.DataSourceContextHeader)
+            {
+                return Task.FromResult(string.Empty);
+            }
+
+            return Task.FromResult(arguments is not null && arguments.TryGetValue("searchToolName", out var toolName)
+                ? $"[Retrieved Data Source Context] Search more with {toolName}."
+                : "[Retrieved Data Source Context]");
         }
     }
 }

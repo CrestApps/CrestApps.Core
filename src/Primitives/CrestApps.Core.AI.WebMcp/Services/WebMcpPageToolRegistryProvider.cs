@@ -90,6 +90,7 @@ internal sealed class WebMcpPageToolRegistryProvider : IToolRegistryProvider
                 // The page marks the tool consequential, and only the profile's own switch above lets it run unasked:
                 // no approval policy lowers it.
                 ApprovalFloor = tool.Consequential && !settings.AllowConsequentialPageTools ? ToolApprovalMode.EveryCall : null,
+                AccessSubject = AIToolAccessSubject.ForClientTool(tool.FunctionName, "webmcp", tool.Consequential && !settings.AllowConsequentialPageTools),
                 CreateAsync = _ => ValueTask.FromResult<AITool>(new WebMcpPageToolFunction(tool, connectionId, _client)),
             })
             .ToList();

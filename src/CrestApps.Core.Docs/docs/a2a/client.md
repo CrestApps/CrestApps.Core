@@ -50,13 +50,13 @@ The A2A client solves all of this. It fetches Agent Cards from remote hosts, con
 
 ### Built-in Tools
 
-Three system tools are registered automatically:
+Three system tools are registered automatically. They have the `AIToolPurposes.AgentDiscovery` purpose, so they are offered only when the request has A2A connections or names agents, and each tells only of what that request offers:
 
 | Tool Name | Class | Purpose |
 |-----------|-------|---------|
-| `listAvailableAgents` | `ListAvailableAgentsFunction` | Lists all available agents — both local AI profiles and remote A2A agents |
+| `listAvailableAgents` | `ListAvailableAgentsFunction` | Lists the agents the request offers: its local AI profiles and the agents of its A2A connections |
 | `findAgentForTask` | `FindAgentForTaskFunction` | Finds the best agents for a given task using keyword matching |
-| `findToolsForTask` | `FindToolsForTaskFunction` | Discovers tools (including remote agent skills) relevant to a task |
+| `findToolsForTask` | `FindToolsForTaskFunction` | Finds, among the tools the request handed to the model, the ones relevant to a task |
 
 ## How It All Fits Together
 
@@ -279,6 +279,14 @@ new ToolRegistryEntry
 
 The tool name is sanitized to contain only letters, digits, and underscores — ensuring compatibility with AI model function-calling requirements.
 
+## Who may call a connection's agent
+
+`A2AConnectionAccessMetadata` (in the connection's `Properties`) says who may call the remote agent (`Callers` and `Permissions`), what it does (`Kind`, `External` when unset) and whether each call needs an approval (`RequiresApproval`, added to what the kind needs). An explicit `RequiresApproval` is an approval floor: the agent's skills ask before every call even when a profile's approval policy lets their kind run without asking. A connection saved without it needs its default permission (the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `A2AConnection` resource), is `External` and needs an approval. A caller who may not call the agent never sees its skills, in the tool list or in the discovery tools. Skill descriptions are cut to 1,024 characters before they reach a model. Skills of one agent card whose names are the same once they are made valid, ignoring case, are all left out with a warning, and so are remote tools of two connections (A2A or MCP) that share a name ignoring case: which one the model gets never depends on the order they are listed in. The rule is checked on every save of the connection; a kind or callers value no version defines is refused, and one already stored is read as `External` with the default permission.
+
+A remote agent runs with the connection's own credentials (see [Authentication](#authentication)), the same for every caller. No user token is forwarded to the remote agent. But the remote agent cannot tell one user from another either: the access rule on the connection is the only control over who may use it, and everyone it lets in acts with the connection's rights.
+
+Agent cards are not pinned the way MCP tools are: a remote agent that changes its card (its skills or their descriptions) is offered with the new card at once. Connect only to agents you trust to that extent, and keep their connections `External` with an approval when their skills act.
+
 ## Agent Proxy Execution
 
 When the AI model decides to invoke a remote agent skill, `A2AAgentProxyTool` handles the execution.
@@ -337,11 +345,11 @@ If communication fails, the error is logged and a user-friendly message is retur
 
 ## Built-in Discovery Tools
 
-The A2A client registers three system tools that help the AI model discover available agents and tools at runtime.
+The A2A client registers three system tools that help the AI model discover available agents and tools at runtime. `SystemToolRegistryProvider` offers them only when the request has A2A connections (`AICompletionContext.A2AConnectionIds`) or names agents (`AICompletionContext.AgentNames`), and binds them to that request's completion context (`AIFunctionArguments.GetOfferedCompletionContext()`). A tool resolved without the registry has no such context and finds nothing.
 
 ### `ListAvailableAgentsFunction`
 
-Lists **all** available agents — both local AI Agent profiles and remote agents from A2A connections. When an agent profile runs directly, that agent is left out of the list (see `AICompletionContext.RunningAgentName`). Inside a sub-agent, which never calls other agents, no local agent is listed.
+Lists the agents the request offers: the local AI Agent profiles that `AgentOfferExtensions.OffersAgent` accepts, the same rule `AgentToolRegistryProvider` uses, and the agents of the request's A2A connections. `OffersAgent` leaves out the agent that runs directly (see `AICompletionContext.RunningAgentName`), and inside a sub-agent, which never calls other agents, it accepts no local agent.
 
 - **Tool name**: `listAvailableAgents`
 - **Parameters**: None
@@ -359,7 +367,7 @@ AI Model: "What agents are available?"
 
 ### `FindAgentForTaskFunction`
 
-Finds the most relevant agents for a given task using keyword and semantic matching. When an agent profile runs directly, that agent is never suggested to itself. Inside a sub-agent, which never calls other agents, no local agent is suggested.
+Finds, among the agents the request offers (the same agents `listAvailableAgents` lists), the most relevant ones for a given task using keyword matching.
 
 - **Tool name**: `findAgentForTask`
 - **Parameters**:
@@ -371,7 +379,7 @@ The function tokenizes the task description and scores each agent based on keywo
 
 ### `FindToolsForTaskFunction`
 
-Discovers tools (including remote agent skills) relevant to a given task.
+Finds the tools relevant to a given task among the tools the request handed to the model.
 
 - **Tool name**: `findToolsForTask`
 - **Parameters**:
@@ -379,7 +387,7 @@ Discovers tools (including remote agent skills) relevant to a given task.
   - `maxResults` (integer, optional) — Maximum tools to return (default: 10)
 - **Returns**: JSON array of tools with `name`, `description`, and `source`
 
-This function delegates to `IToolRegistry.SearchAsync()` to use the same scoring logic as the orchestrator's tool-scoping system. It automatically includes all A2A connections when building the search context.
+It searches only the tools the request handed to the model, which each orchestrator records after the tool materializer left out the tools the caller may not use or that declare no access rule (`AICompletionContext.GetOfferedToolEntries()`). It ranks them with `ToolRelevanceScoper.Search()`, the scoring of tool search, and never resolves the tool registry again, so a call does not re-run the tool providers or change the request's context. A host with its own orchestrator calls `SetOfferedToolEntries()` when it hands tools to the model; without it, the tool finds nothing.
 
 ## Authentication
 

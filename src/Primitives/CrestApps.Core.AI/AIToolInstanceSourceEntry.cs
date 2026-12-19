@@ -1,3 +1,4 @@
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tooling.Parameters;
 using Microsoft.Extensions.Localization;
 
@@ -47,4 +48,11 @@ public sealed class AIToolInstanceSourceEntry
     /// producing a tool whose parameters are silently ignored at invocation time.
     /// </summary>
     public AIToolInstanceParameterCapabilities Parameters { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the source requires of every instance made from it: the kind its instances are at least and
+    /// whether a person may let anyone call them. The default makes instances that write data and that cannot be opened
+    /// to anyone, which fits a source that can do anything, such as one that starts a workflow.
+    /// </summary>
+    public AIToolInstanceSourceAccess Access { get; set; } = new();
 }

@@ -1,5 +1,6 @@
 using CrestApps.Core.AI.Memory;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tools;
 using CrestApps.Core.Templates.Services;
@@ -16,6 +17,7 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
     private readonly IOptionsMonitor<GeneralAIOptions> _generalAIOptions;
     private readonly IOptionsMonitor<ChatInteractionMemoryOptions> _chatInteractionMemoryOptions;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<AIMemoryPreemptiveRagHandler> _logger;
 
     /// <summary>
@@ -33,6 +35,7 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
         IOptionsMonitor<GeneralAIOptions> generalAIOptions,
         IOptionsMonitor<ChatInteractionMemoryOptions> chatInteractionMemoryOptions,
         IHttpContextAccessor httpContextAccessor,
+        IServiceProvider serviceProvider,
         ILogger<AIMemoryPreemptiveRagHandler> logger)
     {
         _memorySearchService = memorySearchService;
@@ -40,6 +43,7 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
         _generalAIOptions = generalAIOptions;
         _chatInteractionMemoryOptions = chatInteractionMemoryOptions;
         _httpContextAccessor = httpContextAccessor;
+        _serviceProvider = serviceProvider;
         _logger = logger;
     }
 
@@ -127,7 +131,9 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
             }).ToList(),
         };
 
-        if (!context.OrchestrationContext.DisableTools)
+        // The search tool is named only when it is offered to the caller.
+        if (!context.OrchestrationContext.DisableTools &&
+            await _serviceProvider.IsAIToolOfferedAsync(SearchUserMemoriesTool.TheName))
         {
             arguments["searchToolName"] = SearchUserMemoriesTool.TheName;
         }

@@ -7,6 +7,12 @@ namespace CrestApps.Core.AI.Mcp;
 /// The generated prompt is injected into the model context so the AI can reason
 /// about when to invoke MCP capabilities via the unified mcp-invoke tool.
 /// </summary>
+/// <remarks>
+/// Pass only the tools the connection offers: filter each connection's capabilities with
+/// <see cref="McpToolPinServiceExtensions.GetOfferedCapabilitiesAsync"/> first, so a tool an administrator has not
+/// accepted, or that changed since, is not described. Remote names, URIs and descriptions are cut and marked as
+/// untrusted text in the prompt.
+/// </remarks>
 public interface IMcpMetadataPromptGenerator
 {
     /// <summary>

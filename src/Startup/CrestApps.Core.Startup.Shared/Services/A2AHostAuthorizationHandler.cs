@@ -1,5 +1,6 @@
 using CrestApps.Core.AI.A2A.Models;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.Startup.Shared.Services;
@@ -26,8 +27,10 @@ public sealed class A2AHostAuthorizationHandler : AuthorizationHandler<A2AHostAu
                 break;
 
             case A2AHostAuthenticationType.ApiKey:
-                if (context.User.Identity?.IsAuthenticated == true &&
-                    context.User.Identity.AuthenticationType == A2AApiKeyAuthenticationDefaults.AuthenticationScheme)
+                // The authentication handler marks a request that carries the host's key. Its principal is a
+                // visitor's unless the application maps the key to a service identity, so it cannot say so itself.
+                if (context.Resource is HttpContext httpContext &&
+                    httpContext.Items.ContainsKey(A2AApiKeyAuthenticationDefaults.KeyAcceptedItemKey))
                 {
                     context.Succeed(requirement);
                 }
