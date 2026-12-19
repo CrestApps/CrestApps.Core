@@ -75,6 +75,9 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
 
                 var connectionId = connection.ItemId;
 
+                // Only the tools an administrator accepted, exactly as they were accepted, are offered.
+                var acceptedTools = await _pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+
                 // A profile may take only some of a connection's tools. No entry for the connection means all of
                 // them, which keeps every existing profile behaving exactly as it did.
                 HashSet<string> allowedToolNames = null;
@@ -88,7 +91,7 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
 
                 var skipped = 0;
 
-                foreach (var tool in capabilities.Tools)
+                foreach (var tool in acceptedTools)
                 {
                     if (string.IsNullOrWhiteSpace(tool.Name))
                     {
@@ -102,8 +105,11 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
                     }
 
                     var toolName = tool.Name;
-                    var toolDescription = tool.Description ?? toolName;
+
+                    // The remote server wrote the description: it is cut to a length so it cannot crowd out the prompt.
+                    var toolDescription = RemoteToolText.Limit(tool.Description) ?? toolName;
                     var toolSchema = tool.InputSchema ?? _emptySchema;
+                    var subject = connection.CreateToolAccessSubject(toolName);
 
                     entries.Add(new ToolRegistryEntry
                     {
@@ -112,7 +118,9 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
                         Description = toolDescription,
                         Source = ToolRegistryEntrySource.McpServer,
                         SourceId = connectionId,
-                        AccessSubject = AIToolAccessSubject.ForMcpTool(connectionId, toolName),
+                        Kind = subject.Kind,
+                        RequiresApproval = subject.RequiresApproval,
+                        AccessSubject = subject,
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
                             new McpToolProxyFunction(toolName, toolDescription, toolSchema, connectionId)),
                     });

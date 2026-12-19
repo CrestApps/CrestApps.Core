@@ -75,16 +75,22 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                     var skillName = SanitizeToolName(skill.Id ?? skill.Name ?? connection.DisplayText);
                     var capturedConnectionId = connectionId;
 
+                    // The remote agent wrote the description: it is cut to a length so it cannot crowd out the prompt.
+                    var description = RemoteToolText.Limit(skill.Description ?? agentCard.Description);
+                    var subject = connection.CreateAccessSubject(skillName);
+
                     entries.Add(new ToolRegistryEntry
                     {
                         Id = $"a2a:{connectionId}:{skillName}",
                         Name = skillName,
-                        Description = skill.Description ?? agentCard.Description,
+                        Description = description,
                         Source = ToolRegistryEntrySource.A2AAgent,
                         SourceId = connectionId,
-                        AccessSubject = AIToolAccessSubject.ForA2AAgent(connectionId, skillName),
+                        Kind = subject.Kind,
+                        RequiresApproval = subject.RequiresApproval,
+                        AccessSubject = subject,
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
-                            new A2AAgentProxyTool(skillName, skill.Description ?? agentCard.Description, connection.Endpoint, capturedConnectionId)),
+                            new A2AAgentProxyTool(skillName, description, connection.Endpoint, capturedConnectionId)),
                     });
                 }
             }

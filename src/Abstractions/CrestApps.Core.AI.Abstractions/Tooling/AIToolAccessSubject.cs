@@ -121,56 +121,72 @@ public sealed class AIToolAccessSubject
     }
 
     /// <summary>
-    /// Creates the subject of a tool of a remote MCP server.
+    /// Creates the subject of a tool of a remote MCP server from the connection's access settings and the tool's own
+    /// override (see <see cref="AIToolConnectionAccessSettings.Resolve"/>). A connection saved without settings needs its
+    /// default permission, is <see cref="AIToolKind.External"/> and needs an approval.
     /// </summary>
-    /// <remarks>
-    /// An MCP connection does not declare who may call its tools yet, so the subject keeps the behavior they have always
-    /// had and says so: it is <see cref="AIToolAccessRule.AnonymousSafe"/>, open to every caller who reaches the profile
-    /// or the chat interaction that selects the connection, and of kind <see cref="AIToolKind.Unspecified"/>. The
-    /// connection's own rule, kind and approval replace this once MCP connections carry them.
-    /// </remarks>
     /// <param name="connectionId">The id of the MCP connection.</param>
     /// <param name="toolName">The name of the tool on the remote server.</param>
+    /// <param name="connectionSettings">The connection's access settings, or <see langword="null"/>.</param>
+    /// <param name="toolSettings">The settings that override the connection's for this tool, or <see langword="null"/>.</param>
+    /// <param name="connectionName">The name of the connection, for the default permission, or <see langword="null"/>.</param>
     /// <returns>The subject.</returns>
-    public static AIToolAccessSubject ForMcpTool(string connectionId, string toolName)
+    public static AIToolAccessSubject ForMcpTool(
+        string connectionId,
+        string toolName,
+        AIToolConnectionAccessSettings connectionSettings = null,
+        AIToolConnectionAccessSettings toolSettings = null,
+        string connectionName = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(connectionId);
         ArgumentException.ThrowIfNullOrEmpty(toolName);
+
+        var (rule, kind, requiresApproval) = AIToolConnectionAccessSettings.Resolve(
+            connectionSettings,
+            toolSettings,
+            new AIToolAccessResource(AIToolAccessResourceType.McpConnection, connectionId, connectionName));
 
         return new AIToolAccessSubject(
             AIToolAccessSubjectType.McpTool,
             toolName,
             connectionId,
-            AIToolAccessRule.AnonymousSafe,
-            AIToolKind.Unspecified,
-            false,
+            rule,
+            kind,
+            requiresApproval,
             null);
     }
 
     /// <summary>
-    /// Creates the subject of a skill of a remote agent reached through an A2A connection.
+    /// Creates the subject of a skill of a remote agent reached through an A2A connection, from the connection's access
+    /// settings. A connection saved without settings needs its default permission, is <see cref="AIToolKind.External"/>
+    /// and needs an approval.
     /// </summary>
-    /// <remarks>
-    /// An A2A connection does not declare who may call its agent yet, so the subject keeps the behavior it has always
-    /// had and says so: it is <see cref="AIToolAccessRule.AnonymousSafe"/>, open to every caller who reaches the profile
-    /// or the chat interaction that selects the connection, and of kind <see cref="AIToolKind.Unspecified"/>. The
-    /// connection's own rule, kind and approval replace this once A2A connections carry them.
-    /// </remarks>
     /// <param name="connectionId">The id of the A2A connection.</param>
     /// <param name="skillName">The function name the model sees for the skill.</param>
+    /// <param name="connectionSettings">The connection's access settings, or <see langword="null"/>.</param>
+    /// <param name="connectionName">The name of the connection, for the default permission, or <see langword="null"/>.</param>
     /// <returns>The subject.</returns>
-    public static AIToolAccessSubject ForA2AAgent(string connectionId, string skillName)
+    public static AIToolAccessSubject ForA2AAgent(
+        string connectionId,
+        string skillName,
+        AIToolConnectionAccessSettings connectionSettings = null,
+        string connectionName = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(connectionId);
         ArgumentException.ThrowIfNullOrEmpty(skillName);
+
+        var (rule, kind, requiresApproval) = AIToolConnectionAccessSettings.Resolve(
+            connectionSettings,
+            null,
+            new AIToolAccessResource(AIToolAccessResourceType.A2AConnection, connectionId, connectionName));
 
         return new AIToolAccessSubject(
             AIToolAccessSubjectType.A2AAgent,
             skillName,
             connectionId,
-            AIToolAccessRule.AnonymousSafe,
-            AIToolKind.Unspecified,
-            false,
+            rule,
+            kind,
+            requiresApproval,
             null);
     }
 

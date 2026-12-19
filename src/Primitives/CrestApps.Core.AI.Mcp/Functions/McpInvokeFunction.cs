@@ -98,6 +98,18 @@ internal sealed class McpInvokeFunction : AIFunction
             return NotAvailable();
         }
 
+        // The connection's rule (or, for a tool, the tool's) decides whether the caller may use the capability, and a
+        // tool must be one an administrator accepted, exactly as it was accepted. Anything else is not available.
+        if (!await IsAllowedAsync(arguments, connection, type, id, cancellationToken))
+        {
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation("AI tool '{ToolName}' refused an MCP capability the caller may not use or that was not accepted.", Name);
+            }
+
+            return NotAvailable();
+        }
+
         var mcpService = arguments.Services.GetRequiredService<McpService>();
         var client = await mcpService.GetOrCreateClientAsync(connection);
 
@@ -185,6 +197,64 @@ internal sealed class McpInvokeFunction : AIFunction
         }
 
         return toolNames.Contains(id, StringComparer.Ordinal);
+    }
+
+    private static async Task<bool> IsAllowedAsync(
+        AIFunctionArguments arguments,
+        McpConnection connection,
+        string type,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var services = arguments.Services;
+        var isTool = string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase);
+        var subject = isTool
+            ? connection.CreateToolAccessSubject(id)
+            : connection.CreateConnectionAccessSubject();
+
+        var gate = services.GetService<IAIToolAccessGate>();
+
+        if (gate is null)
+        {
+            if (subject.Rule?.IsAnonymousSafe != true)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            var caller = AIToolCaller.From(services.GetService<CrestApps.Core.Security.IUserAccessor>());
+            var decision = await gate.CanCallAsync(subject, caller, arguments, cancellationToken);
+
+            if (decision?.IsAllowed != true)
+            {
+                return false;
+            }
+        }
+
+        if (!isTool)
+        {
+            return true;
+        }
+
+        // A remote tool that needs an approval is never run through mcp_invoke: nobody is asked for one here.
+        if (subject.RequiresApproval)
+        {
+            return false;
+        }
+
+        var metadataProvider = services.GetService<IMcpServerMetadataCacheProvider>();
+        var pinService = services.GetService<IMcpToolPinService>();
+
+        if (metadataProvider is null || pinService is null)
+        {
+            return false;
+        }
+
+        var capabilities = await metadataProvider.GetCapabilitiesAsync(connection);
+        var accepted = await pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+
+        return accepted.Any(tool => string.Equals(tool.Name, id, StringComparison.Ordinal));
     }
 
     private static string NotAvailable()

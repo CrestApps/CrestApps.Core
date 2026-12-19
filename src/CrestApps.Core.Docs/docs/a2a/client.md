@@ -279,6 +279,10 @@ new ToolRegistryEntry
 
 The tool name is sanitized to contain only letters, digits, and underscores — ensuring compatibility with AI model function-calling requirements.
 
+## Who may call a connection's agent
+
+`A2AConnectionAccessMetadata` (in the connection's `Properties`) says who may call the remote agent (`Callers` and `Permissions`), what it does (`Kind`, `External` when unset) and whether each call needs an approval (`RequiresApproval`, added to what the kind needs). A connection saved without it needs its default permission (the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `A2AConnection` resource), is `External` and needs an approval. A caller who may not call the agent never sees its skills, in the tool list or in the discovery tools. Skill descriptions are cut to 1,024 characters before they reach a model.
+
 ## Agent Proxy Execution
 
 When the AI model decides to invoke a remote agent skill, `A2AAgentProxyTool` handles the execution.

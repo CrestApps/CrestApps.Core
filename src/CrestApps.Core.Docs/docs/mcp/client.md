@@ -391,6 +391,33 @@ internal sealed class McpAICompletionContextBuilderHandler
 
 This ensures the orchestrator knows which MCP connections to query for tools when processing a request.
 
+## Who may call a connection's tools
+
+A connection says who may call its remote tools, what they do and whether each call needs an approval, in `McpConnectionAccessMetadata` (stored in `Properties`). It has the fields of every tool configured as data (`Callers`: `Default`, `Anyone`, `SignedInUsers` or `Permissions`, and `Permissions`), a `Kind` and `RequiresApproval`, plus `Tools`, settings that override the connection's for single tools, keyed by the remote tool name.
+
+- A connection saved without it needs its **default permission** (the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `McpConnection` resource), is **`External`** and so **needs an approval** for each call.
+- An override with `Callers = Default` keeps the connection's callers, `Kind = Unspecified` keeps its kind, and an approval on either applies.
+- A remote tool of kind `Destructive` or `Security` is never open to anyone.
+- The connection-level rule also decides who may read the connection's prompts and resources through `mcp_invoke`. `mcp_invoke` never runs a remote tool that needs an approval, since nobody is asked for one there.
+
+`McpConnection.CreateToolAccessSubject(toolName)` and `CreateConnectionAccessSubject()` give the gate's subject. A caller who may not call a remote tool never sees it.
+
+### Pinned tools
+
+Only the remote tools an administrator accepted, exactly as they were accepted, are offered. `McpConnectionToolPins` (in `Properties`) keeps a SHA-256 hash of each accepted tool's name, description and input schema. A tool whose hash differs, or that is new, is not offered (to the model, to `mcp_invoke`) until it is accepted, and each listing logs it at Warning. This stops a server from rewriting a tool after it was approved.
+
+`IMcpToolPinService`:
+
+| Method | Purpose |
+| --- | --- |
+| `GetAcceptedToolsAsync(connection, capabilities)` | The tools that may be offered |
+| `GetChanges(connection, capabilities)` | Each tool as `Accepted`, `New`, `Changed` or `Removed`, for an editor |
+| `AcceptToolsAsync(connection, tools)` | Accept the given tools as they are now, and save the connection |
+
+A connection that has no pins yet (saved before pinning existed, or saved without accepting its tools) gets the tools of its first successful listing pinned, logged at Information. Refusing every tool of every existing connection would break every site on upgrade, and pinning what the server lists now still stops any later change. An editor should call `AcceptToolsAsync` when an administrator saves a connection after reviewing its tools.
+
+Remote descriptions are cut to 1,024 characters (`RemoteToolText.MaxDescriptionLength`) before they reach a model, and the MCP capabilities prompt marks each as untrusted data from the remote server.
+
 ## Capability Resolution
 
 For profiles with many MCP connections, the framework can filter capabilities using semantic similarity before invoking tools.

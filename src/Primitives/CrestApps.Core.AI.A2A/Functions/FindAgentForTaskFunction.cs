@@ -140,7 +140,9 @@ internal sealed class FindAgentForTaskFunction : AIFunction
                 : [];
             foreach (var connection in connections)
             {
-                if (string.IsNullOrWhiteSpace(connection.Endpoint))
+                // A connection whose agent the caller may not call leaves no trace in the list.
+                if (string.IsNullOrWhiteSpace(connection.Endpoint) ||
+                    !await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(connection.DisplayText ?? connection.ItemId), cancellationToken))
                 {
                     continue;
                 }
@@ -162,7 +164,7 @@ internal sealed class FindAgentForTaskFunction : AIFunction
                         }
 
                         var score = ScoreRelevance(queryTokens, tokenizer.Tokenize(text));
-                        scoredAgents.Add((new { name = skill.Name ?? skill.Id, id = skill.Id, description = skill.Description ?? agentCard.Description, source = "remote", host = connection.DisplayText, tags = skill.Tags, relevanceScore = Math.Round(score, 3), }, score));
+                        scoredAgents.Add((new { name = skill.Name ?? skill.Id, id = skill.Id, description = RemoteToolText.Limit(skill.Description ?? agentCard.Description), source = "remote", host = connection.DisplayText, tags = skill.Tags, relevanceScore = Math.Round(score, 3), }, score));
                     }
                 }
                 catch (Exception ex)
