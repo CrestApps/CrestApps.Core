@@ -139,6 +139,53 @@ var secret = protector.Unprotect(stored);                // inside the tool
 
 The built-in HTTP tool follows this pattern: on edit, a blank secret reuses the previously stored value, and a config-seeded plain value is used as it is. The HTTP and Algolia tools read their credentials through [`ICredentialReader`](core-services.md#credentials-a-record-uses), so a host can supply them from somewhere else, such as a secret store.
 
+## Who may call an instance
+
+Every instance carries who may call it, what it does, whether each call needs an approval and where it is exposed, in `AIToolInstanceAccessMetadata` (stored in `Properties` with `Put` and `TryGet`). The access gate reads them, so a caller who may not use an instance never sees it: not in the model's tools, the system prompt, the MCP server's list or WebMCP.
+
+| Field | Values | Default |
+| --- | --- | --- |
+| `Callers` | `Default`, `Anyone`, `SignedInUsers`, `Permissions` | `Default`: the permission the application gives tool instances by default |
+| `Permissions` | Permission names, any of which is enough | none |
+| `Kind` | `Read`, `Write`, `External`, `Destructive`, `Security` | the source's minimum |
+| `RequiresApproval` | `true` adds an approval | from the kind |
+| `ExposeToMcp`, `ExposeToWebMcp` | `true` lets the MCP server or WebMCP expose the instance | `false` |
+
+The values that apply (`AIToolInstanceEffectiveAccess.Resolve`, or `AIOptions.GetEffectiveAccess(instance)`) follow what the instance's source requires:
+
+- The kind is the higher of the chosen kind and the source's `MinimumKind` (ranked `Read` < `Write` < `External` < `Destructive` < `Security`), so a person can raise it but never lower it.
+- An approval is needed when the kind needs one (`External`, `Destructive`, `Security`) or the instance asks for one.
+- `Anyone` is honored only when the source's `AllowsAnyone` is `true` and the kind is neither `Destructive` nor `Security`; otherwise the instance falls back to `Default`. The catalog handler refuses to save such an instance, and `Permissions` without a name, whatever the save path.
+
+A permission name, and the default permission, belong to the application: the gate asks `IAIToolPermissionResolver` to turn them into checks for `IAuthorizationService`. The default resolver reads a name as the name of an authorization policy and the default permission as the policy named in `AIToolPermissionOptions.DefaultPolicyName`; with no such policy nobody holds it. A name the resolver does not know lets nobody in.
+
+```csharp
+builder.Services.Configure<AIToolPermissionOptions>(options => options.DefaultPolicyName = "Admin");
+```
+
+A source declares its rules when it is registered, on `AIToolInstanceSourceEntry.Access`:
+
+```csharp
+builder.AddSource<MyReadOnlySource>("my-source", entry =>
+{
+    entry.Access = new AIToolInstanceSourceAccess
+    {
+        MinimumKind = AIToolKind.Read,
+        AllowsAnyone = true,
+    };
+});
+```
+
+A source that declares nothing makes `Write` instances that cannot be opened to anyone. `MinimumKindResolver` reads the minimum from one instance's settings, as the HTTP API request source does with its method. The built-in sources:
+
+| Source | Minimum kind | Anyone |
+| --- | --- | --- |
+| HTTP API request | `External`; `Destructive` for `DELETE` | only if the host sets `AllowsAnyone` |
+| Documentation and website search | `Read` | allowed |
+| Data source search | `Read` | allowed |
+
+An instance saved before it had rules reads as the defaults: its default permission, its source's minimum kind, the approval that kind needs, and not exposed to MCP or WebMCP.
+
 ## Registering a Source
 
 Register sources through the `AddToolInstances(...)` feature builder on the AI suite. Call `AddSource<TSource>(name, configure)` for each source:

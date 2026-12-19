@@ -117,7 +117,7 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
         var decision = await DecideAsync(tool, caller, arguments, services, cancellationToken)
             ?? throw new InvalidOperationException($"The access check of the AI tool '{tool.Name}' gave no decision.");
 
-        if (!decision.IsAllowed || (tool.Rule.Requirement is null && tool.Rule.PolicyType is null))
+        if (!decision.IsAllowed || (!tool.Rule.IsPermission && tool.Rule.PolicyType is null))
         {
             return decision;
         }
@@ -272,6 +272,88 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
                 : AIToolAccessDecision.Refuse();
         }
 
+        if (rule.PermissionNames is not null || rule.DefaultPermissionResource is not null)
+        {
+            return await AuthorizeConfiguredPermissionAsync(caller, rule, services, cancellationToken)
+                ? AIToolAccessDecision.Allow()
+                : AIToolAccessDecision.Refuse();
+        }
+
         return AIToolAccessDecision.Refuse();
+    }
+
+    /// <summary>
+    /// Checks the permission of a tool configured as data: any of its permission names, or its record's default
+    /// permission, as <see cref="IAIToolPermissionResolver"/> resolves them. A name or a default the resolver does not
+    /// know lets nobody in, and so does a host without a resolver.
+    /// </summary>
+    /// <param name="caller">The caller.</param>
+    /// <param name="rule">The rule, with <see cref="AIToolAccessRule.PermissionNames"/> or <see cref="AIToolAccessRule.DefaultPermissionResource"/>.</param>
+    /// <param name="services">The services of the request or of the call.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns><see langword="true"/> when the caller holds one of the permissions.</returns>
+    protected virtual async ValueTask<bool> AuthorizeConfiguredPermissionAsync(
+        AIToolCaller caller,
+        AIToolAccessRule rule,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+        ArgumentNullException.ThrowIfNull(rule);
+        ArgumentNullException.ThrowIfNull(services);
+
+        var resolver = services.GetService<IAIToolPermissionResolver>();
+
+        if (resolver is null)
+        {
+            return false;
+        }
+
+        var checks = new List<AIToolPermissionCheck>();
+
+        if (rule.PermissionNames is not null)
+        {
+            foreach (var name in rule.PermissionNames)
+            {
+                var check = await resolver.ResolveAsync(name, cancellationToken);
+
+                if (check is null)
+                {
+                    _logger.LogWarning("The permission '{PermissionName}' an AI tool names is not known to the application, so it lets nobody call the tool.", name);
+
+                    continue;
+                }
+
+                checks.Add(check);
+            }
+        }
+        else
+        {
+            var check = await resolver.ResolveDefaultAsync(rule.DefaultPermissionResource, cancellationToken);
+
+            if (check is not null)
+            {
+                checks.Add(check);
+            }
+        }
+
+        if (checks.Count == 0)
+        {
+            return false;
+        }
+
+        var authorizationService = services.GetRequiredService<IAuthorizationService>();
+
+        foreach (var check in checks)
+        {
+            var result = await authorizationService.AuthorizeAsync(caller.Principal, check.Resource, check.Requirements);
+
+            if (result.Succeeded)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

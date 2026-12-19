@@ -14,11 +14,15 @@ public sealed class AIToolAccessRule
     private AIToolAccessRule(
         IAuthorizationRequirement requirement,
         Type policyType,
-        bool requiresSignedInUser)
+        bool requiresSignedInUser,
+        IReadOnlyList<string> permissionNames = null,
+        AIToolAccessResource defaultPermissionResource = null)
     {
         Requirement = requirement;
         PolicyType = policyType;
         RequiresSignedInUser = requiresSignedInUser;
+        PermissionNames = permissionNames;
+        DefaultPermissionResource = defaultPermissionResource;
     }
 
     /// <summary>
@@ -36,7 +40,17 @@ public sealed class AIToolAccessRule
     /// <summary>
     /// Gets a value indicating whether anyone may call the tool. No check runs for such a tool.
     /// </summary>
-    public bool IsAnonymousSafe => Requirement is null && PolicyType is null && !RequiresSignedInUser;
+    public bool IsAnonymousSafe => Requirement is null &&
+        PolicyType is null &&
+        !RequiresSignedInUser &&
+        PermissionNames is null &&
+        DefaultPermissionResource is null;
+
+    /// <summary>
+    /// Gets a value indicating whether the rule is decided by a permission: a fixed requirement, permission names or the
+    /// default permission of a record.
+    /// </summary>
+    public bool IsPermission => Requirement is not null || PermissionNames is not null || DefaultPermissionResource is not null;
 
     /// <summary>
     /// Gets a value indicating whether only a signed-in person may call the tool (see <see cref="SignedInUser"/>).
@@ -53,6 +67,19 @@ public sealed class AIToolAccessRule
     /// the rule is not a policy.
     /// </summary>
     public Type PolicyType { get; }
+
+    /// <summary>
+    /// Gets the names of the permissions any of which lets a caller call the tool, or <see langword="null"/> when the
+    /// rule is not made of permission names. The application resolves each name with
+    /// <see cref="IAIToolPermissionResolver.ResolveAsync"/>; a name it does not know lets nobody in.
+    /// </summary>
+    public IReadOnlyList<string> PermissionNames { get; }
+
+    /// <summary>
+    /// Gets the record whose default permission lets a caller call the tool, or <see langword="null"/> when the rule is
+    /// not a default permission. The application resolves it with <see cref="IAIToolPermissionResolver.ResolveDefaultAsync"/>.
+    /// </summary>
+    public AIToolAccessResource DefaultPermissionResource { get; }
 
     /// <summary>
     /// Creates the rule of a tool that needs one fixed permission.
@@ -75,5 +102,41 @@ public sealed class AIToolAccessRule
         where TPolicy : class, IAIToolAccessPolicy
     {
         return new AIToolAccessRule(null, typeof(TPolicy), false);
+    }
+
+    /// <summary>
+    /// Creates the rule of a tool configured as data that the holders of any of the named permissions may call.
+    /// </summary>
+    /// <param name="permissionNames">The permission names. There must be at least one.</param>
+    /// <returns>The rule.</returns>
+    public static AIToolAccessRule ForPermissionNames(IEnumerable<string> permissionNames)
+    {
+        ArgumentNullException.ThrowIfNull(permissionNames);
+
+        var names = permissionNames
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (names.Length == 0)
+        {
+            throw new ArgumentException("At least one permission name is required.", nameof(permissionNames));
+        }
+
+        return new AIToolAccessRule(null, null, false, names);
+    }
+
+    /// <summary>
+    /// Creates the rule of a tool configured as data that the holders of its record's default permission may call, such
+    /// as a tool instance saved before it had a rule.
+    /// </summary>
+    /// <param name="resource">The record.</param>
+    /// <returns>The rule.</returns>
+    public static AIToolAccessRule ForDefaultPermission(AIToolAccessResource resource)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+
+        return new AIToolAccessRule(null, null, false, defaultPermissionResource: resource);
     }
 }

@@ -134,6 +134,10 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     });
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("Admin", policy => policy.RequireRole("Administrator"));
+
+// Tool instances, MCP and A2A connections and agents saved without their own rule are open to the holders of their
+// default permission: in this sample, administrators.
+builder.Services.Configure<AIToolPermissionOptions>(options => options.DefaultPolicyName = "Admin");
 builder.Services.AddCascadingAuthenticationState();
 
 // =============================================================================

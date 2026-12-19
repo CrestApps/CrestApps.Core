@@ -95,30 +95,28 @@ public sealed class AIToolAccessSubject
     }
 
     /// <summary>
-    /// Creates the subject of a tool instance.
+    /// Creates the subject of a tool instance from the instance's own access rules held to what its source requires (see
+    /// <see cref="AIToolInstanceEffectiveAccess"/>): who may call it, its kind and whether each call needs an approval.
+    /// An instance saved without rules needs its default permission and is of the kind its source requires at least.
     /// </summary>
-    /// <remarks>
-    /// A tool instance does not declare who may call it yet, so its subject keeps the behavior it has always had and
-    /// says so: it is <see cref="AIToolAccessRule.AnonymousSafe"/>, open to every caller who reaches the profile, the
-    /// chat interaction or the other resource that names the instance, and of kind <see cref="AIToolKind.Unspecified"/>.
-    /// Who may name an instance on a resource is decided where the resource is edited. The instance's own rule, kind and
-    /// approval replace this once tool instances carry them.
-    /// </remarks>
     /// <param name="instance">The tool instance.</param>
     /// <param name="functionName">The function name the model sees for the instance.</param>
+    /// <param name="sourceAccess">What the instance's source requires, or <see langword="null"/> for a source that declares nothing.</param>
     /// <returns>The subject.</returns>
-    public static AIToolAccessSubject ForToolInstance(AIToolInstance instance, string functionName)
+    public static AIToolAccessSubject ForToolInstance(AIToolInstance instance, string functionName, AIToolInstanceSourceAccess sourceAccess = null)
     {
         ArgumentNullException.ThrowIfNull(instance);
         ArgumentException.ThrowIfNullOrEmpty(functionName);
+
+        var access = AIToolInstanceEffectiveAccess.Resolve(instance, sourceAccess);
 
         return new AIToolAccessSubject(
             AIToolAccessSubjectType.ToolInstance,
             functionName,
             instance.ItemId ?? instance.Name,
-            AIToolAccessRule.AnonymousSafe,
-            AIToolKind.Unspecified,
-            false,
+            access.Rule,
+            access.Kind,
+            access.RequiresApproval,
             null);
     }
 

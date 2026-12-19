@@ -129,6 +129,59 @@ internal sealed class AIToolInstanceCatalogHandler : CatalogEntryHandlerBase<AIT
         await ValidateUniqueNameAsync(context, cancellationToken);
 
         ValidateParameters(context);
+
+        ValidateAccess(context);
+    }
+
+    private void ValidateAccess(ValidatingContext<AIToolInstance> context)
+    {
+        // Every save path (editors, recipes, deployments, AI tools, APIs) goes through here, so the rules a source
+        // requires cannot be bypassed by any of them.
+        if (!context.Model.TryGet<AIToolInstanceAccessMetadata>(out var access))
+        {
+            return;
+        }
+
+        var memberPrefix = nameof(AIToolInstanceAccessMetadata);
+
+        if (!Enum.IsDefined(access.Callers))
+        {
+            context.Result.Fail(new ValidationResult(
+                S["Choose who may call the tool."], [$"{memberPrefix}.{nameof(AIToolInstanceAccessMetadata.Callers)}"]));
+
+            return;
+        }
+
+        if (!Enum.IsDefined(access.Kind))
+        {
+            context.Result.Fail(new ValidationResult(
+                S["Choose what the tool does."], [$"{memberPrefix}.{nameof(AIToolInstanceAccessMetadata.Kind)}"]));
+
+            return;
+        }
+
+        if (access.Callers == AIToolCallers.Permissions && access.GetPermissionNames().Count == 0)
+        {
+            context.Result.Fail(new ValidationResult(
+                S["Choose at least one permission that lets a caller call the tool."], [$"{memberPrefix}.{nameof(AIToolInstanceAccessMetadata.Permissions)}"]));
+        }
+
+        if (access.Callers != AIToolCallers.Anyone)
+        {
+            return;
+        }
+
+        var sourceAccess = _aiOptions.GetToolInstanceSourceAccess(context.Model.Source);
+        var kind = sourceAccess.GetMinimumKind(context.Model).Max(access.Kind);
+
+        if (!sourceAccess.IsAnyoneAllowed(kind))
+        {
+            context.Result.Fail(new ValidationResult(
+                kind is AIToolKind.Destructive or AIToolKind.Security
+                    ? S["A tool that destroys data or changes security settings cannot be open to anyone. Choose signed-in users or a permission."]
+                    : S["This tool's source does not let anyone call its tools. Choose signed-in users or a permission."],
+                [$"{memberPrefix}.{nameof(AIToolInstanceAccessMetadata.Callers)}"]));
+        }
     }
 
     private void ValidateParameters(ValidatingContext<AIToolInstance> context)
