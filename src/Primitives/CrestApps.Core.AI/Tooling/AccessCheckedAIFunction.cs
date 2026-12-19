@@ -2,23 +2,40 @@ using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
-/// Checks the <see cref="AIToolAccessRule"/> of a registered tool right before the tool runs. Every registered tool is
-/// resolved as one of these, so the same check applies whether a chat, an agent, an MCP client, a browser agent, a
-/// voice conversation or background work makes the call. A call whose access cannot be checked does not run.
+/// Asks the <see cref="IAIToolAccessGate"/> whether a call may run, right before the tool runs. A call whose access
+/// cannot be checked does not run.
 /// </summary>
+/// <remarks>
+/// <para>
+/// It comes in two forms. Every tool registered in code is resolved as one, by its name, so the check also applies
+/// where a tool is used without the materializer, such as the MCP server and WebMCP. And the materializer wraps every
+/// tool it creates in one, around the approval wrappers and the context binding, for the
+/// <see cref="AIToolAccessSubject"/> of its registry entry, so tool instances, MCP tools, A2A agents, agents and client
+/// tools are checked too.
+/// </para>
+/// <para>
+/// A tool registered in code is checked against the rule it has when the call runs, so a rule that changed since the
+/// tool was offered is caught. When the outer form has already checked a call, the inner form of the same tool does not
+/// check it again.
+/// </para>
+/// </remarks>
 internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
 {
+    private static readonly object _checkedCallKey = new();
+
     private readonly string _toolName;
+    private readonly AIToolAccessSubject _subject;
     private readonly IOptions<AIToolDefinitionOptions> _toolDefinitions;
     private readonly ILogger _logger;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="AccessCheckedAIFunction"/> class.
+    /// Initializes a new instance of the <see cref="AccessCheckedAIFunction"/> class for a tool registered in code.
     /// </summary>
     /// <param name="toolName">The name the tool is registered under.</param>
     /// <param name="innerFunction">The tool.</param>
@@ -37,6 +54,36 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
     }
 
     /// <summary>
+    /// Initializes a new instance of the <see cref="AccessCheckedAIFunction"/> class for the tool a registry entry
+    /// describes.
+    /// </summary>
+    /// <param name="subject">The tool and its rule.</param>
+    /// <param name="innerFunction">The tool, with its approval wrapper when it has one.</param>
+    /// <param name="logger">The logger.</param>
+    public AccessCheckedAIFunction(
+        AIToolAccessSubject subject,
+        AIFunction innerFunction,
+        ILogger logger)
+        : base(innerFunction)
+    {
+        ArgumentNullException.ThrowIfNull(subject);
+
+        _subject = subject;
+        _toolName = subject.Name;
+        _logger = logger ?? NullLogger.Instance;
+    }
+
+    /// <summary>
+    /// Gets the tool and its rule, when this is the form the materializer created.
+    /// </summary>
+    internal AIToolAccessSubject Subject => _subject;
+
+    /// <summary>
+    /// Gets the function this check runs before.
+    /// </summary>
+    internal AIFunction WrappedFunction => InnerFunction;
+
+    /// <summary>
     /// Runs the tool when the caller may use it. Otherwise answers with a message that says the tool was not run.
     /// </summary>
     /// <param name="arguments">The arguments of the call.</param>
@@ -44,13 +91,21 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
     /// <returns>The result of the tool, or the message.</returns>
     protected override async ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        if (_subject is null && TryTakeCheckedCall(arguments, _toolName))
+        {
+            // The materializer's check of this call ran a moment ago, around the approval: it decided for this tool.
+            return await base.InvokeCoreAsync(arguments, cancellationToken);
+        }
+
         // Arguments can be handed from one tool to another. A record another tool was authorized for must not be
         // read as this one's.
         arguments.SetAuthorizedRecord(null);
 
-        var options = _toolDefinitions.Value;
+        var subject = ResolveSubject(arguments);
 
-        if (!options.TryGetTool(_toolName, out var definition) || definition.AccessRule is null)
+        if (subject?.Rule is null)
         {
             _logger.LogError(
                 "The AI tool '{ToolName}' was not run because its registration does not say who may call it. Declare AnonymousSafe(), RequireSignedInUser(), RequirePermission(...) or RequirePolicy<T>() on it.",
@@ -59,16 +114,16 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
             return Refuse("no_rule", $"The tool '{Name}' was not run. It is not set up for use on this site. Do not call it again. Tell the user that this action was not done.");
         }
 
-        if (definition.AccessRule.IsAnonymousSafe)
+        if (subject.Rule.IsAnonymousSafe)
         {
-            return await base.InvokeCoreAsync(arguments, cancellationToken);
+            return await RunCheckedAsync(arguments, cancellationToken);
         }
 
         AIToolAccessDecision decision;
 
         try
         {
-            decision = await AuthorizeAsync(AIToolAccessSubject.ForDefinition(definition), arguments, cancellationToken);
+            decision = await AuthorizeAsync(subject, arguments, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -95,7 +150,83 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
 
         arguments.SetAuthorizedRecord(decision.Record);
 
-        return await base.InvokeCoreAsync(arguments, cancellationToken);
+        return await RunCheckedAsync(arguments, cancellationToken);
+    }
+
+    private AIToolAccessSubject ResolveSubject(AIFunctionArguments arguments)
+    {
+        if (_subject is not null && _subject.Type != AIToolAccessSubjectType.CodeTool)
+        {
+            return _subject;
+        }
+
+        // A tool registered in code is checked against the rule it has now, not the one it had when it was offered.
+        var toolDefinitions = _toolDefinitions?.Value
+            ?? arguments.Services?.GetService<IOptions<AIToolDefinitionOptions>>()?.Value;
+
+        if (toolDefinitions is not null && toolDefinitions.TryGetTool(_toolName, out var definition))
+        {
+            return AIToolAccessSubject.ForDefinition(definition);
+        }
+
+        // A code tool the outer form was made for, whose definition cannot be read now, keeps the rule it was offered
+        // with only when there is no way to read the definitions at all.
+        return toolDefinitions is null ? _subject : null;
+    }
+
+    private async ValueTask<object> RunCheckedAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        // Only the outer form of a tool registered in code leaves a mark: the inner form of the same tool takes it and
+        // does not check the call again.
+        if (_subject?.Type != AIToolAccessSubjectType.CodeTool)
+        {
+            return await base.InvokeCoreAsync(arguments, cancellationToken);
+        }
+
+        var originalContext = arguments.Context;
+
+        if (arguments.Context is null)
+        {
+            arguments.Context = new Dictionary<object, object>();
+        }
+        else if (arguments.Context.IsReadOnly)
+        {
+            arguments.Context = new Dictionary<object, object>(arguments.Context);
+        }
+
+        arguments.Context[_checkedCallKey] = _toolName;
+
+        try
+        {
+            return await base.InvokeCoreAsync(arguments, cancellationToken);
+        }
+        finally
+        {
+            // A mark nobody took, such as one under a tool that waits for an approval nobody can give, goes with the call.
+            if (ReferenceEquals(arguments.Context, originalContext) || originalContext is null)
+            {
+                arguments.Context?.Remove(_checkedCallKey);
+            }
+            else
+            {
+                arguments.Context = originalContext;
+            }
+        }
+    }
+
+    private static bool TryTakeCheckedCall(AIFunctionArguments arguments, string toolName)
+    {
+        if (arguments.Context is null ||
+            !arguments.Context.TryGetValue(_checkedCallKey, out var value) ||
+            value is not string checkedName)
+        {
+            return false;
+        }
+
+        // The mark is taken right away, so a tool that hands its arguments to another tool does not pass it on.
+        arguments.Context.Remove(_checkedCallKey);
+
+        return string.Equals(checkedName, toolName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessSubject subject, AIFunctionArguments arguments, CancellationToken cancellationToken)

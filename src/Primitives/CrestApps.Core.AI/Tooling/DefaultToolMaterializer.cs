@@ -9,7 +9,8 @@ namespace CrestApps.Core.AI.Tooling;
 /// <summary>
 /// Default <see cref="IToolMaterializer"/>. Resolves each scoped <see cref="ToolRegistryEntry"/> to an
 /// <see cref="AITool"/> via its factory, de-duplicating by function name, and ordering local/system tools ahead of MCP
-/// tools. Only the entries the <see cref="IAIToolAccessGate"/> offers to the caller are created.
+/// tools. Only the entries the <see cref="IAIToolAccessGate"/> offers to the caller are created, and each created
+/// function is wrapped in one access check, outside its approval wrapper, that asks the gate before every call.
 /// </summary>
 public sealed class DefaultToolMaterializer : IToolMaterializer
 {
@@ -164,7 +165,9 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
 
                 if (offered is not null)
                 {
-                    tools.Add(offered);
+                    // The access check goes outside the approval, so a call the caller may not make is refused before
+                    // the tool, and an approval given earlier does not stand in for it.
+                    tools.Add(WrapForAccess(offered, entry, _logger));
                 }
             }
             catch (Exception ex)
@@ -177,6 +180,32 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
         {
             Tools = tools,
         };
+    }
+
+    /// <summary>
+    /// Wraps a created tool in the access check of its registry entry, outside its approval wrapper, so the gate
+    /// decides each call with the arguments of the call and the caller of the request. A tool that is not a function
+    /// is not run by the function invocation, so it is returned as it is: the offer already decided it.
+    /// </summary>
+    /// <param name="tool">The tool, with its approval wrapper when it has one.</param>
+    /// <param name="entry">The registry entry the tool came from.</param>
+    /// <param name="logger">The logger.</param>
+    /// <returns>The wrapped tool, or <see langword="null"/> when <paramref name="tool"/> is.</returns>
+    internal static AITool WrapForAccess(AITool tool, ToolRegistryEntry entry, ILogger logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        if (tool is not AIFunction function || entry.AccessSubject is null)
+        {
+            return tool;
+        }
+
+        if (function is AccessCheckedAIFunction { Subject: not null })
+        {
+            return function;
+        }
+
+        return new AccessCheckedAIFunction(entry.AccessSubject, function, logger);
     }
 
     /// <summary>

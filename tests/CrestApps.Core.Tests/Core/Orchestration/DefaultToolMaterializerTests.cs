@@ -10,6 +10,8 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
+#pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
+
 namespace CrestApps.Core.Tests.Core.Orchestration;
 
 public sealed class DefaultToolMaterializerTests
@@ -95,19 +97,69 @@ public sealed class DefaultToolMaterializerTests
     }
 
     [Fact]
-    public async Task MaterializeAsync_WithApprovalSupport_WrapsToolsThatRequireApproval()
+    public async Task MaterializeAsync_WrapsEveryFunctionInTheAccessCheckOfItsSubject()
     {
-        var delete = CreateEntry("delete", "delete", ToolRegistryEntrySource.Local, new TestAIFunction("delete-tool"));
-        delete.RequiresApproval = true;
+        var instance = CreateEntry("instance", "instance", ToolRegistryEntrySource.Local, new TestAIFunction("instance"));
 
-        var result = await TestAccessSubjects.Materializer().MaterializeAsync(
-            [delete],
-            new ToolMaterializationOptions { SupportsToolApproval = true },
+        var result = await TestAccessSubjects.Materializer().MaterializeAsync([instance], ToolMaterializationOptions.Default, TestContext.Current.CancellationToken);
+
+        var wrapped = Assert.IsType<AccessCheckedAIFunction>(Assert.Single(result.Tools));
+        Assert.Same(instance.AccessSubject, wrapped.Subject);
+    }
+
+    [Fact]
+    public async Task MaterializeAsync_ACallTheCallerMayNotMake_IsRefusedBeforeTheTool()
+    {
+        // A subject whose rule changes between the offer and the call is refused at the call.
+        var tool = new TestAIFunction("guarded");
+        var guarded = CreateEntry("guarded", "guarded", ToolRegistryEntrySource.Local, tool);
+        guarded.AccessSubject = TestAccessSubjects.ForRole("guarded", "Editor");
+
+        using var provider = BuildToolServices(_ => { }, User("Editor"));
+        using var scope = provider.CreateScope();
+
+        var result = await scope.ServiceProvider.GetRequiredService<IToolMaterializer>().MaterializeAsync([guarded], ToolMaterializationOptions.Default, TestContext.Current.CancellationToken);
+        var function = Assert.IsAssignableFrom<AIFunction>(Assert.Single(result.Tools));
+
+        // The caller changes between the offer and the call.
+        scope.ServiceProvider.GetRequiredService<IUserAccessor>().User = User("Other");
+
+        var answer = await function.InvokeAsync(new AIFunctionArguments { Services = scope.ServiceProvider }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, tool.Calls);
+        Assert.Contains("was not run", answer?.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MaterializeAsync_ACodeToolIsCheckedOncePerCall_AndAHandedOnCallIsCheckedAgain()
+    {
+        var policy = new CountingPolicy();
+
+        using var provider = BuildToolServices(
+            services =>
+            {
+                services.AddSingleton(policy);
+                services.AddCoreAITool<RegistrationTestTool>("guarded").RequirePolicy<CountingPolicy>();
+            },
+            User("Editor"));
+
+        using var scope = provider.CreateScope();
+        var definition = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<AIToolDefinitionOptions>>().Value.Tools["guarded"];
+        var result = await scope.ServiceProvider.GetRequiredService<IToolMaterializer>().MaterializeAsync(
+            [CreateCodeEntry("guarded", definition)],
+            ToolMaterializationOptions.Default,
             TestContext.Current.CancellationToken);
 
-#pragma warning disable MEAI001 // ApprovalRequiredAIFunction is a preview API of Microsoft.Extensions.AI.
-        Assert.IsType<ApprovalRequiredAIFunction>(Assert.Single(result.Tools));
-#pragma warning restore MEAI001
+        var function = Assert.IsAssignableFrom<AIFunction>(Assert.Single(result.Tools));
+        var arguments = new AIFunctionArguments { Services = scope.ServiceProvider };
+
+        Assert.Equal("registration-test-tool", await function.InvokeAsync(arguments, TestContext.Current.CancellationToken));
+        Assert.Equal(1, policy.Calls);
+
+        // The same arguments handed to the registered tool again carry no mark: the call is checked again.
+        await scope.ServiceProvider.GetRequiredKeyedService<AITool>("guarded").GetService<AIFunction>().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, policy.Calls);
     }
 
     [Fact]
@@ -138,13 +190,71 @@ public sealed class DefaultToolMaterializerTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(2, result.Tools.Count);
-        var refusing = Assert.IsType<ApprovalUnavailableAIFunction>(result.Tools[0]);
+        var refusing = result.Tools[0].GetService<ApprovalUnavailableAIFunction>();
+        Assert.NotNull(refusing);
         Assert.Equal("delete-tool", result.Tools[0].Name);
         Assert.Equal("read-tool", result.Tools[1].Name);
 
         var answer = await refusing.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal(ApprovalUnavailableAIFunction.GetMessage("delete-tool"), answer?.ToString());
+    }
+
+    [Fact]
+    public async Task MaterializeAsync_WithApprovalSupport_PutsTheApprovalInsideTheAccessCheck()
+    {
+        var delete = CreateEntry("delete", "delete", ToolRegistryEntrySource.Local, new TestAIFunction("delete-tool"));
+        delete.RequiresApproval = true;
+
+        var result = await TestAccessSubjects.Materializer().MaterializeAsync(
+            [delete],
+            new ToolMaterializationOptions { SupportsToolApproval = true },
+            TestContext.Current.CancellationToken);
+
+        // The function invocation finds the approval through the access check, and the access check runs first.
+        var outer = Assert.IsType<AccessCheckedAIFunction>(Assert.Single(result.Tools));
+        Assert.NotNull(outer.GetService<ApprovalRequiredAIFunction>());
+        Assert.IsType<ApprovalRequiredAIFunction>(outer.WrappedFunction);
+    }
+
+    [Theory]
+    [InlineData("Editor", 1)]
+    [InlineData("Other", 0)]
+    public async Task AResumedApproval_RunsTheToolThroughTheAccessCheck(string roleAtResume, int runs)
+    {
+        // The approval card is asked for a tool the caller was offered. When the approval comes back, the access check
+        // runs again, for the caller of the resumed request, before the approved call reaches the tool.
+        var tool = new TestAIFunction("delete");
+        var entry = CreateEntry("delete", "delete", ToolRegistryEntrySource.Local, tool);
+        entry.RequiresApproval = true;
+        entry.AccessSubject = TestAccessSubjects.ForRole("delete", "Editor");
+
+        using var provider = BuildToolServices(_ => { }, User("Editor"));
+        using var scope = provider.CreateScope();
+
+        var result = await scope.ServiceProvider.GetRequiredService<IToolMaterializer>().MaterializeAsync(
+            [entry],
+            new ToolMaterializationOptions { SupportsToolApproval = true },
+            TestContext.Current.CancellationToken);
+        var options = new ChatOptions { Tools = [.. result.Tools] };
+        var model = new ScriptedChatClient(
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("call-1", "delete")])),
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "Done.")));
+        using var client = new FunctionInvokingChatClient(model, functionInvocationServices: scope.ServiceProvider);
+        var history = new List<ChatMessage> { new(ChatRole.User, "Delete it.") };
+
+        var first = await client.GetResponseAsync(history, options, TestContext.Current.CancellationToken);
+        var approval = Assert.Single(first.Messages.SelectMany(message => message.Contents).OfType<ToolApprovalRequestContent>());
+
+        Assert.Equal(0, tool.Calls);
+
+        scope.ServiceProvider.GetRequiredService<IUserAccessor>().User = User(roleAtResume);
+        history.AddRange(first.Messages);
+        history.Add(new ChatMessage(ChatRole.User, [approval.CreateResponse(approved: true, reason: null)]));
+
+        await client.GetResponseAsync(history, options, TestContext.Current.CancellationToken);
+
+        Assert.Equal(runs, tool.Calls);
     }
 
     private static ServiceProvider BuildToolServices(Action<IServiceCollection> configure, ClaimsPrincipal user = null)
@@ -190,6 +300,28 @@ public sealed class DefaultToolMaterializerTests
             AccessSubject = AIToolAccessSubject.ForDefinition(definition),
             CreateAsync = sp => new ValueTask<AITool>(sp.GetKeyedService<AITool>(name)),
         };
+    }
+
+    private sealed class ScriptedChatClient : IChatClient
+    {
+        private readonly Queue<ChatResponse> _responses;
+
+        public ScriptedChatClient(params ChatResponse[] responses)
+        {
+            _responses = new Queue<ChatResponse>(responses);
+        }
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions options = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(_responses.Dequeue());
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions options = null, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public object GetService(Type serviceType, object serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class CountingPolicy : IAIToolAccessPolicy
