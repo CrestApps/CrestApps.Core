@@ -404,7 +404,7 @@ A `SessionConfig` is assembled with:
 - **Model** from `CopilotSessionMetadata.CopilotModel` or `CopilotOptions.DefaultModel`
 - **Tools** from the wrapped tool list
 - **Tool filters** that keep the session to those tools: `AvailableTools` allows only the tools the orchestrator hands over (`custom:*`), and `ExcludedTools` excludes every built-in tool of the Copilot runtime (`builtin:*`) and every MCP tool the runtime would discover on its own (`mcp:*`)
-- **Permission handler** that approves a call of a tool the orchestrator handed over (the tool checks its own access rule and approval before it runs) and denies every other request, unless the profile sets `IsAllowAll`
+- **Permission handler** that approves a call of a tool the orchestrator handed over (the tool checks its own access rule and approval before it runs) and denies every other request, unless the profile sets `IsAllowAll`. Each denied request is logged at warning level with its kind and tool name, so a tool the runtime names differently from the one handed over shows up in the log
 - **System message** from the orchestration context
 
 :::warning

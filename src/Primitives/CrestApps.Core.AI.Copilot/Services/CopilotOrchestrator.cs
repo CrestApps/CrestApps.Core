@@ -11,6 +11,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using CrestApps.Core.Support;
 using Cysharp.Text;
 using GitHub.Copilot;
 using Microsoft.AspNetCore.DataProtection;
@@ -142,27 +143,18 @@ public sealed class CopilotOrchestrator : IOrchestrator
             _logger.LogDebug("CopilotOrchestrator: Resolved {ToolCount} tool(s): [{Tools}]", tools.Count, string.Join(", ", tools.Select(t => t.Name)));
         }
 
-        // Build the session configuration.
-        var providedToolNames = tools.Select(tool => tool.Name).ToArray();
-        var sessionConfig = new SessionConfig
-        {
-            Streaming = true,
-            OnPermissionRequest = CreatePermissionRequestHandler(allowAll: false, providedToolNames),
-        };
-
-        // The Copilot runtime has built-in tools (a shell, file reads and writes, web fetch and more) that act on the
-        // host. Only the tools this orchestrator hands over may run in the site's process.
-        RestrictToProvidedTools(sessionConfig);
+        // Tools that describe other tools to the model (findToolsForTask) name only these.
+        context.CompletionContext.SetOfferedToolEntries(allTools, tools);
 
         // Read Copilot-specific metadata from the orchestration context.
         CopilotSessionMetadata metadata = null;
         if (context.Properties.TryGetValue(nameof(CopilotSessionMetadata), out var metadataObj) && metadataObj is CopilotSessionMetadata md)
         {
             metadata = md;
-            sessionConfig.Model = metadata.CopilotModel;
-            sessionConfig.ReasoningEffort = GetReasoningEffortValue(metadata.ReasoningEffort);
-            sessionConfig.OnPermissionRequest = CreatePermissionRequestHandler(metadata.IsAllowAll, providedToolNames);
         }
+
+        // Build the session configuration.
+        var sessionConfig = CreateSessionConfig(tools, metadata, _logger);
 
         var settings = _options.CurrentValue;
         if (!IsConfigured(settings))
@@ -181,11 +173,6 @@ public sealed class CopilotOrchestrator : IOrchestrator
 
         // For GitHub OAuth mode, the access token is resolved and set on
         // CopilotClientOptions.GithubToken inside BuildClientOptions below.
-        if (tools.Count > 0)
-        {
-            sessionConfig.Tools = [.. tools];
-        }
-
         // The system message is fully built by the orchestration context handler pipeline
         // (including any RAG/document context). Keep it clean (system instructions only).
         var systemMessage = context.CompletionContext.SystemMessage;
@@ -339,12 +326,53 @@ public sealed class CopilotOrchestrator : IOrchestrator
     }
 
     /// <summary>
+    /// Creates the configuration of a Copilot session that runs the given tools and no other: the tools, the
+    /// restriction of the session to them, the permission handler that approves calls of them, and the model and
+    /// reasoning effort of the metadata.
+    /// </summary>
+    /// <param name="tools">The tools the orchestrator hands over to the session.</param>
+    /// <param name="metadata">The Copilot metadata of the request, or <see langword="null"/>.</param>
+    /// <param name="logger">The logger that records denied permission requests.</param>
+    /// <returns>The session configuration.</returns>
+    internal static SessionConfig CreateSessionConfig(IReadOnlyList<AIFunction> tools, CopilotSessionMetadata metadata, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(tools);
+
+        var sessionConfig = new SessionConfig
+        {
+            Streaming = true,
+            OnPermissionRequest = CreatePermissionRequestHandler(metadata?.IsAllowAll == true, tools.Select(tool => tool.Name), logger),
+        };
+
+        // The Copilot runtime has built-in tools (a shell, file reads and writes, web fetch and more) that act on the
+        // host. Only the tools this orchestrator hands over may run in the site's process.
+        RestrictToProvidedTools(sessionConfig);
+
+        if (metadata is not null)
+        {
+            sessionConfig.Model = metadata.CopilotModel;
+            sessionConfig.ReasoningEffort = GetReasoningEffortValue(metadata.ReasoningEffort);
+        }
+
+        if (tools.Count > 0)
+        {
+            sessionConfig.Tools = [.. tools];
+        }
+
+        return sessionConfig;
+    }
+
+    /// <summary>
     /// Creates the handler that answers the permission requests of a Copilot session.
     /// </summary>
     /// <param name="allowAll">
     /// Whether every request is approved. Only an AI profile, which an administrator configures, can ask for it.
     /// </param>
     /// <param name="providedToolNames">The names of the tools the orchestrator hands over to the session.</param>
+    /// <param name="logger">
+    /// The logger that records each denied request at warning level, with its kind and tool name, so a tool the
+    /// runtime names differently from the tool handed over shows up.
+    /// </param>
     /// <returns>
     /// The handler. Unless <paramref name="allowAll"/> is set, it approves a call of a tool the orchestrator handed
     /// over, which checks its own access rule and approval before it runs, and denies every other request, because
@@ -353,7 +381,8 @@ public sealed class CopilotOrchestrator : IOrchestrator
 #pragma warning disable GHCP001
     internal static Func<PermissionRequest, PermissionInvocation, Task<GitHub.Copilot.Rpc.PermissionDecision>> CreatePermissionRequestHandler(
         bool allowAll = false,
-        IEnumerable<string> providedToolNames = null)
+        IEnumerable<string> providedToolNames = null,
+        ILogger logger = null)
     {
         if (allowAll)
         {
@@ -362,12 +391,22 @@ public sealed class CopilotOrchestrator : IOrchestrator
 
         var toolNames = new HashSet<string>(providedToolNames ?? [], StringComparer.Ordinal);
 
-        return (request, invocation) => Task.FromResult(
-            request is PermissionRequestCustomTool customTool &&
-            customTool.ToolName is not null &&
-            toolNames.Contains(customTool.ToolName)
-                ? GitHub.Copilot.Rpc.PermissionDecision.ApproveOnce()
-                : GitHub.Copilot.Rpc.PermissionDecision.UserNotAvailable());
+        return (request, invocation) =>
+        {
+            var customTool = request as PermissionRequestCustomTool;
+
+            if (customTool?.ToolName is not null && toolNames.Contains(customTool.ToolName))
+            {
+                return Task.FromResult(GitHub.Copilot.Rpc.PermissionDecision.ApproveOnce());
+            }
+
+            logger?.LogWarning(
+                "CopilotOrchestrator: Denied a Copilot permission request of kind '{Kind}' for the tool '{ToolName}'. Only calls of the tools the orchestrator hands over are approved.",
+                request?.Kind.SanitizeForLog(),
+                customTool?.ToolName.SanitizeForLog());
+
+            return Task.FromResult(GitHub.Copilot.Rpc.PermissionDecision.UserNotAvailable());
+        };
     }
 #pragma warning restore GHCP001
 

@@ -5,6 +5,9 @@ using CrestApps.Core.AI.Copilot.Services;
 using CrestApps.Core.AI.Models;
 using GitHub.Copilot;
 using GitHub.Copilot.Rpc;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Moq;
 
 namespace CrestApps.Core.Tests.Core.Services;
 
@@ -86,6 +89,47 @@ public sealed class CopilotOrchestratorSecurityTests
 
             Assert.Equal(PermissionDecision.UserNotAvailable().Kind, decision.Kind);
         }
+#pragma warning restore GHCP001
+    }
+
+    [Fact]
+    public async Task PermissionRequestHandler_LogsEachDeniedRequest_WithItsKindAndToolName()
+    {
+#pragma warning disable GHCP001
+        var logger = new Mock<ILogger>();
+        var handler = CopilotOrchestrator.CreatePermissionRequestHandler(allowAll: false, ["search_docs"], logger.Object);
+        var request = CustomTool("Search_Docs");
+
+        await handler(CustomTool("search_docs"), new PermissionInvocation());
+        await handler(request, new PermissionInvocation());
+
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((state, _) => state.ToString().Contains("Search_Docs") && state.ToString().Contains(request.Kind)),
+                It.IsAny<Exception>(),
+                It.IsAny<Func<It.IsAnyType, Exception, string>>()),
+            Times.Once);
+#pragma warning restore GHCP001
+    }
+
+    [Fact]
+    public async Task SessionConfig_ApprovesCallsOfTheToolsTheOrchestratorHandsOver()
+    {
+#pragma warning disable GHCP001
+        AIFunction[] tools =
+        [
+            AIFunctionFactory.Create(() => "ok", "search_docs"),
+            AIFunctionFactory.Create(() => "ok", "send_email"),
+        ];
+
+        var sessionConfig = CopilotOrchestrator.CreateSessionConfig(tools, new CopilotSessionMetadata(), logger: null);
+
+        Assert.Equal(["search_docs", "send_email"], sessionConfig.Tools.Select(tool => tool.Name));
+        Assert.Equal(new ToolSet().AddCustom("*"), sessionConfig.AvailableTools);
+        Assert.Equal(PermissionDecision.ApproveOnce().Kind, (await sessionConfig.OnPermissionRequest(CustomTool("send_email"), new PermissionInvocation())).Kind);
+        Assert.Equal(PermissionDecision.UserNotAvailable().Kind, (await sessionConfig.OnPermissionRequest(CustomTool("delete_files"), new PermissionInvocation())).Kind);
 #pragma warning restore GHCP001
     }
 
