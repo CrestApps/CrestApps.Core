@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CrestApps.Core.AI;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Mcp;
@@ -1173,6 +1174,8 @@ public sealed class McpServerBuilderExtensionsTests
         var builder = services.AddMcpServer();
 
         services.AddLogging();
+        services.AddAuthorizationCore();
+        services.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
         services.AddOptions<AIToolDefinitionOptions>();
         services.AddOptions<ServerToolOptions>();
 
@@ -1253,13 +1256,14 @@ public sealed class McpServerBuilderExtensionsTests
     {
         services.Configure<AIToolDefinitionOptions>(options =>
         {
-            // Every caller may use the test tools unless a test says otherwise.
+            // Every caller may use the test tools unless a test says otherwise. A permission every caller has, rather
+            // than anonymous-safe, lets a test make the tool destructive.
             var entry = new AIToolDefinitionEntry(typeof(TestAIFunction))
             {
                 Hidden = hidden,
                 IsSystemTool = isSystemTool,
                 Kind = AIToolKind.Read,
-                AccessRule = AIToolAccessRule.AnonymousSafe,
+                AccessRule = AIToolAccessRule.ForPermission(TestAccessSubjects.Everyone()),
             };
 
             configure?.Invoke(entry);

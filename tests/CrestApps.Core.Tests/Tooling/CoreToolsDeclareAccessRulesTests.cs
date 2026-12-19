@@ -14,8 +14,8 @@ using Microsoft.Extensions.Options;
 namespace CrestApps.Core.Tests.Tooling;
 
 /// <summary>
-/// Keeps every tool the framework ships usable in a host that sets
-/// <see cref="AIToolDefinitionOptions.RequireAccessRules"/>.
+/// Keeps every tool the framework ships usable: a tool that does not say who may call it is never offered and never
+/// runs.
 /// </summary>
 public sealed class CoreToolsDeclareAccessRulesTests
 {

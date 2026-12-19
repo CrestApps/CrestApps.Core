@@ -12,6 +12,7 @@ using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Tooling;
 using CrestApps.Core.Templates.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Caching.Distributed;
@@ -68,7 +69,7 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             listTool.RequireApproval();
         }
 
-        services.AddCoreAITool<DeleteItemTool>(DeleteItemTool.TheName).AsDestructive().AnonymousSafe().Selectable();
+        services.AddCoreAITool<DeleteItemTool>(DeleteItemTool.TheName).AsDestructive().RequirePermission(TestAccessSubjects.Everyone()).Selectable();
 
         var agent = new AIProfile
         {

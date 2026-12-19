@@ -39,6 +39,16 @@ internal static class TestAccessSubjects
     }
 
     /// <summary>
+    /// Creates a permission every caller has, visitors included, for a destructive or security tool that cannot be
+    /// declared anonymous-safe.
+    /// </summary>
+    /// <returns>The requirement.</returns>
+    public static Microsoft.AspNetCore.Authorization.IAuthorizationRequirement Everyone()
+    {
+        return new Microsoft.AspNetCore.Authorization.Infrastructure.AssertionRequirement(_ => true);
+    }
+
+    /// <summary>
     /// Sets the open subject on an entry that has none and returns it.
     /// </summary>
     /// <param name="entry">The entry.</param>

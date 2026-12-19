@@ -305,8 +305,10 @@ public sealed class PostSessionProcessingServiceTests
         await service.ProcessAsync(profile, session, prompts, TestContext.Current.CancellationToken);
 
         Assert.NotNull(capturedOptions);
-        var tool = Assert.IsType<ApprovalUnavailableAIFunction>(Assert.Single(capturedOptions.Tools));
-        var result = await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+        // The tool is wrapped in its access check, outside the approval.
+        var access = Assert.IsType<AccessCheckedAIFunction>(Assert.Single(capturedOptions.Tools));
+        var tool = Assert.IsType<ApprovalUnavailableAIFunction>(access.WrappedFunction);
+        var result = await access.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal("sendEmail", tool.Name);
         Assert.Equal(ApprovalUnavailableAIFunction.GetMessage("sendEmail"), result?.ToString());
@@ -1092,7 +1094,7 @@ public sealed class PostSessionProcessingServiceTests
         return entry;
     }
 
-    private static IToolMaterializer CreateMaterializer(IServiceProvider serviceProvider)
+    private static DefaultToolMaterializer CreateMaterializer(IServiceProvider serviceProvider)
     {
         // A test with real services checks the caller with the real gate; the others offer every tool.
         if (serviceProvider?.GetService(typeof(IAIToolAccessGate)) is IAIToolAccessGate gate)

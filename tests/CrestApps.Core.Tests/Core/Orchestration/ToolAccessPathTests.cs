@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using CrestApps.Core.AI;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.AI;
@@ -39,7 +40,9 @@ public sealed class ToolAccessPathTests
     public async Task AnAgent_IsOfferedOnlyTheToolsItsCallerMayUse(string role, bool mayDelete)
     {
         using var harness = CreateHarness(role);
+        // Inside an agent the stricter side wins, so both profiles let the destructive tool run without asking.
         harness.AgentContexts.RunsToolsWithoutAsking = true;
+        harness.AssistantRunsToolsWithoutAsking = true;
         using var scope = AIInvocationScope.Begin();
 
         await harness.RunAssistantAsync(scope.Context, [new ChatMessage(ChatRole.User, AgentApprovalTestHarness.Prompt)], supportsApproval: false);

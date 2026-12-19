@@ -82,7 +82,7 @@ public static class McpServerBuilderExtensions
                 foreach (var (name, definition) in toolDefinitions.Tools)
                 {
                     // A tool the client may not use leaves no trace in the list.
-                    if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition) ||
+                    if (!IsCodeToolExposed(exposeAll, allowList, name, definition) ||
                         !await request.Services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(definition), cancellationToken))
                     {
                         continue;
@@ -386,21 +386,19 @@ public static class McpServerBuilderExtensions
     /// <see cref="AIToolExposureExtensions.IsExposedToDirectClients"/>, which WebMCP shares). Whether the client may use
     /// it is asked of <see cref="IAIToolAccessGate"/> next.
     /// </summary>
-    /// <param name="toolDefinitions">The registered tools.</param>
     /// <param name="exposeAll">Whether the server exposes every tool.</param>
     /// <param name="allowList">The names the server's settings list.</param>
     /// <param name="name">The name the tool is registered under.</param>
     /// <param name="definition">The definition of the tool.</param>
     /// <returns><see langword="true"/> when the tool is listed and callable.</returns>
     private static bool IsCodeToolExposed(
-        AIToolDefinitionOptions toolDefinitions,
         bool exposeAll,
         HashSet<string> allowList,
         string name,
         AIToolDefinitionEntry definition)
     {
         return definition.IsSelectable() &&
-            !toolDefinitions.IsLeftOutForMissingRule(definition) &&
+            definition.AccessRule is not null &&
             definition.IsExposedToDirectClients(name, exposeAll, allowList);
     }
 
@@ -435,7 +433,7 @@ public static class McpServerBuilderExtensions
         CancellationToken cancellationToken)
     {
         if (toolDefinitions.Tools.TryGetValue(protocolName, out var direct) &&
-            IsCodeToolExposed(toolDefinitions, exposeAll, allowList, protocolName, direct) &&
+            IsCodeToolExposed(exposeAll, allowList, protocolName, direct) &&
             await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(direct), cancellationToken) &&
             TryCreateFunction(services, protocolName, logger) is { } directFunction &&
             string.Equals(directFunction.Name, protocolName, StringComparison.Ordinal))
@@ -445,7 +443,7 @@ public static class McpServerBuilderExtensions
 
         foreach (var (name, definition) in toolDefinitions.Tools)
         {
-            if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition) ||
+            if (!IsCodeToolExposed(exposeAll, allowList, name, definition) ||
                 !await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(definition), cancellationToken))
             {
                 continue;

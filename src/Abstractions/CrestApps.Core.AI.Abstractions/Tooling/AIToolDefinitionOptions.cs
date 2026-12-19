@@ -40,19 +40,6 @@ public sealed class AIToolDefinitionOptions
     }
 
     /// <summary>
-    /// Determines whether a registered tool is left out because it declares no rule. Code that lists tools for a caller
-    /// skips such a tool, so what is offered matches what may be called.
-    /// </summary>
-    /// <param name="definition">The definition of the tool.</param>
-    /// <returns><see langword="true"/> when the tool must not be offered.</returns>
-    public bool IsLeftOutForMissingRule(AIToolDefinitionEntry definition)
-    {
-        ArgumentNullException.ThrowIfNull(definition);
-
-        return definition.AccessRule is null;
-    }
-
-    /// <summary>
     /// Gets the definition of the tool registered under the given name, or under an alias equal to it.
     /// </summary>
     /// <param name="nameOrAlias">The name of the tool, or one of its aliases.</param>

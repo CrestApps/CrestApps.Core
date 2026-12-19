@@ -182,7 +182,7 @@ public sealed class ClaudeOrchestratorToolTests
             var toolRegistry = new CrestApps.Core.AI.Orchestration.DefaultToolRegistry(
                 [provider.Object],
                 Options.Create(new AIToolDefinitionOptions()),
-                new CrestApps.Core.AI.Speech.LuceneTextTokenizer(),
+                new CrestApps.Core.AI.LuceneTextTokenizer(),
                 scope.ServiceProvider.GetRequiredService<IAIToolAccessGate>(),
                 NullLogger<CrestApps.Core.AI.Orchestration.DefaultToolRegistry>.Instance,
                 scope.ServiceProvider.GetRequiredService<IUserAccessor>());

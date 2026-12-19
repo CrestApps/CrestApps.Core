@@ -318,9 +318,9 @@ public sealed class DefaultWebMcpToolServiceTests
             configure: services =>
             {
                 // They opt out of approvals, so only their kind decides whether ExposeAllTools gives them.
-                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().RequireApproval(false).Selectable();
-                services.AddCoreAITool<SecurityKindTestTool>(SecurityKindTestTool.TheName).AsSecurity().RequireApproval(false).Selectable();
-                services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().Selectable();
+                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().RequireApproval(false).RequirePermission(TestAccessSubjects.Everyone()).Selectable();
+                services.AddCoreAITool<SecurityKindTestTool>(SecurityKindTestTool.TheName).AsSecurity().RequireApproval(false).RequirePermission(TestAccessSubjects.Everyone()).Selectable();
+                services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().AnonymousSafe().Selectable();
             });
 
         var tools = await service.GetToolsAsync(_user, TestContext.Current.CancellationToken);
@@ -348,7 +348,7 @@ public sealed class DefaultWebMcpToolServiceTests
                 ExposeAllTools = true,
                 Tools = [ReadKindTestTool.TheName],
             },
-            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().RequireApproval().Selectable());
+            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().RequireApproval().AnonymousSafe().Selectable());
 
         var names = (await service.GetToolsAsync(_user, TestContext.Current.CancellationToken)).Select(tool => tool.Name).ToList();
         var call = await service.InvokeAsync(_user, ReadKindTestTool.TheName, null, TestContext.Current.CancellationToken);
@@ -384,8 +384,8 @@ public sealed class DefaultWebMcpToolServiceTests
             },
             configure: services =>
             {
-                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().RequireApproval(false).Selectable();
-                services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().Selectable();
+                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().RequireApproval(false).RequirePermission(TestAccessSubjects.Everyone()).Selectable();
+                services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().AnonymousSafe().Selectable();
             });
 
         var tools = (await service.GetToolsAsync(_user, TestContext.Current.CancellationToken)).ToDictionary(tool => tool.Name);
@@ -403,7 +403,7 @@ public sealed class DefaultWebMcpToolServiceTests
             {
                 Tools = ["old_read_tool"],
             },
-            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).WithAlias("old_read_tool", grantsAccess: true).Selectable(),
+            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).WithAlias("old_read_tool", grantsAccess: true).AnonymousSafe().Selectable(),
             authorize: name => name == "old_read_tool");
 
         var tool = Assert.Single(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
@@ -420,7 +420,7 @@ public sealed class DefaultWebMcpToolServiceTests
             {
                 Tools = ["old_read_tool"],
             },
-            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).WithAlias("old_read_tool").Selectable(),
+            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).WithAlias("old_read_tool").AnonymousSafe().Selectable(),
             authorize: name => name == "old_read_tool");
 
         Assert.Empty(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
@@ -460,6 +460,9 @@ public sealed class DefaultWebMcpToolServiceTests
         Func<string, bool> authorize = null)
     {
         var services = new ServiceCollection();
+
+        services.AddLogging();
+        services.AddAuthorizationCore();
 
         // Every caller may use the test tools. A test of the rule itself takes it away in its configure delegate.
         services.AddCoreAITool<EchoTestTool>(EchoTestTool.TheName)

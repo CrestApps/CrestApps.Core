@@ -136,7 +136,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             // A tool that declares no rule would refuse every call, and a tool the gate does not offer to the user would
             // refuse their calls, so neither is given. The evaluator can narrow the rest further.
             if (!definition.IsSelectable() ||
-                _toolDefinitions.IsLeftOutForMissingRule(definition) ||
+                definition.AccessRule is null ||
                 !definition.IsExposedToDirectClients(key, options.ExposeAllTools, namedTools) ||
                 !await IsOfferedAsync(AIToolAccessSubject.ForDefinition(definition), caller, cancellationToken) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, key, definition))

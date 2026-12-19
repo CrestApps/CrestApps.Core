@@ -14,7 +14,7 @@ namespace CrestApps.Core.Services;
 public sealed class UserAccessor : IUserAccessor
 {
     private static readonly AsyncLocal<UserHolder> _current = new();
-    private static readonly AsyncLocal<ScopeFrame> _scope = new();
+    private static readonly AsyncLocal<ScopeFrame?> _scope = new();
 
     private readonly IHttpContextAccessor _httpContextAccessor;
 
