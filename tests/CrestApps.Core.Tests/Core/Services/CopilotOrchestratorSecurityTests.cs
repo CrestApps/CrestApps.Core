@@ -1,12 +1,19 @@
+using System.Security.Claims;
 using System.Text.Json;
+using CrestApps.Core.AI.Copilot;
 using CrestApps.Core.AI.Copilot.Handlers;
 using CrestApps.Core.AI.Copilot.Models;
 using CrestApps.Core.AI.Copilot.Services;
 using CrestApps.Core.AI.Models;
 using GitHub.Copilot;
 using GitHub.Copilot.Rpc;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace CrestApps.Core.Tests.Core.Services;
@@ -187,6 +194,64 @@ public sealed class CopilotOrchestratorSecurityTests
         }
 
         Assert.False(Directory.Exists(directory));
+    }
+
+    [Theory]
+    [InlineData(CopilotAuthenticationType.GitHubOAuth)]
+    [InlineData(CopilotAuthenticationType.ApiKey)]
+    public async Task ClientOptions_WithoutAUserToken_NeverBorrowTheServerLogin(CopilotAuthenticationType authenticationType)
+    {
+        // No profile credential and no signed-in user: the session must fail rather than fall back to the GitHub login
+        // of the account the site runs as (stored Copilot tokens or the gh CLI).
+        var clientOptions = await CreateOrchestrator().BuildClientOptionsAsync(
+            new OrchestrationContext(),
+            metadata: null,
+            new CopilotOptions { AuthenticationType = authenticationType });
+
+        Assert.Null(clientOptions.GitHubToken);
+        Assert.False(clientOptions.UseLoggedInUser);
+    }
+
+    [Fact]
+    public async Task ClientOptions_WithTheUsersToken_UseOnlyThatToken()
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var credentialStore = new Mock<ICopilotCredentialStore>();
+
+        credentialStore
+            .Setup(store => store.GetProtectedCredentialAsync("user-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CopilotProtectedCredential
+            {
+                ProtectedAccessToken = dataProtectionProvider.CreateProtector("CrestApps.Core.AI.Copilot.GitHubTokens").Protect("user-token"),
+            });
+
+        var httpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-1")], "test")),
+        };
+        var services = new ServiceCollection()
+            .AddSingleton<IHttpContextAccessor>(new HttpContextAccessor { HttpContext = httpContext })
+            .BuildServiceProvider();
+
+        var clientOptions = await CreateOrchestrator(credentialStore.Object, dataProtectionProvider).BuildClientOptionsAsync(
+            new OrchestrationContext { ServiceProvider = services },
+            metadata: null,
+            new CopilotOptions { AuthenticationType = CopilotAuthenticationType.GitHubOAuth });
+
+        Assert.Equal("user-token", clientOptions.GitHubToken);
+        Assert.False(clientOptions.UseLoggedInUser);
+    }
+
+    private static CopilotOrchestrator CreateOrchestrator(ICopilotCredentialStore credentialStore = null, IDataProtectionProvider dataProtectionProvider = null)
+    {
+        return new CopilotOrchestrator(
+            toolRegistry: null,
+            toolMaterializer: null,
+            oauthService: null,
+            credentialStore,
+            Mock.Of<IOptionsMonitor<CopilotOptions>>(),
+            dataProtectionProvider,
+            NullLogger<CopilotOrchestrator>.Instance);
     }
 
     [Fact]

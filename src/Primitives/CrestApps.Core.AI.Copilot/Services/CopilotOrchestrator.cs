@@ -182,27 +182,40 @@ public sealed class CopilotOrchestrator : IOrchestrator
     }
 
     /// <summary>
-    /// Builds client options from the metadata and context, using the SDK's
-    /// <c>GithubToken</c> property for GitHub OAuth or <c>UseLoggedInUser = false</c>
-    /// for BYOK authentication.
+    /// Builds client options from the metadata and context, using the SDK's <c>GitHubToken</c> property for GitHub
+    /// OAuth and the session's provider for BYOK authentication.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The runtime never signs in as the GitHub login of the account the site runs as (stored Copilot tokens or the
+    /// <c>gh</c> CLI): <c>UseLoggedInUser</c> is always <see langword="false"/>, because the settings offer no
+    /// authentication choice that means that login. Without a token of the profile or of the user, the session fails
+    /// instead of acting with the server's GitHub identity.
+    /// </para>
+    /// <para>
     /// When the host registers a <c>CopilotRequestHandler</c>, the Copilot CLI sends its model requests through it
     /// instead of making them itself, so the host chooses their transport. Without one, the CLI makes them itself.
+    /// </para>
     /// </remarks>
-    private async Task<CopilotClientOptions> BuildClientOptionsAsync(OrchestrationContext context, CopilotSessionMetadata metadata, CopilotOptions settings)
+    /// <param name="context">The orchestration context.</param>
+    /// <param name="metadata">The Copilot metadata of the request, or <see langword="null"/>.</param>
+    /// <param name="settings">The Copilot options.</param>
+    /// <returns>The client options.</returns>
+    internal async Task<CopilotClientOptions> BuildClientOptionsAsync(OrchestrationContext context, CopilotSessionMetadata metadata, CopilotOptions settings)
     {
 #pragma warning disable GHCP001 // The request handler API of the Copilot SDK is experimental.
         var clientOptions = new CopilotClientOptions
         {
             RequestHandler = context.ServiceProvider?.GetService<CopilotRequestHandler>(),
+
+            // Only the token given here is used, never the login of the account the site runs as.
+            UseLoggedInUser = false,
         };
 #pragma warning restore GHCP001
 
         if (settings.AuthenticationType == CopilotAuthenticationType.ApiKey)
         {
             // BYOK mode - no GitHub token needed; provider config is on SessionConfig.
-            clientOptions.UseLoggedInUser = false;
             if (_logger.IsEnabled(LogLevel.Debug))
             {
                 _logger.LogDebug("CopilotOrchestrator: Using BYOK (API Key) authentication with provider '{ProviderType}'.", settings.ProviderType);
