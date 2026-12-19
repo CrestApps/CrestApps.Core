@@ -5,7 +5,8 @@ namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
 /// Redacts the arguments of a tool call before they are audited: an argument whose name looks like it holds a secret
-/// is left out, every value is cut to a short length, and line breaks and other control characters are replaced.
+/// is left out, at any depth of a JSON value, every value is cut to a short length, and line breaks and other control
+/// characters are replaced.
 /// </summary>
 public static class AIToolAuditArguments
 {
@@ -24,8 +25,16 @@ public static class AIToolAuditArguments
         "password",
         "passwd",
         "pwd",
+        "passcode",
         "secret",
         "token",
+        "auth",
+        "bearer",
+        "session",
+        "otp",
+        "cvv",
+        "cvc",
+        "ssn",
         "apikey",
         "api_key",
         "api-key",
@@ -83,6 +92,9 @@ public static class AIToolAuditArguments
         }
 
         if (string.Equals(name, "key", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "pin", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("_pin", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("Pin", StringComparison.Ordinal) ||
             name.EndsWith("_key", StringComparison.OrdinalIgnoreCase) ||
             name.EndsWith("Key", StringComparison.Ordinal))
         {
@@ -106,7 +118,7 @@ public static class AIToolAuditArguments
         {
             null => "null",
             string text => text,
-            JsonElement element => element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText(),
+            JsonElement element => element.ValueKind == JsonValueKind.String ? element.GetString() : WithoutSecrets(element),
             IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
             _ => SerializeOrName(value),
         };
@@ -116,11 +128,70 @@ public static class AIToolAuditArguments
     {
         try
         {
-            return JsonSerializer.Serialize(value);
+            // An object is written as JSON first, so its nested secrets are left out the same way.
+            return WithoutSecrets(JsonSerializer.SerializeToElement(value));
         }
         catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
         {
             return value.GetType().Name;
+        }
+    }
+
+    private static string WithoutSecrets(JsonElement element)
+    {
+        using var stream = new MemoryStream();
+
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            WriteWithoutSecrets(writer, element, 0);
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static void WriteWithoutSecrets(Utf8JsonWriter writer, JsonElement element, int depth)
+    {
+        // A value nested deeper than anyone reads in an audit entry is not walked.
+        if (depth > 16)
+        {
+            writer.WriteStringValue("…");
+
+            return;
+        }
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (LooksSecret(property.Name))
+                    {
+                        continue;
+                    }
+
+                    writer.WritePropertyName(property.Name);
+                    WriteWithoutSecrets(writer, property.Value, depth + 1);
+                }
+
+                writer.WriteEndObject();
+                break;
+
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+
+                foreach (var item in element.EnumerateArray())
+                {
+                    WriteWithoutSecrets(writer, item, depth + 1);
+                }
+
+                writer.WriteEndArray();
+                break;
+
+            default:
+                element.WriteTo(writer);
+                break;
         }
     }
 

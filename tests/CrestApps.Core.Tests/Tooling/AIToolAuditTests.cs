@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
@@ -33,6 +34,31 @@ public sealed class AIToolAuditTests
         Assert.Equal("3", redacted["count"]);
         Assert.Equal(AIToolAuditArguments.MaxValueLength + 1, redacted["note"].Length);
         Assert.Equal("one two", redacted["multiline"]);
+    }
+
+    [Fact]
+    public void Arguments_LeaveOutSecretsAtAnyDepth()
+    {
+        var redacted = AIToolAuditArguments.Redact(new Dictionary<string, object>
+        {
+            ["inputs"] = JsonElement.Parse("""{"user":"ann","auth":{"bearer":"x"},"items":[{"otp":"1234","sku":"A1"}],"session_id":"s"}"""),
+            ["card"] = new { Number = "4111", Cvv = "123" },
+            ["pin"] = "1234",
+            ["ssn"] = "1",
+        });
+
+        Assert.Equal(["inputs", "card"], redacted.Keys);
+        Assert.Equal("""{"user":"ann","items":[{"sku":"A1"}]}""", redacted["inputs"]);
+        Assert.Equal("""{"Number":"4111"}""", redacted["card"]);
+    }
+
+    [Fact]
+    public void TheDefaultSink_LogsArgumentNames_AndValuesOnlyWhenAskedTo()
+    {
+        var arguments = new Dictionary<string, string> { ["query"] = "cats", ["count"] = "3" };
+
+        Assert.Equal("query, count", LoggingAIToolAuditSink.FormatArguments(arguments, withValues: false));
+        Assert.Equal("query=cats, count=3", LoggingAIToolAuditSink.FormatArguments(arguments, withValues: true));
     }
 
     [Fact]

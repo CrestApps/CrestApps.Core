@@ -1,21 +1,26 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
-/// The default <see cref="IAIToolAuditSink"/>: writes each record to the log at <c>Information</c>.
+/// The default <see cref="IAIToolAuditSink"/>: writes each record to the log at <c>Information</c>, with the names of a
+/// call's arguments but not their values unless <see cref="AIToolAuditOptions.LogArgumentValues"/> is on.
 /// </summary>
 public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
 {
     private readonly ILogger _logger;
+    private readonly IOptionsMonitor<AIToolAuditOptions> _options;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="LoggingAIToolAuditSink"/> class.
     /// </summary>
     /// <param name="logger">The logger.</param>
-    public LoggingAIToolAuditSink(ILogger<LoggingAIToolAuditSink> logger)
+    /// <param name="options">The options, or <see langword="null"/> for the defaults.</param>
+    public LoggingAIToolAuditSink(ILogger<LoggingAIToolAuditSink> logger, IOptionsMonitor<AIToolAuditOptions> options = null)
     {
         _logger = logger;
+        _options = options;
     }
 
     /// <inheritdoc />
@@ -57,8 +62,26 @@ public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
             record.InteractionId,
             record.SessionId,
             record.Reason,
-            record.Arguments is null ? string.Empty : string.Join(", ", record.Arguments.Select(argument => $"{argument.Key}={argument.Value}")));
+            FormatArguments(record.Arguments, _options?.CurrentValue.LogArgumentValues == true));
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Writes the arguments of a call for the log: their names, and their redacted values only when asked to.
+    /// </summary>
+    /// <param name="arguments">The redacted arguments, or <see langword="null"/>.</param>
+    /// <param name="withValues">Whether to write the values.</param>
+    /// <returns>The text.</returns>
+    internal static string FormatArguments(IReadOnlyDictionary<string, string> arguments, bool withValues)
+    {
+        if (arguments is null || arguments.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return withValues
+            ? string.Join(", ", arguments.Select(argument => $"{argument.Key}={argument.Value}"))
+            : string.Join(", ", arguments.Keys);
     }
 }

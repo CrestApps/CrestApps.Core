@@ -479,7 +479,7 @@ The default `BeginScope` on the interface sets `User` and puts the earlier princ
 
 ### Auditing tool calls
 
-Every call of a tool that writes, deletes, reaches outside the application or touches security (`Write`, `Destructive`, `External`, `Security`) goes to `IAIToolAuditSink` when it ends, with its outcome (`Succeeded` or `Failed`). So does every call the gate refuses, whatever the tool's kind (`Denied`), and, once per request, the tools the gate did not offer to the caller (`NotOffered`, one record that names them all). The default sink, `LoggingAIToolAuditSink`, writes each record to the log at `Information`.
+Every call of a tool that writes, deletes, reaches outside the application or touches security (`Write`, `Destructive`, `External`, `Security`) goes to `IAIToolAuditSink` when it ends, with its outcome (`Succeeded` or `Failed`). So does every call the gate refuses, whatever the tool's kind (`Denied`), and, once per request, the tools the gate did not offer to the caller (`NotOffered`, one record that names them all). The default sink, `LoggingAIToolAuditSink`, writes each record to the log at `Information`, with the names of the arguments but not their values: arguments often hold personal data. Set `AIToolAuditOptions.LogArgumentValues` to log the redacted values too.
 
 An `AIToolAuditRecord` holds:
 
@@ -490,7 +490,7 @@ An `AIToolAuditRecord` holds:
 | `CallerTrust`, `CallerName` | Visitor, user or service, and the identity name (never claims or tokens). |
 | `Path` | `chat`, `mcp`, `webmcp`, `a2a`, `voice`, `post-session` or `agent` (`AIToolCallPath`). |
 | `ProfileId`, `InteractionId`, `SessionId` | What the call ran under, when known. |
-| `Arguments` | The arguments, redacted by `AIToolAuditArguments.Redact`: names that look like secrets (password, token, key, authorization...) are left out, values are cut to 256 characters, and line breaks are replaced. |
+| `Arguments` | The arguments, redacted by `AIToolAuditArguments.Redact`: names that look like secrets (password, token, key, auth, bearer, session, otp, pin, cvv, ssn, cookie, signature...) are left out at any depth of a JSON value or object, values are cut to 256 characters, and line breaks are replaced. A sink that keeps the values should treat them as personal data. |
 | `DeniedTools` | The tools a request did not offer. |
 
 Replace the sink to keep an audit trail:
