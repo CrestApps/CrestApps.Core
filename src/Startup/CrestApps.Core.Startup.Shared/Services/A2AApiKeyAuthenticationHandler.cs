@@ -1,8 +1,8 @@
-using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using CrestApps.Core.AI.A2A.Models;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -23,30 +23,30 @@ public sealed class A2AApiKeyAuthenticationHandler : AuthenticationHandler<A2AAp
         _hostOptionsMonitor = hostOptionsMonitor;
     }
 
-    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var hostOptions = _hostOptionsMonitor.CurrentValue;
 
         if (hostOptions.AuthenticationType != A2AHostAuthenticationType.ApiKey)
         {
-            return Task.FromResult(AuthenticateResult.NoResult());
+            return AuthenticateResult.NoResult();
         }
 
         if (string.IsNullOrEmpty(hostOptions.ApiKey))
         {
-            return Task.FromResult(AuthenticateResult.Fail("API key is not configured on the server."));
+            return AuthenticateResult.Fail("API key is not configured on the server.");
         }
 
         if (!Request.Headers.TryGetValue("Authorization", out var authHeader))
         {
-            return Task.FromResult(AuthenticateResult.NoResult());
+            return AuthenticateResult.NoResult();
         }
 
         var authHeaderValue = authHeader.ToString();
 
         if (string.IsNullOrEmpty(authHeaderValue))
         {
-            return Task.FromResult(AuthenticateResult.NoResult());
+            return AuthenticateResult.NoResult();
         }
 
         string apiKey;
@@ -66,26 +66,24 @@ public sealed class A2AApiKeyAuthenticationHandler : AuthenticationHandler<A2AAp
 
         if (string.IsNullOrEmpty(apiKey))
         {
-            return Task.FromResult(AuthenticateResult.NoResult());
+            return AuthenticateResult.NoResult();
         }
 
         if (!FixedTimeEquals(apiKey, hostOptions.ApiKey))
         {
-            return Task.FromResult(AuthenticateResult.Fail("Invalid API key."));
+            return AuthenticateResult.Fail("Invalid API key.");
         }
 
-        Claim[] claims =
-        [
-            new Claim(ClaimTypes.NameIdentifier, "a2a-api-key-user"),
-            new Claim(ClaimTypes.Name, "A2A API Key User"),
-            new Claim(ClaimTypes.AuthenticationMethod, A2AApiKeyAuthenticationDefaults.AuthenticationScheme),
-        ];
+        // A client with the host's key is a service identity, not a signed-in person: the application's service
+        // identity provider may give it a principal with grants, and otherwise it has none.
+        var principal = await Context.RequestServices.GetKeyClientPrincipalAsync(
+            new AIServiceIdentityContext(AIServiceIdentityKind.A2AKey, Context.RequestServices),
+            "a2a-api-key",
+            Context.RequestAborted);
 
-        var identity = new ClaimsIdentity(claims, A2AApiKeyAuthenticationDefaults.AuthenticationScheme);
-        var principal = new ClaimsPrincipal(identity);
         var ticket = new AuthenticationTicket(principal, A2AApiKeyAuthenticationDefaults.AuthenticationScheme);
 
-        return Task.FromResult(AuthenticateResult.Success(ticket));
+        return AuthenticateResult.Success(ticket);
     }
 
     private static bool FixedTimeEquals(string a, string b)

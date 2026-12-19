@@ -1,0 +1,111 @@
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using CrestApps.Core.AI.A2A.Models;
+using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Startup.Shared.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace CrestApps.Core.Tests.Startup;
+
+public sealed class A2AApiKeyAuthenticationHandlerTests
+{
+    private const string Key = "the-host-key";
+
+    [Fact]
+    public async Task AClientWithTheKey_IsAServiceIdentity_NotASignedInPerson()
+    {
+        var result = await AuthenticateAsync(provider: null);
+
+        Assert.True(result.Succeeded);
+
+        var caller = AIToolCaller.FromPrincipal(result.Principal);
+
+        // A key shared by every client must not pass checks that only people pass, such as RequireSignedInUser.
+        Assert.Equal(AIToolCallerTrust.Service, caller.Trust);
+        Assert.False(result.Principal.IsInRole("Editor"));
+    }
+
+    [Fact]
+    public async Task TheServiceIdentityProvider_GivesTheKeyClientItsGrants()
+    {
+        var provider = new FixedProvider(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "Editor")], "custom")));
+
+        var result = await AuthenticateAsync(provider);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(AIServiceIdentityKind.A2AKey, provider.Kind);
+        Assert.Equal(AIToolCallerTrust.Service, AIToolCaller.FromPrincipal(result.Principal).Trust);
+        Assert.True(result.Principal.IsInRole("Editor"));
+    }
+
+    private static async Task<AuthenticateResult> AuthenticateAsync(IAIServiceIdentityProvider provider)
+    {
+        var services = new ServiceCollection();
+
+        if (provider is not null)
+        {
+            services.AddSingleton(provider);
+        }
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var hostOptions = new A2AHostOptions
+        {
+            AuthenticationType = A2AHostAuthenticationType.ApiKey,
+            ApiKey = Key,
+        };
+
+        var handler = new A2AApiKeyAuthenticationHandler(
+            new StaticMonitor<A2AApiKeyAuthenticationOptions>(new A2AApiKeyAuthenticationOptions()),
+            new StaticMonitor<A2AHostOptions>(hostOptions),
+            NullLoggerFactory.Instance,
+            UrlEncoder.Default);
+
+        var httpContext = new DefaultHttpContext { RequestServices = serviceProvider };
+
+        httpContext.Request.Headers.Authorization = "Bearer " + Key;
+
+        await handler.InitializeAsync(
+            new AuthenticationScheme(A2AApiKeyAuthenticationDefaults.AuthenticationScheme, null, typeof(A2AApiKeyAuthenticationHandler)),
+            httpContext);
+
+        return await handler.AuthenticateAsync();
+    }
+
+    private sealed class FixedProvider : IAIServiceIdentityProvider
+    {
+        private readonly ClaimsPrincipal _principal;
+
+        public FixedProvider(ClaimsPrincipal principal)
+        {
+            _principal = principal;
+        }
+
+        public AIServiceIdentityKind? Kind { get; private set; }
+
+        public ValueTask<ClaimsPrincipal> GetPrincipalAsync(AIServiceIdentityContext context, CancellationToken cancellationToken = default)
+        {
+            Kind = context.Kind;
+
+            return ValueTask.FromResult(_principal);
+        }
+    }
+
+    private sealed class StaticMonitor<T> : IOptionsMonitor<T>
+    {
+        public StaticMonitor(T value)
+        {
+            CurrentValue = value;
+        }
+
+        public T CurrentValue { get; }
+
+        public T Get(string name) => CurrentValue;
+
+        public IDisposable OnChange(Action<T, string> listener) => null;
+    }
+}
