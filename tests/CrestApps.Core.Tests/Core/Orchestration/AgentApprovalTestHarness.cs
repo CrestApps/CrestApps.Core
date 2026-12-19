@@ -135,14 +135,15 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             provider.GetRequiredService<IAIToolAccessGate>(),
             NullLogger<DefaultToolRegistry>.Instance,
             provider.GetRequiredService<IUserAccessor>()));
+        // A test may register its own template service, to see what the orchestrator renders, and its own options.
         services.AddSingleton(provider => new DefaultOrchestrator(
             provider.GetRequiredService<IAICompletionService>(),
             provider.GetRequiredService<IAIClientFactory>(),
-            Mock.Of<ITemplateService>(),
+            provider.GetService<ITemplateService>() ?? Mock.Of<ITemplateService>(),
             provider.GetRequiredService<IAIDeploymentManager>(),
             provider.GetRequiredService<IToolRegistry>(),
             new LuceneTextTokenizer(),
-            Options.Create(new DefaultOrchestratorOptions()),
+            provider.GetRequiredService<IOptions<DefaultOrchestratorOptions>>(),
             NullLogger<DefaultOrchestrator>.Instance));
         services.AddSingleton<IOrchestratorResolver>(provider => new OrchestratorResolver(provider.GetRequiredService<DefaultOrchestrator>()));
         services.AddSingleton<IOrchestrationContextBuilder>(AgentContexts);

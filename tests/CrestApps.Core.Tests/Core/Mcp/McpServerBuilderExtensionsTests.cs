@@ -407,8 +407,11 @@ public sealed class McpServerBuilderExtensionsTests
         }
         else
         {
-            await Assert.ThrowsAsync<McpException>(async () =>
+            var refused = await Assert.ThrowsAsync<McpException>(async () =>
                 await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken));
+
+            // The same answer as for a tool that does not exist, so a client cannot tell the tool is there.
+            Assert.Equal($"Tool '{AccessRuleTestTool.TheName}' not found.", refused.Message);
         }
 
         Assert.Equal(runs, serviceProvider.GetRequiredService<AccessRuleTestTool>().CallCount);
