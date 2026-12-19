@@ -141,7 +141,7 @@ The built-in HTTP tool follows this pattern: on edit, a blank secret reuses the 
 
 ## Who may call an instance
 
-Every instance carries who may call it, what it does, whether each call needs an approval and where it is exposed, in `AIToolInstanceAccessMetadata` (stored in `Properties` with `Put` and `TryGet`). The access gate reads them, so a caller who may not use an instance never sees it: not in the model's tools, the system prompt, the MCP server's list or WebMCP.
+Every instance carries who may call it, what it does and whether each call needs an approval, in `AIToolInstanceAccessMetadata` (stored in `Properties` with `Put` and `TryGet`). The access gate reads them, so a caller who may not use an instance never sees it: not in the model's tools, the system prompt, the MCP server's list or WebMCP.
 
 | Field | Values | Default |
 | --- | --- | --- |
@@ -183,7 +183,9 @@ A source that declares nothing makes `Write` instances that cannot be opened to 
 | Documentation and website search | `Read` | allowed |
 | Data source search | `Read` | allowed |
 
-An instance saved before it had rules reads as the defaults: its default permission, its source's minimum kind, the approval that kind needs, and not exposed to MCP or WebMCP.
+An instance saved before it had rules reads as the defaults: its default permission, its source's minimum kind and the approval that kind needs.
+
+The MCP server and WebMCP expose an instance like any other tool: when their settings name it, or when they expose every tool and its effective kind is neither `Destructive` nor `Security`. An instance that needs an approval is never exposed to them, even when named. The gate then decides which callers see and call it.
 
 ## Registering a Source
 
@@ -644,7 +646,7 @@ At completion time, `AIToolInstanceCompletionContextBuilderHandler` reads `AIToo
 
 ## Custom Tool Registry Providers
 
-Every entry a provider returns carries an `AIToolAccessSubject` (see [Tools that are not registered in code](./tools.md#tools-that-are-not-registered-in-code)), and the registry keeps only the entries the access gate offers to the caller. The default `ToolInstanceRegistryProvider` sets `AIToolAccessSubject.ForToolInstance`, which for now offers every referenced instance to everyone who can use the profile. Real applications often need extra logic — most commonly a **permission check** so an instance is only exposed to users who are allowed to use it.
+Every entry a provider returns carries an `AIToolAccessSubject` (see [Tools that are not registered in code](./tools.md#tools-that-are-not-registered-in-code)), and the registry keeps only the entries the access gate offers to the caller. The default `ToolInstanceRegistryProvider` sets `AIToolAccessSubject.ForToolInstance`, which carries the instance's own access rule (see [Who may call an instance](#who-may-call-an-instance)). An application that needs a check the access rule cannot express adds it in a provider.
 
 Tools reach the model through the aggregated `IToolRegistryProvider` abstraction. Any number of providers can be registered; the registry concatenates the tools returned by each.
 

@@ -382,7 +382,7 @@ A destructive or security tool still requires an approval unless it calls `.Requ
 
 An MCP client calls a tool directly and nobody can be asked to approve the call. A tool that requires an approval is therefore **never** listed or callable over MCP, whether `Tools` names it or not: one registered with `.RequireApproval()`, a destructive, security or external tool (`.AsDestructive()`, `.AsSecurity()`, `.AsExternal()`) unless it calls `.RequireApproval(false)`. Expose such a tool to an AI chat instead, where a person approves each call.
 
-A tool registered without a kind says nothing about what it does, so `ExposeAllTools` leaves it out too; name it in `Tools` to expose it, or register it with a kind. Tool instances are exposed by `ExposeAllTools` as before.
+A tool registered without a kind says nothing about what it does, so `ExposeAllTools` leaves it out too; name it in `Tools` to expose it, or register it with a kind. Tool instances follow the same rules, by their effective kind and approval (see [Who may call an instance](../core/tool-instances.md#who-may-call-an-instance)).
 
 The server tells its clients the kind of each tool through the MCP tool annotations: `readOnlyHint` for a read tool, `destructiveHint` for a destructive tool, and `openWorldHint` for an external tool. A tool without a kind has no annotations.
 

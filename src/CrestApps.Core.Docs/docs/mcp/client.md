@@ -402,9 +402,11 @@ A connection says who may call its remote tools, what they do and whether each c
 
 `McpConnection.CreateToolAccessSubject(toolName)` and `CreateConnectionAccessSubject()` give the gate's subject. A caller who may not call a remote tool never sees it.
 
+A remote tool runs with the connection's own credentials (see [Authentication](#authentication)), the same for every caller. No user token is forwarded to the remote server. But the remote server cannot tell one user from another either: the access rule on the connection is the only control over who may use its tools, and everyone it lets in acts with the connection's rights.
+
 ### Pinned tools
 
-Only the remote tools an administrator accepted, exactly as they were accepted, are offered. `McpConnectionToolPins` (in `Properties`) keeps a SHA-256 hash of each accepted tool's name, description and input schema (each field length-prefixed, the schema with its keys sorted, see `McpToolPinning`). A pin covers what the server says about a tool, not what it does: a server that changes a tool's behavior behind an unchanged name, description and schema is not detected. A tool whose hash differs, or that is new, is not offered (to the model, to `mcp_invoke`) until it is accepted, and each listing logs it at Warning. This stops a server from rewriting a tool after it was approved.
+Only the remote tools an administrator accepted, exactly as they were accepted, are offered. `McpConnectionToolPins` (in `Properties`) keeps a SHA-256 hash of each accepted tool's name, description and input schema (each field length-prefixed, the schema with its keys sorted, see `McpToolPinning`). A pin covers what the server says about a tool, not what it does: a server that changes a tool's behavior behind an unchanged name, description and schema is not detected. Other metadata the server sends, such as a tool's title, annotations or output schema, is not part of the pin. A tool whose hash differs, or that is new, is not offered (to the model, to `mcp_invoke`) until it is accepted, and each listing logs it at Warning. This stops a server from rewriting a tool after it was approved.
 
 `IMcpToolPinService`:
 

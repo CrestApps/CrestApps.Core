@@ -283,6 +283,8 @@ The tool name is sanitized to contain only letters, digits, and underscores — 
 
 `A2AConnectionAccessMetadata` (in the connection's `Properties`) says who may call the remote agent (`Callers` and `Permissions`), what it does (`Kind`, `External` when unset) and whether each call needs an approval (`RequiresApproval`, added to what the kind needs). A connection saved without it needs its default permission (the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `A2AConnection` resource), is `External` and needs an approval. A caller who may not call the agent never sees its skills, in the tool list or in the discovery tools. Skill descriptions are cut to 1,024 characters before they reach a model. The rule is checked on every save of the connection; a kind or callers value no version defines is refused, and one already stored is read as `External` with the default permission.
 
+A remote agent runs with the connection's own credentials (see [Authentication](#authentication)), the same for every caller. No user token is forwarded to the remote agent. But the remote agent cannot tell one user from another either: the access rule on the connection is the only control over who may use it, and everyone it lets in acts with the connection's rights.
+
 Agent cards are not pinned the way MCP tools are: a remote agent that changes its card (its skills or their descriptions) is offered with the new card at once. Connect only to agents you trust to that extent, and keep their connections `External` with an approval when their skills act.
 
 ## Agent Proxy Execution

@@ -90,11 +90,12 @@ builder.Services
 The kind does these things:
 
 - A `Destructive`, `External` or `Security` tool requires an approval, as if its registration called `.RequireApproval()`. Call `.RequireApproval()` for the exceptions: on a tool of another kind that should ask, or as `.RequireApproval(false)` on a tool of one of these kinds that should not ask. The explicit call wins, whichever is called first.
-- `ExposeAllTools` of the [MCP server](../mcp/server.md) and of [WebMCP](../mcp/webmcp.md) leaves out the `Destructive` and `Security` tools, and every tool that requires an approval (so `External` tools too, unless they call `.RequireApproval(false)`), because their clients call a tool directly and cannot be asked. Name such a tool in the `Tools` list to expose it.
+- `ExposeAllTools` of the [MCP server](../mcp/server.md) and of [WebMCP](../mcp/webmcp.md) leaves out the `Destructive` and `Security` tools and the tools registered without a kind. Name such a tool in the `Tools` list to expose it.
+- A tool that requires an approval (so an `External`, `Destructive` or `Security` tool too, unless it calls `.RequireApproval(false)`) is never exposed to the MCP server or WebMCP, even when the `Tools` list names it, because their clients call a tool directly and nobody can be asked. A `Destructive` or `Security` tool is exposed only when it calls `.RequireApproval(false)` and the `Tools` list names it.
 - The MCP server tells its clients the kind through the MCP tool annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), and the WebMCP tool list has a `kind` value for each tool.
 - `AIToolDefinitionEntry.Kind` and `ToolRegistryEntry.Kind` carry the kind, so a tool picker or a custom tool pipeline can read it.
 
-A tool registered without a kind has `AIToolKind.Unspecified` and behaves as before: it asks for an approval only when its registration calls `.RequireApproval()`, and `ExposeAllTools` includes it unless it does. An approval is a confirmation for the person in the chat, not an access check. Callers that cannot ask for an approval are described in [AG-UI tool approvals](./ag-ui.md#tool-approvals).
+A tool registered without a kind has `AIToolKind.Unspecified`: it asks for an approval only when its registration calls `.RequireApproval()`. `ExposeAllTools` leaves it out, because nothing says what it does; name it in the `Tools` list, or give it a kind, to expose it. An approval is a confirmation for the person in the chat, not an access check. Callers that cannot ask for an approval are described in [AG-UI tool approvals](./ag-ui.md#tool-approvals).
 
 ### Running a Profile's Tools Without Asking
 
@@ -126,7 +127,7 @@ The MVC and Blazor sample hosts show it in the **AI Tools** section of the profi
 - **A tool's own floor is never lowered.** A tool registered with an explicit `.RequireApproval()` (`AIToolDefinitionEntry.RequiresApprovalExplicit`), and a consequential WebMCP page tool while **Allow consequential page tools** is off, have an approval floor (`ToolRegistryEntry.ApprovalFloor`): they ask, whatever the profile says.
 - **Inside an agent, the stricter side wins.** A call an agent makes runs without asking only when both the agent's profile and the profile that calls it allow it (`ToolApprovalPolicy.ForAgent`). An agent set to Allow all still asks when its caller asks, so one shared or always-available agent cannot take approvals away from the profiles that use it. A caller with no profile, such as an MCP client that calls the agent directly, allows nothing.
 - **Each call is audited.** A tool that runs without asking is wrapped so that every call writes an Information log (the tool, its kind, whether an agent made the call, and the chat session) and adds to the `crestapps.core.ai.tool.auto_approved` counter, tagged with the reason, the tool kind and whether an agent made the call. A tool that is not an `AIFunction` cannot be audited, so it is still left out.
-- **Only the approval is skipped.** The profile still has only the tools picked for it, and the access checks are unchanged: a Chat Interaction checks each listable tool it picked with `IAIToolAccessEvaluator`, and an AI Session runs the profile's tools as configured. An agent's tools follow the agent, not the person who reaches it, so control who can use an agent that runs its tools without asking.
+- **Only the approval is skipped.** The profile still has only the tools picked for it, and the access checks are unchanged: in AI sessions and chat interactions alike, the [access gate](#tool-access-control) (`IAIToolAccessGate`) offers a tool only to a caller its rule allows and checks each call. The tools an agent uses are offered and checked for the agent's caller, so an agent set this way runs, without asking, each tool its caller may use.
 - `AIProfileCompletionContextBuilderHandler` resolves each profile's settings into a `ToolApprovalPolicy` under `AICompletionContextKeys.ToolApprovalPolicy` (read it with `GetToolApprovalPolicy()`), and the tool pipeline passes it to the tool materializer as `ToolMaterializationOptions.ApprovalPolicy`.
 - It does not change `ExposeAllTools` of the MCP server or WebMCP, nor the post-session tasks, where a tool that requires an approval never runs.
 
@@ -139,7 +140,7 @@ An approval needs a person who can click **Allow** or **Deny**. These callers ha
 | Caller | What it is | Ask for approval (default) | Allow all tools without asking |
 |---|---|---|---|
 | MCP client calling an agent | Another app, such as VS Code or Claude Desktop, calls one of your agents through the [MCP server](../mcp/server.md) | The agent's tools that require an approval do not run | Still do not run: there is no calling profile, and inside an agent the stricter side wins |
-| MCP client calling a tool | The MCP server exposes a tool itself, not through a profile | The profile setting does not apply. `ExposeAllTools` leaves the tool out; a tool named in the `Tools` list runs, because naming it is the host's decision | Same |
+| MCP client calling a tool | The MCP server exposes a tool itself, not through a profile | The profile setting does not apply. A tool that requires an approval is never exposed, even when the `Tools` list names it | Same |
 | A2A client | Another AI agent calls one of your agents through the [A2A host](../a2a/host.md) | The sample hosts' A2A host runs the agent with its tools turned off, so no tool runs. A host that turns them on follows this table | Same in the sample hosts: no tool runs |
 | A2A connection | Your profile calls a remote agent, picked on the Capabilities tab | The remote agent runs on its own system, under that system's rules | Same |
 | Voice | A realtime voice conversation | The tool does not run | It runs |
@@ -268,6 +269,8 @@ A tool runs in many places: a signed-in person's chat, a public chat, a phone ca
 | `.RequirePermission(requirement)` | A caller who meets the ASP.NET Core `IAuthorizationRequirement` | The same check, with the application's `IAuthorizationService`. A visitor or a service identity can meet it too, where the application grants it |
 | `.RequirePolicy<TPolicy>()` | A caller the policy's `CanOfferAsync` allows: one who could call the tool for some record | Your `IAIToolAccessPolicy` allows this call. For an answer that depends on the record or the arguments |
 
+A rule such as `.RequirePermission(...)` decides who may call the tool, not which records it returns or changes. A tool that works on records still lets its domain services decide, for each record, what the caller may see or change, or uses `.RequirePolicy<TPolicy>()` so a policy decides each call with the record in hand. A permission to list orders does not mean the caller may see every order.
+
 ```csharp
 builder.Services
     .AddCoreAITool<SearchHelpTool>("searchHelp")
@@ -382,6 +385,10 @@ A client that signs in with a key, such as the A2A host's API key or the MCP ser
 
 `AIServiceIdentity.IsServicePrincipal` accepts only an authenticated identity whose authentication type is `AIServiceIdentity.AuthenticationType` and that carries the `AIServiceIdentity.ClaimType` claim, as `CreatePrincipal` and `EnsureServicePrincipal` make. The claim on any other identity, such as one mapped from an external token, is ignored. The authentication type `AIService` is reserved for the service principals Core makes: a host must not name an authentication scheme or a token type `AIService`.
 
+:::warning App-only tokens are signed-in users by default
+`AIToolCaller.FromPrincipal` treats any authenticated principal that is not a service identity as a signed-in user (`User`). That includes an app-only token, such as one issued with the OAuth client credentials grant, which names an application and no person, so `RequireSignedInUser` lets it through. A host that accepts such tokens should classify them as service callers: register its own `IAIToolAccessGate` that turns such a caller into a service caller (mark the principal with `AIServiceIdentity.EnsureServicePrincipal` and read it again with `AIToolCaller.FromPrincipal`) and passes the call on to `DefaultAIToolAccessGate`. CrestApps.OrchardCore does this for API keys, host keys and OpenID applications that sign in without a user.
+:::
+
 #### How a call is checked
 
 - Every tool a request gets, whatever its source, is wrapped in one access check. The check is outside the approval wrapper, so a call the caller may not make is refused before the tool runs, and an earlier approval does not stand in for it. A tool the caller's rule does not allow is never offered, so no approval card is shown for it. A policy that decides per record can still refuse a call after a person approved it.
@@ -421,7 +428,7 @@ Every entry a [tool registry provider](#custom-tool-registry-provider) returns c
 | Client tools (AG-UI) and browser page tools (WebMCP) | `ForClientTool` |
 | The shared state tool | `ForSessionFunction` |
 
-For now, every source but code tools gets a rule that offers the tool to everyone who can use the profile, as before; their own rules come in a later release. The tools an agent uses are offered and checked for the caller of the agent.
+Tool instances, MCP connections, A2A connections and agent profiles store their own access rules on the record: `AIToolInstanceAccessMetadata`, `McpConnectionAccessMetadata`, `A2AConnectionAccessMetadata` and `AIAgentAccessMetadata`, each an `AIToolCallerSettings`. A record saved without one needs its default permission. See [Who may call an instance](./tool-instances.md#who-may-call-an-instance), [Who may call a connection's tools](../mcp/client.md#who-may-call-a-connections-tools), [Who may call a connection's agent](../a2a/client.md#who-may-call-a-connections-agent) and [Who may call an agent](./agents.md#who-may-call-an-agent). Client tools, WebMCP page tools and the shared state tool are `AnonymousSafe`: the client that declared a client tool runs it with its own rights, and the shared state tool acts only on the session of its request. The tools an agent uses are offered and checked for the caller of the agent.
 
 A tool you resolve yourself (`GetKeyedService<AITool>(name)`) comes with its check, so it is not an instance of the tool's class. Use `tool.GetService<MyTool>()` to reach the class.
 
