@@ -40,7 +40,7 @@ public static class AIToolOfferExtensions
     /// the tool to the model, such as instructions that tell the model which tool searches the documents.
     /// </summary>
     /// <param name="services">The services of the request.</param>
-    /// <param name="toolName">The name of the tool.</param>
+    /// <param name="toolName">The name of the tool, or one of its aliases, such as the earlier name of a renamed tool.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>
     /// <see langword="true"/> when the tool is registered and may be offered; <see langword="false"/> for a tool that
@@ -52,7 +52,7 @@ public static class AIToolOfferExtensions
 
         var definitions = services?.GetService<IOptions<AIToolDefinitionOptions>>()?.Value;
 
-        if (definitions is null || !definitions.Tools.TryGetValue(toolName, out var definition))
+        if (definitions is null || !definitions.TryGetTool(toolName, out var definition))
         {
             return false;
         }
@@ -66,7 +66,10 @@ public static class AIToolOfferExtensions
     /// <param name="services">The services of the request.</param>
     /// <param name="toolNames">The names of the tools.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The names of the tools that are registered and may be offered, in their order.</returns>
+    /// <returns>
+    /// The names the tools that are registered and may be offered are registered under, in their order: an alias is
+    /// given as the name of its tool, the name the model knows the tool by.
+    /// </returns>
     public static async Task<string[]> GetOfferedAIToolNamesAsync(
         this IServiceProvider services,
         IEnumerable<string> toolNames,
@@ -74,13 +77,19 @@ public static class AIToolOfferExtensions
     {
         ArgumentNullException.ThrowIfNull(toolNames);
 
+        var definitions = services?.GetService<IOptions<AIToolDefinitionOptions>>()?.Value;
         var offered = new List<string>();
 
         foreach (var toolName in toolNames)
         {
             if (!string.IsNullOrEmpty(toolName) && await services.IsAIToolOfferedAsync(toolName, cancellationToken))
             {
-                offered.Add(toolName);
+                var registeredName = definitions?.ResolveToolName(toolName) ?? toolName;
+
+                if (!offered.Contains(registeredName, StringComparer.OrdinalIgnoreCase))
+                {
+                    offered.Add(registeredName);
+                }
             }
         }
 
