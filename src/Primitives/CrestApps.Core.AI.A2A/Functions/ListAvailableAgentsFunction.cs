@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -54,24 +55,32 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
         ArgumentNullException.ThrowIfNull(arguments.Services);
         var logger = arguments.Services.GetRequiredService<ILogger<ListAvailableAgentsFunction>>();
         var agents = new List<object>();
+
+        // Only the agents and A2A connections of the request the tool was offered for are listed.
+        var offeredContext = arguments.GetOfferedCompletionContext();
+
+        if (offeredContext is null)
+        {
+            return "No agents are currently available.";
+        }
+
         try
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
             var invocationContext = AIInvocationScope.Current;
 
             // A sub-agent never calls other agents (AgentToolRegistryProvider offers it none), so it is told of no local
-            // agent, itself included. Its completion context is still its caller's, so RunningAgentName names the caller.
+            // agent, itself included.
             var localProfiles = invocationContext?.AgentInvocationDepth > 0
                 ? null
                 : await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
-            var completionContext = invocationContext?.CompletionContext;
 
             if (localProfiles is not null)
             {
                 foreach (var profile in localProfiles)
                 {
-                    // An agent run directly is never listed to itself, matching AgentToolRegistryProvider.
-                    if (completionContext.IsRunningAgent(profile.Name))
+                    // Only the agents the request offers, matching AgentToolRegistryProvider.
+                    if (!offeredContext.OffersAgent(profile))
                     {
                         continue;
                     }
@@ -89,7 +98,9 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
         {
             var connectionStore = arguments.Services.GetRequiredService<ICatalog<A2AConnection>>();
             var agentCardCache = arguments.Services.GetRequiredService<IA2AAgentCardCacheService>();
-            var connections = await connectionStore.GetAllAsync(cancellationToken);
+            var connections = offeredContext.A2AConnectionIds is { Length: > 0 } connectionIds
+                ? await connectionStore.GetAsync(connectionIds, cancellationToken)
+                : [];
             foreach (var connection in connections)
             {
                 if (string.IsNullOrWhiteSpace(connection.Endpoint))

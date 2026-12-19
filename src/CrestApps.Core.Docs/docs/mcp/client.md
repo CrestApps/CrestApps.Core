@@ -368,8 +368,9 @@ internal sealed class McpToolProxyFunction : AIFunction
 `AddCoreAIMcpClient()` also registers the `mcp_invoke` system tool, which calls a tool, a prompt or a resource of an MCP connection by its connection id. It is limited to what the request selected:
 
 - it has the `AIToolPurposes.McpInvoke` purpose, so the orchestrator offers it only when `AICompletionContext.McpConnectionIds` holds at least one connection
-- each call reads the completion context of the current invocation (`AIInvocationScope.Current.CompletionContext`). The connection must be one of its `McpConnectionIds`, and a tool must be one the request takes from that connection: when `McpToolNames` lists the connection, only the tools listed there; otherwise all of them, as `McpToolRegistryProvider` offers them. Prompts and resources need only the connection
-- a call with no completion context, such as one an MCP client of this server makes, is refused
+- `SystemToolRegistryProvider` binds the tool to the completion context it offers it for, and each call is checked against that context (`AIFunctionArguments.GetOfferedCompletionContext()`), not the ambient `AIInvocationScope.Current.CompletionContext`. Inside an agent that is the agent's own selection; a host that runs a completion without a chat gets the same check as a chat
+- the connection must be one of the context's `McpConnectionIds`, and a tool must be one the request takes from that connection: when `McpToolNames` lists the connection, only the tools listed there; otherwise all of them, as `McpToolRegistryProvider` offers them. Prompts and resources need only the connection
+- a call of the tool that was not offered through the tool registry, for example one resolved from the service provider and invoked directly, has no selection and is refused
 - a refused call gets the same "not available" answer as a connection that does not exist, so a caller cannot find out which connections the site has
 
 ### McpAICompletionContextBuilderHandler

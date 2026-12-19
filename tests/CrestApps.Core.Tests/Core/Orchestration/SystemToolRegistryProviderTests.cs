@@ -331,6 +331,21 @@ public sealed class SystemToolRegistryProviderTests
     }
 
     [Fact]
+    public async Task GetToolsAsync_AgentDiscoveryTool_IncludedOnlyWithA2AConnectionsOrAgents()
+    {
+        var provider = CreateProviderWithPurpose(
+        ("listAvailableAgents", "List agents", "Lists the agents", AIToolPurposes.AgentDiscovery));
+
+        var none = await provider.GetToolsAsync(new AICompletionContext { A2AConnectionIds = [], AgentNames = [] }, TestContext.Current.CancellationToken);
+        var withConnection = await provider.GetToolsAsync(new AICompletionContext { A2AConnectionIds = ["remote"] }, TestContext.Current.CancellationToken);
+        var withAgent = await provider.GetToolsAsync(new AICompletionContext { AgentNames = ["research-agent"] }, TestContext.Current.CancellationToken);
+
+        Assert.Empty(none);
+        Assert.Single(withConnection);
+        Assert.Single(withAgent);
+    }
+
+    [Fact]
     public async Task GetToolsAsync_NoPurpose_AlwaysIncluded()
     {
 

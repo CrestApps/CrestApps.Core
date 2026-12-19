@@ -1,9 +1,7 @@
 using System.Text.Json;
-using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.Extensions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
-using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -80,20 +78,18 @@ internal sealed class FindToolsForTaskFunction : AIFunction
             }
         }
 
+        // Only the tools the request the tool was offered for offers are searched.
+        var offeredContext = arguments.GetOfferedCompletionContext();
+
+        if (offeredContext is null)
+        {
+            return "No tools were found matching the given task description.";
+        }
+
         try
         {
-            var connectionStore = arguments.Services.GetRequiredService<ICatalog<A2AConnection>>();
             var toolRegistry = arguments.Services.GetRequiredService<IToolRegistry>();
-
-            var context = new AICompletionContext
-            {
-                A2AConnectionIds = (await connectionStore.GetAllAsync(cancellationToken))
-                .Where(connection => !string.IsNullOrWhiteSpace(connection.Endpoint))
-                .Select(connection => connection.ItemId)
-                .ToArray(),
-            };
-
-            var results = await toolRegistry.SearchAsync(taskDescription, maxResults, context, cancellationToken);
+            var results = await toolRegistry.SearchAsync(taskDescription, maxResults, offeredContext, cancellationToken);
 
             if (results is null || results.Count == 0)
             {

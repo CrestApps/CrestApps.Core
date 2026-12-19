@@ -181,6 +181,9 @@ Purpose tags allow the orchestrator to include tools automatically based on cont
 | `AIToolPurposes.DocumentProcessing` | `"DocumentProcessing"` | When documents are attached to the session |
 | `AIToolPurposes.DataSourceSearch` | `"DataSourceSearch"` | When data sources are configured |
 | `AIToolPurposes.McpInvoke` | `"mcp_invoke"` | When the request has MCP connections (`AICompletionContext.McpConnectionIds`) |
+| `AIToolPurposes.AgentDiscovery` | `"agent_discovery"` | When the request has A2A connections (`AICompletionContext.A2AConnectionIds`) or names agents (`AICompletionContext.AgentNames`) |
+
+A tool with the `McpInvoke` or `AgentDiscovery` purpose is bound to the completion context it is offered for. It reads that context with `AIFunctionArguments.GetOfferedCompletionContext()` and checks each call against its selection, so what it reaches is what decided to offer it.
 
 ## Tool Dependencies
 

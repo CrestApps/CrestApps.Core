@@ -53,32 +53,9 @@ internal sealed class AgentToolRegistryProvider : IToolRegistryProvider
             return entries;
         }
 
-        var requestedAgents = context?.AgentNames;
-
         foreach (var agent in agents)
         {
-            if (string.IsNullOrEmpty(agent.Name) || string.IsNullOrEmpty(agent.Description))
-            {
-                continue;
-            }
-
-            // An agent run directly is never offered to itself, even when it is always available or listed in its own AgentNames.
-            if (context.IsRunningAgent(agent.Name))
-            {
-                continue;
-            }
-
-            var isAlwaysAvailable = agent.TryGet<AgentMetadata>(out var agentMetadata)
-                && agentMetadata.Availability == AgentAvailability.AlwaysAvailable;
-
-            // Always-available agents are automatically included in every request.
-            // On-demand agents are only included if explicitly selected via AgentNames.
-            if (!isAlwaysAvailable && requestedAgents is not { Length: > 0 })
-            {
-                continue;
-            }
-
-            if (!isAlwaysAvailable && !requestedAgents.Contains(agent.Name, StringComparer.OrdinalIgnoreCase))
+            if (!context.OffersAgent(agent))
             {
                 continue;
             }

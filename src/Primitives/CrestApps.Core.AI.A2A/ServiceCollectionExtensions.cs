@@ -35,13 +35,18 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IA2AAgentCardCacheService, DefaultA2AAgentCardCacheService>();
         services.TryAddScoped<IA2AConnectionAuthService, DefaultA2AConnectionAuthService>();
 
+        // The discovery tools tell of the agents, A2A connections and tools the request offers, so they are offered only
+        // when it has A2A connections or names agents, and each call reads that request's selection.
         services.AddCoreAITool<ListAvailableAgentsFunction>(ListAvailableAgentsFunction.TheName)
+            .WithPurpose(AIToolPurposes.AgentDiscovery)
             .AnonymousSafe();
 
         services.AddCoreAITool<FindAgentForTaskFunction>(FindAgentForTaskFunction.TheName)
+            .WithPurpose(AIToolPurposes.AgentDiscovery)
             .AnonymousSafe();
 
         services.AddCoreAITool<FindToolsForTaskFunction>(FindToolsForTaskFunction.TheName)
+            .WithPurpose(AIToolPurposes.AgentDiscovery)
             .AnonymousSafe();
 
         return services;

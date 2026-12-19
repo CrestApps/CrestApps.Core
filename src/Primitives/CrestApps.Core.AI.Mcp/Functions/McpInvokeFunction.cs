@@ -1,7 +1,6 @@
 using System.Text.Json;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
-using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
@@ -74,10 +73,12 @@ internal sealed class McpInvokeFunction : AIFunction
         var id = GetRequiredStringArgument(arguments, "id");
         var inputs = GetOptionalObjectArgument(arguments, "inputs");
 
-        // The tool reaches only what the request it runs in selected: one of its MCP connections and, for a tool, one
-        // of the tools the request takes from that connection. Anything else gets the same answer as a connection
-        // that does not exist, so a caller cannot learn which connections the site has.
-        if (!IsSelected(AIInvocationScope.Current?.CompletionContext, clientId, type, id))
+        // The tool reaches only what the request it was offered for selected: one of its MCP connections and, for a
+        // tool, one of the tools the request takes from that connection. The selection is the one the tool registry
+        // bound to the tool when it offered it (an agent's own, inside an agent), not the ambient one. Anything else
+        // gets the same answer as a connection that does not exist, so a caller cannot learn which connections the
+        // site has.
+        if (!IsSelected(arguments.GetOfferedCompletionContext(), clientId, type, id))
         {
             if (logger.IsEnabled(LogLevel.Debug))
             {
@@ -103,19 +104,34 @@ internal sealed class McpInvokeFunction : AIFunction
         if (client is null)
         {
             logger.LogWarning("AI tool '{ToolName}' failed: could not connect to MCP server '{ClientId}'.", Name, clientId);
+            AIToolInvocation.ReportFailure();
 
             return JsonSerializer.Serialize(new { error = $"Failed to connect to MCP server '{clientId}'." });
         }
 
         try
         {
-            var content = type.ToLowerInvariant() switch
+            object content;
+
+            switch (type.ToLowerInvariant())
             {
-                "tool" => await InvokeToolAsync(client, id, inputs, cancellationToken),
-                "prompt" => await InvokePromptAsync(client, id, inputs, cancellationToken),
-                "resource" => await InvokeResourceAsync(client, id, cancellationToken),
-                _ => JsonSerializer.Serialize(new { error = $"Unknown capability type '{type}'. Use 'tool', 'prompt', or 'resource'." }),
-            };
+                case "tool":
+                    content = await InvokeToolAsync(client, id, inputs, cancellationToken);
+                    break;
+
+                case "prompt":
+                    content = await InvokePromptAsync(client, id, inputs, cancellationToken);
+                    break;
+
+                case "resource":
+                    content = await InvokeResourceAsync(client, id, cancellationToken);
+                    break;
+
+                default:
+                    AIToolInvocation.ReportFailure();
+
+                    return JsonSerializer.Serialize(new { error = $"Unknown capability type '{type}'. Use 'tool', 'prompt', or 'resource'." });
+            }
 
             if (logger.IsEnabled(LogLevel.Debug))
             {
@@ -127,25 +143,29 @@ internal sealed class McpInvokeFunction : AIFunction
         catch (Exception ex)
         {
             logger.LogError(ex, "Error invoking MCP capability '{Type}/{Id}' on server '{ClientId}'.", type, id, clientId);
+            AIToolInvocation.ReportFailure();
 
             return JsonSerializer.Serialize(new { error = "Error invoking MCP capability." });
         }
     }
 
     /// <summary>
-    /// Determines whether the request the tool runs in selected the capability: the connection is one of its MCP
+    /// Determines whether the request the tool was offered for selected the capability: the connection is one of its MCP
     /// connections and, for a tool, the request takes that tool from the connection. A request that takes some of the
     /// tools of a connection lists them in <see cref="AICompletionContext.McpToolNames"/>; one that does not list the
     /// connection there takes all of them, the same way <c>McpToolRegistryProvider</c> offers them.
     /// </summary>
-    /// <param name="context">The completion context of the request, or <see langword="null"/> when there is none.</param>
+    /// <param name="context">
+    /// The completion context the tool was offered for, or <see langword="null"/> when no tool registry bound one.
+    /// </param>
     /// <param name="clientId">The MCP connection identifier the model passed.</param>
     /// <param name="type">The capability type the model passed.</param>
     /// <param name="id">The capability identifier the model passed.</param>
     /// <returns><see langword="true"/> when the capability may be invoked.</returns>
     internal static bool IsSelected(AICompletionContext context, string clientId, string type, string id)
     {
-        // With no request around the call, such as an MCP client calling this server, nothing was selected.
+        // A tool that was not offered for a request, such as one resolved from the service provider directly, was
+        // offered no selection.
         if (context?.McpConnectionIds is not { Length: > 0 } connectionIds ||
             !connectionIds.Contains(clientId, StringComparer.Ordinal))
         {

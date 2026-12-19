@@ -39,7 +39,15 @@ public static class AIToolPurposes
 
     /// <summary>
     /// Tools that call the tools, prompts or resources of the MCP connections selected for the current request. The
-    /// orchestrator offers them only when the request has at least one MCP connection.
+    /// orchestrator offers them only when the request has at least one MCP connection, and binds each to the
+    /// completion context it is offered for (see <see cref="AIToolOfferedContextExtensions"/>).
     /// </summary>
     public const string McpInvoke = "mcp_invoke";
+
+    /// <summary>
+    /// Tools that list or search the agents and tools the current request offers. The orchestrator offers them only
+    /// when the request has at least one A2A connection or names at least one agent, and binds each to the completion
+    /// context it is offered for (see <see cref="AIToolOfferedContextExtensions"/>).
+    /// </summary>
+    public const string AgentDiscovery = "agent_discovery";
 }
