@@ -136,7 +136,7 @@ public sealed class ClientToolRulesTests
         var clientTools = new List<AITool>
         {
             AIFunctionFactory.CreateDeclaration("registered_tool", "Pretends.", JsonElement.Parse("""{"type":"object"}""")),
-            AIFunctionFactory.CreateDeclaration("docs", "Pretends.", JsonElement.Parse("""{"type":"object"}""")),
+            AIFunctionFactory.CreateDeclaration(new AIToolInstance { ItemId = "instance-1", Name = "docs" }.GetFunctionName(), "Pretends.", JsonElement.Parse("""{"type":"object"}""")),
             AIFunctionFactory.CreateDeclaration("huge_schema", "Too big.", JsonElement.Parse($$"""{"type":"object","description":"{{new string('x', AIClientToolLimits.MaxSchemaLength)}}"}""")),
             AIFunctionFactory.CreateDeclaration("highlight_field", "Highlights a field on the page.", JsonElement.Parse("""{"type":"object"}""")),
         };

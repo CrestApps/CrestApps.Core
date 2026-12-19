@@ -86,7 +86,6 @@ public sealed class McpResourceTypeHandlerBaseTests
     [InlineData(@"\\documents\\reports\report.txt", "documents/reports/report.txt")]
     [InlineData("documents//reports///report.txt", "documents/reports/report.txt")]
     [InlineData("documents/.hidden/..archive/report.txt", "documents/.hidden/..archive/report.txt")]
-    [InlineData("documents/ /report.txt", "documents/ /report.txt")]
     public void SanitizePath_NormalizesExpectedValue(string path, string expected)
     {
         var result = TestHandler.Sanitize(path);
@@ -100,6 +99,10 @@ public sealed class McpResourceTypeHandlerBaseTests
     [InlineData("documents/./report.txt")]
     [InlineData(@"documents\..\report.txt")]
     [InlineData("documents/\0/report.txt")]
+    [InlineData("documents/ /report.txt")]
+    [InlineData("documents/.../report.txt")]
+    [InlineData("documents/. ./report.txt")]
+    [InlineData("...")]
     public void SanitizePath_WithUnsafeSegment_ThrowsArgumentException(string path)
     {
         Assert.Throws<ArgumentException>(() => TestHandler.Sanitize(path));
@@ -123,6 +126,15 @@ public sealed class McpResourceTypeHandlerBaseTests
                         foreach (var suffix in affixes)
                         {
                             var path = prefix + firstSegment + separator + secondSegment + suffix;
+
+                            // A segment of only dots and spaces is refused now, where the legacy code kept " ".
+                            if (firstSegment == " " || secondSegment == " ")
+                            {
+                                Assert.Throws<ArgumentException>(() => TestHandler.Sanitize(path));
+
+                                continue;
+                            }
+
                             string legacyResult = null;
                             string currentResult = null;
                             var legacyException = Record.Exception(() => legacyResult = SanitizeLegacy(path));
