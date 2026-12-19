@@ -83,7 +83,7 @@ internal static class A2AHostExtensions
     private static async Task HandleWellKnownEndpointAsync(HttpContext context)
     {
         var options = context.RequestServices.GetRequiredService<IOptionsMonitor<A2AHostOptions>>().CurrentValue;
-        var profiles = await GetCallableAgentsAsync(context.RequestServices, context.RequestAborted);
+        var profiles = await A2AHostAgents.GetCallableAgentsAsync(context.RequestServices, context.RequestAborted);
         var baseUrl = $"{context.Request.Scheme}://{context.Request.Host}";
 
         context.Response.ContentType = "application/json";
@@ -147,13 +147,29 @@ internal static class A2AHostExtensions
             return;
         }
 
-        var targetProfile = await ResolveTargetProfileAsync(
-            services, httpContextAccessor, requestContext.Message);
+        var options = services.GetRequiredService<IOptionsMonitor<A2AHostOptions>>().CurrentValue;
+        string metadataAgentName = null;
+
+        if (requestContext.Message?.Metadata?.TryGetValue("agentName", out var agentNameElement) == true &&
+            agentNameElement.ValueKind == JsonValueKind.String)
+        {
+            metadataAgentName = agentNameElement.GetString();
+        }
+
+        // A request that names an agent the caller may not call, or that does not exist, is not answered by another one.
+        var (targetProfile, requestedName) = await A2AHostAgents.ResolveTargetAsync(
+            services,
+            httpContextAccessor.HttpContext?.Request.Query["agent"].FirstOrDefault(),
+            metadataAgentName,
+            options.ExposeAgentsAsSkill,
+            cancellationToken);
 
         if (targetProfile is null)
         {
             await updater.FailAsync(
-                CreateAgentMessage(requestContext.ContextId, "No agents are available to process this request."),
+                CreateAgentMessage(requestContext.ContextId, requestedName is null
+                    ? "No agents are available to process this request."
+                    : "The requested agent was not found."),
                 cancellationToken: cancellationToken);
 
             return;
@@ -161,76 +177,26 @@ internal static class A2AHostExtensions
 
         try
         {
-            if (!requestContext.IsContinuation)
+            // The access gate decides the call right before the agent runs, and the call is audited, as an MCP
+            // client's call of an agent is.
+            var (ran, text) = await A2AHostAgents.RunAsync(
+                services,
+                targetProfile,
+                token => RunAgentAsync(services, targetProfile, prompt, updater, requestContext, eventQueue, token),
+                logger,
+                cancellationToken);
+
+            if (!ran)
             {
-                await updater.SubmitAsync(cancellationToken: cancellationToken);
-            }
+                await updater.FailAsync(
+                    CreateAgentMessage(requestContext.ContextId, text ?? "The agent was not run."),
+                    cancellationToken: cancellationToken);
 
-            await updater.StartWorkAsync(cancellationToken: cancellationToken);
-
-            var completionService = services.GetRequiredService<IAICompletionService>();
-            var contextBuilder = services.GetRequiredService<IAICompletionContextBuilder>();
-            var deploymentManager = services.GetRequiredService<IAIDeploymentManager>();
-
-            var context = await contextBuilder.BuildAsync(targetProfile, cancellationToken: cancellationToken);
-            context.DisableTools = true;
-
-            var deployment = await deploymentManager.ResolveSlotAsync(AIDeploymentSlotNames.Chat, deploymentName: context.ChatDeploymentName, cancellationToken: cancellationToken)
-                ?? throw new InvalidOperationException($"Unable to resolve a chat deployment for profile '{targetProfile.Name}'.");
-
-            var messages = new List<ChatMessage>
-            {
-                new(ChatRole.User, prompt),
-            };
-
-            var responseText = new System.Text.StringBuilder();
-            var artifactId = Guid.NewGuid().ToString("N");
-            var appendArtifact = false;
-
-            await foreach (var update in completionService.CompleteStreamingAsync(
-                deployment, messages, context, cancellationToken))
-            {
-                var chunk = update.Text;
-
-                if (!string.IsNullOrEmpty(chunk))
-                {
-                    responseText.Append(chunk);
-
-                    await updater.AddArtifactAsync(
-                        [Part.FromText(chunk)],
-                        artifactId: artifactId,
-                        append: appendArtifact,
-                        lastChunk: false,
-                        cancellationToken: cancellationToken);
-
-                    appendArtifact = true;
-                }
-            }
-
-            var finalText = responseText.Length > 0
-                ? responseText.ToString()
-                : "The agent did not produce a response.";
-
-            if (appendArtifact)
-            {
-                await eventQueue.EnqueueArtifactUpdateAsync(
-                    new TaskArtifactUpdateEvent
-                    {
-                        TaskId = updater.TaskId,
-                        ContextId = updater.ContextId,
-                        Artifact = new Artifact
-                        {
-                            ArtifactId = artifactId,
-                            Parts = [],
-                        },
-                        Append = true,
-                        LastChunk = true,
-                    },
-                    cancellationToken);
+                return;
             }
 
             await updater.CompleteAsync(
-                CreateAgentMessage(requestContext.ContextId, finalText),
+                CreateAgentMessage(requestContext.ContextId, text),
                 cancellationToken: cancellationToken);
         }
         catch (OperationCanceledException)
@@ -247,61 +213,82 @@ internal static class A2AHostExtensions
         }
     }
 
-    /// <summary>
-    /// Gets the agents the caller of the request may call: each agent's own access rule decides, so a client is never
-    /// shown, and can never reach, an agent it may not call.
-    /// </summary>
-    private static async Task<List<AIProfile>> GetCallableAgentsAsync(IServiceProvider services, CancellationToken cancellationToken)
-    {
-        var profileManager = services.GetRequiredService<IAIProfileManager>();
-        var profiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
-        var callable = new List<AIProfile>();
-
-        foreach (var profile in profiles ?? [])
-        {
-            if (await services.IsAIAgentOfferedAsync(profile, cancellationToken))
-            {
-                callable.Add(profile);
-            }
-        }
-
-        return callable;
-    }
-
-    private static async Task<AIProfile> ResolveTargetProfileAsync(
+    private static async Task<string> RunAgentAsync(
         IServiceProvider services,
-        IHttpContextAccessor httpContextAccessor,
-        Message message)
+        AIProfile targetProfile,
+        string prompt,
+        TaskUpdater updater,
+        RequestContext requestContext,
+        AgentEventQueue eventQueue,
+        CancellationToken cancellationToken)
     {
-        var options = services.GetRequiredService<IOptionsMonitor<A2AHostOptions>>().CurrentValue;
-        var profiles = await GetCallableAgentsAsync(services, httpContextAccessor.HttpContext?.RequestAborted ?? default);
-
-        AIProfile targetProfile = null;
-
-        if (!options.ExposeAgentsAsSkill)
+        if (!requestContext.IsContinuation)
         {
-            var agentName = httpContextAccessor.HttpContext?.Request.Query["agent"].FirstOrDefault();
+            await updater.SubmitAsync(cancellationToken: cancellationToken);
+        }
 
-            if (!string.IsNullOrEmpty(agentName))
+        await updater.StartWorkAsync(cancellationToken: cancellationToken);
+
+        var completionService = services.GetRequiredService<IAICompletionService>();
+        var contextBuilder = services.GetRequiredService<IAICompletionContextBuilder>();
+        var deploymentManager = services.GetRequiredService<IAIDeploymentManager>();
+
+        var context = await contextBuilder.BuildAsync(targetProfile, cancellationToken: cancellationToken);
+        context.DisableTools = true;
+
+        var deployment = await deploymentManager.ResolveSlotAsync(AIDeploymentSlotNames.Chat, deploymentName: context.ChatDeploymentName, cancellationToken: cancellationToken)
+            ?? throw new InvalidOperationException($"Unable to resolve a chat deployment for profile '{targetProfile.Name}'.");
+
+        var messages = new List<ChatMessage>
+        {
+            new(ChatRole.User, prompt),
+        };
+
+        var responseText = new System.Text.StringBuilder();
+        var artifactId = Guid.NewGuid().ToString("N");
+        var appendArtifact = false;
+
+        await foreach (var update in completionService.CompleteStreamingAsync(
+            deployment, messages, context, cancellationToken))
+        {
+            var chunk = update.Text;
+
+            if (!string.IsNullOrEmpty(chunk))
             {
-                targetProfile = profiles?.FirstOrDefault(p =>
-                    string.Equals(p.Name, agentName, StringComparison.OrdinalIgnoreCase));
+                responseText.Append(chunk);
+
+                await updater.AddArtifactAsync(
+                    [Part.FromText(chunk)],
+                    artifactId: artifactId,
+                    append: appendArtifact,
+                    lastChunk: false,
+                    cancellationToken: cancellationToken);
+
+                appendArtifact = true;
             }
         }
 
-        if (targetProfile is null &&
-            message?.Metadata?.TryGetValue("agentName", out var agentNameElement) == true)
+        if (appendArtifact)
         {
-            var metaAgentName = agentNameElement.GetString();
-
-            if (!string.IsNullOrEmpty(metaAgentName))
-            {
-                targetProfile = profiles?.FirstOrDefault(p =>
-                    string.Equals(p.Name, metaAgentName, StringComparison.OrdinalIgnoreCase));
-            }
+            await eventQueue.EnqueueArtifactUpdateAsync(
+                new TaskArtifactUpdateEvent
+                {
+                    TaskId = updater.TaskId,
+                    ContextId = updater.ContextId,
+                    Artifact = new Artifact
+                    {
+                        ArtifactId = artifactId,
+                        Parts = [],
+                    },
+                    Append = true,
+                    LastChunk = true,
+                },
+                cancellationToken);
         }
 
-        return targetProfile ?? profiles?.FirstOrDefault();
+        return responseText.Length > 0
+            ? responseText.ToString()
+            : "The agent did not produce a response.";
     }
 
     private static AgentCard BuildSkillModeCard(string agentUrl, IEnumerable<AIProfile> profiles)
@@ -436,17 +423,6 @@ internal static class A2AHostExtensions
                 ];
                 break;
         }
-    }
-
-    private static AIProfile ResolveAgentProfile(IEnumerable<AIProfile> profiles, string agentName)
-    {
-        if (string.IsNullOrEmpty(agentName) || profiles is null)
-        {
-            return null;
-        }
-
-        return profiles.FirstOrDefault(p =>
-            string.Equals(p.Name, agentName, StringComparison.OrdinalIgnoreCase));
     }
 
     private static Message CreateAgentMessage(string contextId, string text)
