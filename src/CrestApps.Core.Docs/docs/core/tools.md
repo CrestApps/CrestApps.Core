@@ -323,7 +323,9 @@ public sealed class OwnInvoicePolicy : IAIToolAccessPolicy
 var invoice = arguments.GetAuthorizedRecord<Invoice>();
 ```
 
-- `CanOfferAsync` is optional. By default a policy tool is offered to every caller who is not a visitor, and each call is decided by `AuthorizeAsync`.
+- `CanOfferAsync` is optional. By default a policy tool is offered to a signed-in person, and to a visitor when the policy sets `DecidesForVisitors`. It is not offered to a service identity, since a policy that declares nothing cannot say what a service may do. Each call is decided by `AuthorizeAsync`.
+- A policy that has a permission behind it derives from `AIToolPermissionPolicyBase` and returns that permission's requirement from `Requirement`. The tool is then offered to every caller who holds the permission without a record, people and service identities alike, and `AuthorizeAsync` still decides each record.
+- `context.IsSignedInUser` is `true` only for a signed-in person. `context.IsAuthenticated` is also `true` for a service identity.
 - A policy never runs for a visitor: the tool is not offered and a call is refused, so a policy that forgets to look at the caller does not open its tool. A policy that serves visitors on purpose, such as one that identifies a phone or SMS customer from the conversation, sets `DecidesForVisitors => true`.
 - `.RequirePolicy<TPolicy>()` creates the policy from the services of the call. Register it yourself only to choose its lifetime.
 
@@ -359,15 +361,26 @@ public sealed class MyServiceIdentityProvider : IAIServiceIdentityProvider
 builder.Services.AddScoped<IAIServiceIdentityProvider, MyServiceIdentityProvider>();
 ```
 
-The default provider returns `null`, so such work runs as a visitor and only gets `AnonymousSafe` tools. Post-session processing asks for `AIServiceIdentityKind.PostSession` and runs as the returned identity, never as the person who closed the chat. To run your own background work as a service identity:
+The default provider returns `null`, so such work runs as a visitor and only gets `AnonymousSafe` tools. Post-session processing asks for `AIServiceIdentityKind.PostSession` and runs as the returned identity, or as a visitor, never as the person who closed the chat. To run your own background work as a service identity:
 
 ```csharp
-using var caller = await serviceProvider.BeginAIServiceIdentityScopeAsync(
+var principal = await serviceProvider.ResolveAIServiceIdentityAsync(
     new AIServiceIdentityContext(AIServiceIdentityKind.Workflow, serviceProvider) { WorkflowId = workflowId },
     cancellationToken);
 
+// Begin the scope here, in the method that runs the work. A null principal runs the work as a visitor.
+using var caller = serviceProvider.BeginAIServiceIdentityScope(principal);
+
 // Every tool offered and called here is decided for that identity.
 ```
+
+:::warning Begin the scope in the method that runs the work
+The caller lives in an `AsyncLocal<T>`. A value set inside an `async` method is undone when that method returns, so a helper that is `async` cannot begin the scope for its caller. Resolve the principal with the `async` method, then call `BeginAIServiceIdentityScope` (or `IUserAccessor.BeginScope`) synchronously where the work runs.
+:::
+
+A client that signs in with a key, such as the A2A host's API key or the MCP server's API key in the sample hosts, is a service identity too. `GetKeyClientPrincipalAsync` asks the provider with `AIServiceIdentityKind.A2AKey` or `McpKey`; without an answer the client is a service identity with no grants. So a key shared by every client never passes `RequireSignedInUser`.
+
+`AIServiceIdentity.IsServicePrincipal` accepts only an authenticated identity whose authentication type is `AIServiceIdentity.AuthenticationType` and that carries the `AIServiceIdentity.ClaimType` claim, as `CreatePrincipal` and `EnsureServicePrincipal` make. The claim on any other identity, such as one mapped from an external token, is ignored.
 
 #### How a call is checked
 
@@ -392,7 +405,7 @@ builder.Services.PostConfigure<AIToolDefinitionOptions>(options =>
     options.Tools["generate_image"].AccessRule = AIToolAccessRule.ForPermission(new StaffRequirement()));
 ```
 
-To decide differently, register your own `IAIToolAccessGate`, or derive from `DefaultAIToolAccessGate` and override `AuthorizePermissionAsync`, `OfferPolicyAsync` or `AuthorizePolicyAsync`. Both the offer and the call go through the gate, so they never disagree. `IAIToolCallAuthorizer` is obsolete and is no longer asked.
+To decide differently, register your own `IAIToolAccessGate`, or derive from `DefaultAIToolAccessGate` and override `AuthorizePermissionAsync`, `OfferPolicyAsync` or `AuthorizePolicyAsync`. Both the offer and the call go through the gate, so they never disagree. `IAIToolCallAuthorizer` is obsolete. An authorizer a host still registers is asked about each call of a tool that needs a permission or a policy, after the gate allows it, and both must allow the call. It is not asked about offers, so move its logic into the gate.
 
 #### Tools that are not registered in code
 
@@ -459,6 +472,10 @@ The principal is tracked with an `AsyncLocal<T>`, exactly as `HttpContextAccesso
 :::
 
 Custom hosts that invoke completions outside of an HTTP request or a hub should set the caller themselves, with `BeginScope`, so the gate sees the right principal.
+
+:::warning A custom accessor must override `BeginScope`
+The default `BeginScope` on the interface sets `User` and puts the earlier principal back when the scope is disposed. That is only as isolated as your `User` setter. An accessor that keeps the principal in a singleton field or in `HttpContext.User` shows it to concurrent work while the scope is open, and work started inside the scope, such as `Task.Run`, may keep it after the scope is disposed. An accessor that is used for background work overrides `BeginScope` and keeps the principal per asynchronous flow, as the default `UserAccessor` does.
+:::
 
 ## Custom Tool Registry Provider
 
