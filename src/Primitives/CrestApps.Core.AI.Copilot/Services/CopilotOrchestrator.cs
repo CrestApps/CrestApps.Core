@@ -41,6 +41,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
     private const string TokenProtectorPurpose = "CrestApps.Core.AI.Copilot.GitHubTokens";
 
     private readonly IToolRegistry _toolRegistry;
+    private readonly IToolMaterializer _toolMaterializer;
     private readonly GitHubOAuthService _oauthService;
     private readonly ICopilotCredentialStore _credentialStore;
     private readonly IOptionsMonitor<CopilotOptions> _options;
@@ -51,6 +52,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// Initializes a new instance of the <see cref="CopilotOrchestrator"/> class.
     /// </summary>
     /// <param name="toolRegistry">The tool registry.</param>
+    /// <param name="toolMaterializer">The shared scoped-entries-to-tools materializer.</param>
     /// <param name="oauthService">The oauth service.</param>
     /// <param name="credentialStore">The credential store.</param>
     /// <param name="options">The options.</param>
@@ -58,6 +60,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// <param name="logger">The logger.</param>
     public CopilotOrchestrator(
         IToolRegistry toolRegistry,
+        IToolMaterializer toolMaterializer,
         GitHubOAuthService oauthService,
         ICopilotCredentialStore credentialStore,
         IOptionsMonitor<CopilotOptions> options,
@@ -65,6 +68,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
         ILogger<CopilotOrchestrator> logger)
     {
         _toolRegistry = toolRegistry;
+        _toolMaterializer = toolMaterializer;
         _oauthService = oauthService;
         _credentialStore = credentialStore;
         _options = options;
@@ -92,51 +96,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
         // Store scoped entries so the FunctionInvocationHandler can resolve tool factories.
         context.CompletionContext.ToolNames = allTools.Select(e => e.Name).ToArray();
         context.CompletionContext.AdditionalProperties[FunctionInvocationAICompletionServiceHandler.ScopedEntriesKey] = allTools;
-        // Build AIFunction instances from non-MCP registry entries only.
-        // MCP tools are excluded because Copilot manages MCP connections natively.
-        var tools = new List<AIFunction>();
-        var approvalOptions = new ToolMaterializationOptions { ApprovalPolicy = context.CompletionContext.GetToolApprovalPolicy() };
-
-        foreach (var entry in allTools)
-        {
-            if (entry.Source == ToolRegistryEntrySource.McpServer || entry.CreateAsync is null)
-            {
-                continue;
-            }
-
-            try
-            {
-                var aiTool = context.ServiceProvider is not null ? await entry.CreateAsync(context.ServiceProvider) : null;
-
-                // This orchestrator cannot pause for an approval. A tool that requires one is replaced with a tool
-                // that does not run it and tells the model why, so it never runs unasked. The exception is a tool the
-                // approval policy lets run without asking: it runs, and each call is logged and counted.
-                if (aiTool is not null && entry.RequiresApproval)
-                {
-                    if (_logger.IsEnabled(LogLevel.Debug) && approvalOptions.ApprovalPolicy?.RunsWithoutAsking(entry) != true)
-                    {
-                        _logger.LogDebug(
-                            "The tool '{ToolName}' requires an approval, which the Copilot orchestrator cannot ask for. It is offered as a tool that does not run.",
-                            entry.Name);
-                    }
-
-                    aiTool = DefaultToolMaterializer.WrapForApproval(aiTool, entry, approvalOptions, _logger);
-                }
-
-                if (aiTool is AIFunction function)
-                {
-                    // Wrap the function so that arguments.Services is always set when
-                    // the Copilot SDK invokes the tool. The SDK does not populate
-                    // AIFunctionArguments.Services, but tools rely on it to resolve
-                    // scoped services.
-                    tools.Add(new ServiceInjectedAIFunction(function, context.ServiceProvider));
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to create tool '{ToolName}' from registry entry.", entry.Name);
-            }
-        }
+        var tools = await CreateToolsAsync(_toolMaterializer, allTools, context.CompletionContext.GetToolApprovalPolicy(), context.ServiceProvider, cancellationToken);
 
         if (_logger.IsEnabled(LogLevel.Debug))
         {
@@ -717,6 +677,46 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// inner function is invoked. The Copilot SDK does not populate this
     /// property, but tools depend on it for scoped service resolution.
     /// </summary>
+    /// <summary>
+    /// Creates the functions the Copilot session gets from the registry entries of the request. MCP tools are left out
+    /// because Copilot manages MCP connections natively. The materializer offers each entry to the caller again and wraps
+    /// each tool in the access check. This orchestrator cannot pause for an approval, so a tool that requires one is
+    /// replaced with a tool that does not run it and tells the model why, unless the approval policy lets it run without
+    /// asking, in which case each call is logged and counted.
+    /// </summary>
+    /// <param name="toolMaterializer">The materializer.</param>
+    /// <param name="entries">The registry entries of the request, offered to its caller.</param>
+    /// <param name="approvalPolicy">The approval policy of the request, or <see langword="null"/>.</param>
+    /// <param name="services">The services given to each call, which the Copilot SDK does not set.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The functions.</returns>
+    internal static async Task<List<AIFunction>> CreateToolsAsync(
+        IToolMaterializer toolMaterializer,
+        IReadOnlyList<ToolRegistryEntry> entries,
+        ToolApprovalPolicy approvalPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var tools = new List<AIFunction>();
+        var materialized = await toolMaterializer.MaterializeAsync(
+            entries.Where(entry => entry.Source != ToolRegistryEntrySource.McpServer).ToList(),
+            new ToolMaterializationOptions { ApprovalPolicy = approvalPolicy },
+            cancellationToken);
+
+        foreach (var aiTool in materialized.Tools)
+        {
+            if (aiTool is AIFunction function)
+            {
+                // Wrap the function so that arguments.Services is always set when the Copilot SDK invokes the tool.
+                // The SDK does not populate AIFunctionArguments.Services, but tools rely on it to resolve scoped
+                // services.
+                tools.Add(new ServiceInjectedAIFunction(function, services));
+            }
+        }
+
+        return tools;
+    }
+
     private sealed class ServiceInjectedAIFunction : AIFunction
     {
         private readonly AIFunction _inner;

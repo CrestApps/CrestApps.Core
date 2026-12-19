@@ -8,6 +8,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -89,87 +90,58 @@ public sealed class ClaudeOrchestratorToolTests
         await harness.RunAsync(new AICompletionContext { DisableTools = true });
 
         Assert.Null(harness.Body["tools"]);
-        harness.Materializer.Verify(
-            materializer => materializer.MaterializeAsync(
-                It.IsAny<IReadOnlyList<ToolRegistryEntry>>(),
-                It.IsAny<ToolMaterializationOptions>(),
-                It.IsAny<CancellationToken>()),
-            Times.Never);
     }
 
     /// <summary>
-    /// Verifies an AI Session request skips the per-user listable-access check.
+    /// Verifies that only the tools the caller may use are sent, for an AI session and a chat interaction alike, and
+    /// that a caller who may use a tool gets it.
     /// </summary>
-    [Fact]
-    public async Task ExecuteStreamingAsync_ForSession_DoesNotEnforceListableAccess()
+    /// <param name="isInteraction">Whether the request is a chat interaction.</param>
+    /// <param name="role">The role of the caller, or <see langword="null"/> for a visitor.</param>
+    /// <param name="sendsGuarded">Whether the guarded tool is sent.</param>
+    [Theory]
+    [InlineData(false, null, false)]
+    [InlineData(false, "Other", false)]
+    [InlineData(false, "Admin", true)]
+    [InlineData(true, "Other", false)]
+    [InlineData(true, "Admin", true)]
+    public async Task ExecuteStreamingAsync_SendsOnlyTheToolsTheCallerMayUse(bool isInteraction, string role, bool sendsGuarded)
     {
-        var harness = new Harness(["first_tool"]);
-
-        await harness.RunAsync(new AICompletionContext());
-
-        Assert.False(harness.MaterializationOptions.EnforceListableAccess);
-        Assert.Null(harness.MaterializationOptions.User);
-    }
-
-    /// <summary>
-    /// Verifies a Chat Interaction request checks listable tools against the current user, and only the tools the
-    /// materializer allows are sent.
-    /// </summary>
-    [Fact]
-    public async Task ExecuteStreamingAsync_ForChatInteraction_EnforcesListableAccessForCurrentUser()
-    {
-        var harness = new Harness(["allowed_tool", "denied_tool"], deniedToolNames: ["denied_tool"]);
+        var harness = new Harness(["allowed_tool", "guarded_tool"], guardedToolNames: ["guarded_tool"], role: role);
         var context = new AICompletionContext();
-        context.AdditionalProperties[AICompletionContextKeys.Interaction] = new object();
+
+        if (isInteraction)
+        {
+            context.AdditionalProperties[AICompletionContextKeys.Interaction] = new object();
+        }
 
         await harness.RunAsync(context);
 
-        Assert.True(harness.MaterializationOptions.EnforceListableAccess);
-        Assert.Same(harness.User, harness.MaterializationOptions.User);
+        var names = Assert.IsType<JsonArray>(harness.Body["tools"]).Select(tool => (string)tool["name"]).ToArray();
 
-        var tool = Assert.Single(Assert.IsType<JsonArray>(harness.Body["tools"]));
-        Assert.Equal("allowed_tool", (string)tool["name"]);
+        Assert.Contains("allowed_tool", names);
+        Assert.Equal(sendsGuarded, names.Contains("guarded_tool"));
+        Assert.Equal(sendsGuarded, harness.Body.ToJsonString().Contains("guarded_tool", StringComparison.Ordinal));
     }
 
     private sealed class Harness
     {
         private readonly string[] _toolNames;
-        private readonly string[] _deniedToolNames;
+        private readonly string[] _guardedToolNames;
         private readonly bool _enablePromptCaching;
         private readonly CapturingHandler _handler = new();
 
-        public Harness(string[] toolNames, bool enablePromptCaching = true, string[] deniedToolNames = null)
+        public Harness(string[] toolNames, bool enablePromptCaching = true, string[] guardedToolNames = null, string role = "Admin")
         {
             _toolNames = toolNames;
-            _deniedToolNames = deniedToolNames ?? [];
+            _guardedToolNames = guardedToolNames ?? [];
             _enablePromptCaching = enablePromptCaching;
-
-            Materializer = new Mock<IToolMaterializer>();
-            Materializer
-                .Setup(materializer => materializer.MaterializeAsync(
-                    It.IsAny<IReadOnlyList<ToolRegistryEntry>>(),
-                    It.IsAny<ToolMaterializationOptions>(),
-                    It.IsAny<CancellationToken>()))
-                .ReturnsAsync((IReadOnlyList<ToolRegistryEntry> entries, ToolMaterializationOptions options, CancellationToken _) =>
-                {
-                    MaterializationOptions = options;
-
-                    return new ToolMaterializationResult
-                    {
-                        Tools = entries
-                            .Where(entry => !_deniedToolNames.Contains(entry.Name))
-                            .Select(entry => (AITool)AIFunctionFactory.Create(() => "result", entry.Name, entry.Description))
-                            .ToList(),
-                        DeniedToolNames = _deniedToolNames,
-                    };
-                });
+            User = role is null
+                ? null
+                : new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "admin"), new Claim(ClaimTypes.Role, role)], "test"));
         }
 
-        public Mock<IToolMaterializer> Materializer { get; }
-
-        public ToolMaterializationOptions MaterializationOptions { get; private set; }
-
-        public ClaimsPrincipal User { get; } = new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "admin")], "test"));
+        public ClaimsPrincipal User { get; }
 
         public JsonNode Body { get; private set; }
 
@@ -182,16 +154,38 @@ public sealed class ClaudeOrchestratorToolTests
                     Name = name,
                     Description = $"{name} description",
                     Source = ToolRegistryEntrySource.Local,
+                    AccessSubject = _guardedToolNames.Contains(name) ? TestAccessSubjects.ForRole(name, "Admin") : TestAccessSubjects.Open(name),
+                    CreateAsync = _ => ValueTask.FromResult<AITool>(AIFunctionFactory.Create(() => "result", name, $"{name} description")),
                 })
                 .ToArray();
 
-            var toolRegistry = new Mock<IToolRegistry>();
-            toolRegistry
-                .Setup(registry => registry.GetAllAsync(It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
+            var services = new ServiceCollection();
+
+            services.AddLogging();
+            services.AddAuthorizationCore();
+            services.AddSingleton(TestAccessSubjects.Caller(User));
+            services.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+            services.AddScoped<IToolMaterializer>(sp => new DefaultToolMaterializer(
+                sp.GetRequiredService<IAIToolAccessGate>(),
+                sp,
+                NullLogger<DefaultToolMaterializer>.Instance,
+                sp.GetRequiredService<IUserAccessor>()));
+
+            await using var serviceProvider = services.BuildServiceProvider();
+            await using var scope = serviceProvider.CreateAsyncScope();
+
+            var provider = new Mock<IToolRegistryProvider>();
+            provider
+                .Setup(value => value.GetToolsAsync(It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(completionContext.DisableTools ? [] : entries);
 
-            var userAccessor = new Mock<IUserAccessor>();
-            userAccessor.SetupGet(accessor => accessor.User).Returns(User);
+            var toolRegistry = new CrestApps.Core.AI.Orchestration.DefaultToolRegistry(
+                [provider.Object],
+                Options.Create(new AIToolDefinitionOptions()),
+                new CrestApps.Core.AI.Speech.LuceneTextTokenizer(),
+                scope.ServiceProvider.GetRequiredService<IAIToolAccessGate>(),
+                NullLogger<CrestApps.Core.AI.Orchestration.DefaultToolRegistry>.Instance,
+                scope.ServiceProvider.GetRequiredService<IUserAccessor>());
 
             var claudeOptions = Mock.Of<IOptionsSnapshot<ClaudeOptions>>(snapshot => snapshot.Value == new ClaudeOptions
             {
@@ -205,22 +199,19 @@ public sealed class ClaudeOrchestratorToolTests
             var clientService = new ClaudeClientService(claudeOptions, NullLogger<ClaudeClientService>.Instance, httpClient);
 
             var orchestrator = new ClaudeOrchestrator(
-                toolRegistry.Object,
-                Materializer.Object,
-                userAccessor.Object,
+                toolRegistry,
+                scope.ServiceProvider.GetRequiredService<IToolMaterializer>(),
                 clientService,
                 claudeOptions,
                 new DefaultAIOptions(),
                 NullLoggerFactory.Instance,
                 NullLogger<ClaudeOrchestrator>.Instance);
 
-            await using var serviceProvider = new ServiceCollection().BuildServiceProvider();
-
             var context = new OrchestrationContext
             {
                 UserMessage = "hello",
                 CompletionContext = completionContext,
-                ServiceProvider = serviceProvider,
+                ServiceProvider = scope.ServiceProvider,
             };
 
             await foreach (var _ in orchestrator.ExecuteStreamingAsync(context, TestContext.Current.CancellationToken))

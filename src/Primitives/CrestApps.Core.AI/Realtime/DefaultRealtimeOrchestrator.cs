@@ -496,8 +496,8 @@ public sealed class DefaultRealtimeOrchestrator : IRealtimeOrchestrator
         }
 
         // Realtime configures its tools once, at session open, and every one of them sits in the model's context
-        // for every response of the conversation. The profile is the authorization boundary, as with AI Sessions,
-        // so no per-user gate is applied.
+        // for every response of the conversation. The registry and the materializer offer only the tools the caller
+        // who opened the session may use, for a profile as for a chat interaction, and each call is checked again.
         var entries = await _toolRegistry.GetAllAsync(context.CompletionContext, cancellationToken);
 
         if (entries.Count == 0)

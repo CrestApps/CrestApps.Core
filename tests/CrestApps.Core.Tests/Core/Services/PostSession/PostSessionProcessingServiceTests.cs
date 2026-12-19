@@ -351,7 +351,7 @@ public sealed class PostSessionProcessingServiceTests
 
         using var provider = services.BuildServiceProvider();
 
-        var entry = CreateToolEntry(AccessRuleTestTool.TheName, provider.GetRequiredKeyedService<AITool>(AccessRuleTestTool.TheName));
+        var entry = CreateCodeToolEntry(provider);
         var toolRegistry = new Mock<IToolRegistry>();
         toolRegistry
             .Setup(registry => registry.GetAllAsync(It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
@@ -453,7 +453,7 @@ public sealed class PostSessionProcessingServiceTests
         using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
 
-        var entry = CreateToolEntry(AccessRuleTestTool.TheName, scope.ServiceProvider.GetRequiredKeyedService<AITool>(AccessRuleTestTool.TheName));
+        var entry = CreateCodeToolEntry(scope.ServiceProvider);
         var toolRegistry = new Mock<IToolRegistry>();
         toolRegistry
             .Setup(registry => registry.GetAllAsync(It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
@@ -1039,7 +1039,8 @@ public sealed class PostSessionProcessingServiceTests
             serviceProvider ?? new Mock<IServiceProvider>().Object,
             TimeProvider.System,
             NullLoggerFactory.Instance,
-            mockDeploymentManager.Object);
+            mockDeploymentManager.Object,
+            toolMaterializer: CreateMaterializer(serviceProvider));
     }
 
     /// <summary>
@@ -1076,8 +1077,34 @@ public sealed class PostSessionProcessingServiceTests
             Id = name,
             Name = name,
             Source = ToolRegistryEntrySource.Local,
+            AccessSubject = TestAccessSubjects.Open(name),
             CreateAsync = _ => new ValueTask<AITool>(tool),
         };
+    }
+
+    private static ToolRegistryEntry CreateCodeToolEntry(IServiceProvider services)
+    {
+        var definition = services.GetRequiredService<Microsoft.Extensions.Options.IOptions<AIToolDefinitionOptions>>().Value.Tools[AccessRuleTestTool.TheName];
+        var entry = CreateToolEntry(AccessRuleTestTool.TheName, services.GetRequiredKeyedService<AITool>(AccessRuleTestTool.TheName));
+
+        entry.AccessSubject = AIToolAccessSubject.ForDefinition(definition);
+
+        return entry;
+    }
+
+    private static IToolMaterializer CreateMaterializer(IServiceProvider serviceProvider)
+    {
+        // A test with real services checks the caller with the real gate; the others offer every tool.
+        if (serviceProvider?.GetService(typeof(IAIToolAccessGate)) is IAIToolAccessGate gate)
+        {
+            return new DefaultToolMaterializer(
+                gate,
+                serviceProvider,
+                NullLogger<DefaultToolMaterializer>.Instance,
+                (IUserAccessor)serviceProvider.GetService(typeof(IUserAccessor)));
+        }
+
+        return TestAccessSubjects.Materializer(services: serviceProvider);
     }
 
     [Fact]

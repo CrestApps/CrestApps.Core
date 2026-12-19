@@ -36,6 +36,7 @@ public sealed class PostSessionProcessingService
     private readonly ITemplateService _aiTemplateService;
     private readonly ITemplateParser _markdownTemplateParser;
     private readonly IServiceProvider _serviceProvider;
+    private readonly IToolMaterializer _toolMaterializer;
     private readonly TimeProvider _timeProvider;
     private readonly DefaultAIOptions _defaultOptions;
 
@@ -55,6 +56,10 @@ public sealed class PostSessionProcessingService
     /// <param name="loggerFactory">The logger factory.</param>
     /// <param name="deploymentManager">The deployment manager.</param>
     /// <param name="parameterApplier">The model parameter applier.</param>
+    /// <param name="toolMaterializer">
+    /// The materializer that offers the tools to the identity the tasks run as and wraps them in the access check, or
+    /// <see langword="null"/> to resolve it from <paramref name="serviceProvider"/>.
+    /// </param>
     public PostSessionProcessingService(
         IAIClientFactory clientFactory,
         IToolRegistry toolRegistry,
@@ -65,7 +70,8 @@ public sealed class PostSessionProcessingService
         TimeProvider timeProvider,
         ILoggerFactory loggerFactory,
         IAIDeploymentManager deploymentManager = null,
-        IAIDeploymentParameterApplier parameterApplier = null)
+        IAIDeploymentParameterApplier parameterApplier = null,
+        IToolMaterializer toolMaterializer = null)
     {
         _clientFactory = clientFactory;
         _deploymentManager = deploymentManager;
@@ -74,6 +80,7 @@ public sealed class PostSessionProcessingService
         _aiTemplateService = aiTemplateService;
         _markdownTemplateParser = ResolveMarkdownTemplateParser(templateParsers);
         _serviceProvider = serviceProvider;
+        _toolMaterializer = toolMaterializer;
         _timeProvider = timeProvider;
         _defaultOptions = defaultOptions;
         _loggerFactory = loggerFactory;
@@ -1480,38 +1487,29 @@ public sealed class PostSessionProcessingService
             return null;
         }
 
-        var tools = new List<AITool>();
+        var materializer = _toolMaterializer ?? _serviceProvider.GetService(typeof(IToolMaterializer)) as IToolMaterializer;
+
+        if (materializer is null)
+        {
+            _logger.LogWarning(
+                "Post-session processing of session '{SessionId}' runs without tools because no tool materializer is registered.",
+                sessionId);
+
+            return null;
+        }
+
+        // The entries were offered to the identity the tasks run as; the materializer offers each one again and wraps
+        // each tool in the access check. Nobody can be asked to approve a call after the session ended, so a tool that
+        // requires an approval is replaced with one that does not run it and tells the model why.
+        var materialized = await materializer.MaterializeAsync(entries, ToolMaterializationOptions.Default);
+        var tools = materialized.Tools.ToList();
 
         foreach (var entry in entries)
         {
-            try
-            {
-                var tool = await entry.CreateAsync(_serviceProvider);
-
-                if (tool is not null)
-                {
-                    // Nobody can be asked to approve a call after the session ended, so a tool that requires an
-                    // approval is replaced with one that does not run it and tells the model why.
-                    tool = DefaultToolMaterializer.WrapForApproval(tool, entry, ToolMaterializationOptions.Default);
-                }
-
-                if (tool is not null)
-                {
-                    tools.Add(tool);
-                }
-                else
-                {
-                    _logger.LogWarning(
-                        "Post-session tool '{ToolName}' could not be created for session '{SessionId}'.",
-                        entry.Name,
-                        sessionId);
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            if (!tools.Exists(tool => string.Equals(tool.Name, entry.Name, StringComparison.OrdinalIgnoreCase)))
             {
                 _logger.LogWarning(
-                    ex,
-                    "Post-session tool '{ToolName}' failed to create for session '{SessionId}'.",
+                    "Post-session tool '{ToolName}' could not be created for session '{SessionId}'.",
                     entry.Name,
                     sessionId);
             }
