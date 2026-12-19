@@ -243,15 +243,6 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
 #pragma warning restore MEAI001
 
     /// <summary>
-    /// Gets the definition of an entry that represents a listable (user-selectable) tool. Only listable tools are
-    /// subject to the per-user access check; system tools are auto-injected and hidden tools are
-    /// dependency-only, so both bypass it. The access check accepts the tool's name or one of its aliases, so
-    /// access granted for an earlier name of a renamed tool still applies.
-    /// </summary>
-    /// <param name="entry">The registry entry.</param>
-    /// <param name="definition">The definition of the listable tool.</param>
-    /// <returns><see langword="true"/> when the entry is a listable tool.</returns>
-    /// <summary>
     /// Determines whether an entry is a tool registered in code that declares no rule while
     /// <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is on. Such a tool refuses every call, so it is not
     /// offered.
@@ -272,6 +263,15 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
         return options.TryGetTool(entry.Name, out var definition) && options.IsLeftOutForMissingRule(definition);
     }
 
+    /// <summary>
+    /// Gets the definition of an entry that represents a listable (user-selectable) tool. Only listable tools are
+    /// subject to the per-user access check; system tools are auto-injected and hidden tools are
+    /// dependency-only, so both bypass it. The access check accepts the tool's name or one of its aliases, so
+    /// access granted for an earlier name of a renamed tool still applies.
+    /// </summary>
+    /// <param name="entry">The registry entry.</param>
+    /// <param name="definition">The definition of the listable tool.</param>
+    /// <returns><see langword="true"/> when the entry is a listable tool.</returns>
     private bool TryGetListableDefinition(ToolRegistryEntry entry, out AIToolDefinitionEntry definition)
     {
         return _toolDefinitions.Value.TryGetTool(entry.Name, out definition) && definition.IsSelectable();

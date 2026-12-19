@@ -529,13 +529,14 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(interaction);
 
-        return ApplyCoreSettingsInternalAsync(services, interaction, settings);
+        return ApplyCoreSettingsInternalAsync(services, interaction, settings, Context?.ConnectionAborted ?? CancellationToken.None);
     }
 
     private static async Task ApplyCoreSettingsInternalAsync(
         IServiceProvider services,
         ChatInteraction interaction,
-        JsonElement settings)
+        JsonElement settings,
+        CancellationToken cancellationToken)
     {
         interaction.Title = JsonHelper.GetString(settings, "title") ?? "Untitled";
         interaction.OrchestratorName = JsonHelper.GetString(settings, "orchestratorName");
@@ -567,7 +568,7 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             .Where(name => selectableToolNames.Contains(name))
             .ToArray();
 
-        var allAgents = await services.GetRequiredService<IAIProfileManager>().GetAsync(AIProfileType.Agent);
+        var allAgents = await services.GetRequiredService<IAIProfileManager>().GetAsync(AIProfileType.Agent, cancellationToken);
         var userSelectableAgentNames = (allAgents ?? [])
             .Where(profile => profile.IsUserSelectableAgent())
             .Select(profile => profile.Name)
@@ -582,10 +583,12 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         var connectionFilters = services.GetServices<IAIConnectionSelectionFilter>();
         interaction.McpConnectionIds = await connectionFilters.FilterConnectionIdsAsync(
             AIConnectionSelectionTypes.Mcp,
-            JsonHelper.GetStringArray(settings, "mcpConnectionIds"));
+            JsonHelper.GetStringArray(settings, "mcpConnectionIds"),
+            cancellationToken);
         interaction.A2AConnectionIds = await connectionFilters.FilterConnectionIdsAsync(
             AIConnectionSelectionTypes.A2A,
-            JsonHelper.GetStringArray(settings, "a2aConnectionIds"));
+            JsonHelper.GetStringArray(settings, "a2aConnectionIds"),
+            cancellationToken);
 
         ApplyModelParameters(interaction, settings);
     }
