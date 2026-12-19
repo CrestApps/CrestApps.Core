@@ -368,17 +368,20 @@ public sealed class McpServerBuilderExtensionsTests
         Assert.True(tools["delete"].Annotations.DestructiveHint);
         Assert.True(tools["send"].Annotations.OpenWorldHint);
 
-        // Hints left out take the MCP defaults (open world, and destructive when not read-only), so each is set.
+        // Hints left out take the MCP defaults (open world, and destructive when not read-only), so each one the kind
+        // can back is set. An external tool reaches systems whose effects nobody here knows, so it does not claim to be
+        // harmless: its destructive hint is left to the default.
         Assert.False(tools["list"].Annotations.OpenWorldHint);
         Assert.False(tools["delete"].Annotations.OpenWorldHint);
-        Assert.False(tools["send"].Annotations.DestructiveHint);
+        Assert.Null(tools["send"].Annotations.DestructiveHint);
+        Assert.Null(tools["send"].Annotations.IdempotentHint);
     }
 
     [Theory]
     [InlineData(AIToolKind.Read, true, null, false)]
     [InlineData(AIToolKind.Write, false, false, false)]
     [InlineData(AIToolKind.Destructive, false, true, false)]
-    [InlineData(AIToolKind.External, false, false, true)]
+    [InlineData(AIToolKind.External, false, null, true)]
     [InlineData(AIToolKind.Security, false, true, false)]
     public void CreateAnnotations_SetsEveryHintTheKindDecides(AIToolKind kind, bool readOnly, bool? destructive, bool openWorld)
     {
@@ -748,6 +751,35 @@ public sealed class McpServerBuilderExtensionsTests
         using var serviceProvider = services.BuildServiceProvider();
 
         Assert.Throws<OptionsValidationException>(() => serviceProvider.GetRequiredService<IOptions<ModelContextProtocol.AspNetCore.HttpServerTransportOptions>>().Value);
+    }
+
+    /// <summary>
+    /// Verifies that the handlers refuse to start with the legacy SSE endpoints, which run every call of a session on
+    /// the identity of the GET request that opened its stream, and start without them.
+    /// </summary>
+    /// <param name="enableLegacySse">Whether the legacy SSE endpoints are on.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheHandlers_RefuseTheLegacySseEndpoints(bool enableLegacySse)
+    {
+        var services = CreateServices();
+#pragma warning disable MCP9004 // The option is obsolete, and still refused.
+        services.Configure<ModelContextProtocol.AspNetCore.HttpServerTransportOptions>(options => options.EnableLegacySse = enableLegacySse);
+#pragma warning restore MCP9004
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var exception = Record.Exception(() => serviceProvider.GetRequiredService<IOptions<ModelContextProtocol.AspNetCore.HttpServerTransportOptions>>().Value);
+
+        if (enableLegacySse)
+        {
+            Assert.Contains("EnableLegacySse", Assert.IsType<OptionsValidationException>(exception).Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Null(exception);
+        }
     }
 
     /// <summary>

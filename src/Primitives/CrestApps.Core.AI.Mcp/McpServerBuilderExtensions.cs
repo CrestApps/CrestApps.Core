@@ -172,10 +172,12 @@ public static class McpServerBuilderExtensions
     }
 
     /// <summary>
-    /// Creates the MCP annotations that tell a client what a tool of the given kind does. Each hint is set
-    /// explicitly, because the MCP defaults are <c>openWorldHint: true</c> and, for a tool that is not read-only,
-    /// <c>destructiveHint: true</c>: a hint left out would tell a client that every tool reaches the outside world
-    /// and that an external tool destroys data.
+    /// Creates the MCP annotations that tell a client what a tool of the given kind does. The MCP defaults are
+    /// <c>openWorldHint: true</c> and, for a tool that is not read-only, <c>destructiveHint: true</c>, so each hint the
+    /// kind can back is set: a tool that stays inside the application says so, and a write that only adds or updates
+    /// says it destroys nothing. An external tool reaches systems whose effects the kind does not describe, so its
+    /// <c>destructiveHint</c> is left to the default rather than claiming it is harmless. No tool claims
+    /// <c>idempotentHint</c>: the kind does not say whether calling a tool again has no further effect.
     /// </summary>
     /// <param name="kind">The kind of the tool.</param>
     /// <returns>The annotations, or <see langword="null"/> for a tool without a kind.</returns>
@@ -186,7 +188,7 @@ public static class McpServerBuilderExtensions
             AIToolKind.Read => new ToolAnnotations { ReadOnlyHint = true, OpenWorldHint = false },
             AIToolKind.Write => new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = false, OpenWorldHint = false },
             AIToolKind.Destructive => new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = true, OpenWorldHint = false },
-            AIToolKind.External => new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = false, OpenWorldHint = true },
+            AIToolKind.External => new ToolAnnotations { ReadOnlyHint = false, OpenWorldHint = true },
             AIToolKind.Security => new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = true, OpenWorldHint = false },
             _ => null,
         };
