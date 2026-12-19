@@ -336,7 +336,7 @@ public sealed class AIToolAccessRuleTests
     }
 
     [Fact]
-    public async Task AnAuthorizerAHostStillRegisters_IsNoLongerAsked()
+    public async Task AnAuthorizerAHostStillRegisters_CannotLetThroughACallTheGateRefuses()
     {
         // The gate is the one decision for offering and calling; an obsolete authorizer cannot let a call through.
         var call = await InvokeAsync(
@@ -578,7 +578,41 @@ public sealed class AIToolAccessRuleTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task AnAuthorizerAHostStillRegisters_IsAskedAfterTheGate_AndBothMustAllow(bool authorizerAllows, bool runs)
+    {
+        // A host that registered its own authorizer meant to refuse some calls: ignoring it would let them through.
+        var call = await InvokeAsync(
+            services =>
+            {
+#pragma warning disable CS0618 // The obsolete authorizer is what this test registers.
+                services.AddSingleton<IAIToolCallAuthorizer>(new FixedAuthorizer(authorizerAllows));
+#pragma warning restore CS0618
+                services.AddCoreAITool<RecordingTool>(ToolName).RequirePermission(new RoleRequirement("Editor"));
+            },
+            Caller.Editor);
+
+        Assert.Equal(runs, call.ToolRan);
+    }
+
 #pragma warning disable CS0618 // The obsolete authorizer is what a test registers.
+    private sealed class FixedAuthorizer : IAIToolCallAuthorizer
+    {
+        private readonly bool _allows;
+
+        public FixedAuthorizer(bool allows)
+        {
+            _allows = allows;
+        }
+
+        public ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(_allows ? AIToolAccessDecision.Allow() : AIToolAccessDecision.Refuse());
+        }
+    }
+
     private sealed class AllowingAuthorizer : IAIToolCallAuthorizer
     {
         public ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)

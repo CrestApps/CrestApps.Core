@@ -112,8 +112,30 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
         var services = arguments.Services
             ?? throw new InvalidOperationException($"The call of the AI tool '{tool.Name}' carries no services. Set '{nameof(AIFunctionArguments)}.{nameof(AIFunctionArguments.Services)}'.");
 
-        return await DecideAsync(tool, caller, arguments, services, cancellationToken)
+        var decision = await DecideAsync(tool, caller, arguments, services, cancellationToken)
             ?? throw new InvalidOperationException($"The access check of the AI tool '{tool.Name}' gave no decision.");
+
+        if (!decision.IsAllowed || (tool.Rule.Requirement is null && tool.Rule.PolicyType is null))
+        {
+            return decision;
+        }
+
+        // A host that still registers its own call authorizer meant to decide calls: it is asked too, and both must
+        // allow the call. The default authorizer hands each call to the gate, so it is not asked.
+#pragma warning disable CS0618 // IAIToolCallAuthorizer is obsolete; a host's own is still honored.
+        var authorizer = services.GetService<IAIToolCallAuthorizer>();
+
+        if (authorizer is null or DefaultAIToolCallAuthorizer)
+        {
+            return decision;
+        }
+
+        var hostDecision = await authorizer.AuthorizeAsync(new AIToolAccessContext(tool, caller, arguments, services), cancellationToken);
+#pragma warning restore CS0618
+
+        return hostDecision?.IsAllowed == true
+            ? decision
+            : hostDecision ?? AIToolAccessDecision.Refuse();
     }
 
     /// <summary>
