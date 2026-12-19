@@ -11,9 +11,23 @@ namespace CrestApps.Core.Services;
 /// assigned, the accessor falls back to the principal of the current HTTP request. A scope begun with
 /// <see cref="BeginScope"/> wins over both until it is disposed.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Assigning <see cref="User"/> sets the principal the flow falls back to outside any scope, even when the assignment is
+/// made inside a scope: the scope's principal is never replaced, so code that assigns its caller, such as a hub, cannot
+/// raise the rights of work that runs as a service identity or as a visitor. Assigning <see langword="null"/> clears the
+/// assigned principal, inside a scope as outside one, so the accessor falls back to the principal of the HTTP request
+/// again; begin a scope with <see langword="null"/> to run as a visitor.
+/// </para>
+/// <para>
+/// Scopes may be disposed in any order. Disposing a scope that is not the current one only marks it disposed: the current
+/// scope keeps the flow, and when that one is disposed the flow goes back to the nearest enclosing scope that is still
+/// open, never to one that was disposed.
+/// </para>
+/// </remarks>
 public sealed class UserAccessor : IUserAccessor
 {
-    private static readonly AsyncLocal<UserHolder> _current = new();
+    private static readonly AsyncLocal<UserHolder?> _current = new();
     private static readonly AsyncLocal<ScopeFrame?> _scope = new();
 
     private readonly IHttpContextAccessor _httpContextAccessor;
@@ -28,6 +42,10 @@ public sealed class UserAccessor : IUserAccessor
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Inside a scope, the getter returns the scope's principal, and the setter sets only the principal the flow falls back
+    /// to once every scope has ended. <see langword="null"/> clears the assigned principal.
+    /// </remarks>
     public ClaimsPrincipal? User
     {
         get
@@ -41,14 +59,6 @@ public sealed class UserAccessor : IUserAccessor
         }
         set
         {
-            if (_scope.Value is { } frame)
-            {
-                // Inside a scope, the assignment replaces the scope's principal for the rest of the scope only.
-                _scope.Value = new ScopeFrame(value, frame.Previous);
-
-                return;
-            }
-
             var holder = _current.Value;
 
             if (holder is not null)
@@ -58,13 +68,12 @@ public sealed class UserAccessor : IUserAccessor
                 holder.User = null;
             }
 
-            if (value is not null)
-            {
-                _current.Value = new UserHolder
+            _current.Value = value is null
+                ? null
+                : new UserHolder
                 {
                     User = value,
                 };
-            }
         }
     }
 
@@ -73,11 +82,11 @@ public sealed class UserAccessor : IUserAccessor
     {
         // The scope is a frame of its own: the principal a hub or a request assigned is left untouched, so the code that
         // began the scope finds it again once the scope ends.
-        var previous = _scope.Value;
+        var frame = new ScopeFrame(user ?? new ClaimsPrincipal(new ClaimsIdentity()), _scope.Value);
 
-        _scope.Value = new ScopeFrame(user ?? new ClaimsPrincipal(new ClaimsIdentity()), previous);
+        _scope.Value = frame;
 
-        return new ScopeHandle(previous);
+        return new ScopeHandle(frame);
     }
 
     private sealed class UserHolder
@@ -85,23 +94,59 @@ public sealed class UserAccessor : IUserAccessor
         public ClaimsPrincipal? User { get; set; }
     }
 
-    private sealed record ScopeFrame(ClaimsPrincipal? User, ScopeFrame? Previous);
+    private sealed class ScopeFrame
+    {
+        private int _disposed;
+
+        public ScopeFrame(ClaimsPrincipal user, ScopeFrame? previous)
+        {
+            User = user;
+            Previous = previous;
+        }
+
+        public ClaimsPrincipal User { get; }
+
+        public ScopeFrame? Previous { get; }
+
+        public bool IsDisposed => Volatile.Read(ref _disposed) == 1;
+
+        public bool MarkDisposed() => Interlocked.Exchange(ref _disposed, 1) == 0;
+
+        /// <summary>
+        /// Gets the nearest frame, from this one outward, that is still open.
+        /// </summary>
+        public static ScopeFrame? FirstOpen(ScopeFrame? frame)
+        {
+            while (frame is not null && frame.IsDisposed)
+            {
+                frame = frame.Previous;
+            }
+
+            return frame;
+        }
+    }
 
     private sealed class ScopeHandle : IDisposable
     {
-        private readonly ScopeFrame? _previous;
-        private int _disposed;
+        private readonly ScopeFrame _frame;
 
-        public ScopeHandle(ScopeFrame? previous)
+        public ScopeHandle(ScopeFrame frame)
         {
-            _previous = previous;
+            _frame = frame;
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            if (!_frame.MarkDisposed())
             {
-                _scope.Value = _previous;
+                return;
+            }
+
+            // Only the current scope gives the flow back. A scope disposed while another one, begun inside it, is current
+            // is only marked: the current scope keeps the flow, and skips it when it ends.
+            if (ReferenceEquals(_scope.Value, _frame))
+            {
+                _scope.Value = ScopeFrame.FirstOpen(_frame.Previous);
             }
         }
     }

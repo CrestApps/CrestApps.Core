@@ -196,6 +196,103 @@ public sealed class UserAccessorTests
         }
     }
 
+    [Fact]
+    public void BeginScope_DisposedOutOfOrder_NeverBringsADisposedScopeBack()
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")));
+
+        var outer = accessor.BeginScope(CreatePrincipal("outer"));
+        var inner = accessor.BeginScope(CreatePrincipal("inner"));
+
+        // The outer scope ends first: the inner one is still the current scope, and stays so.
+        outer.Dispose();
+
+        Assert.Equal("inner", accessor.User?.Identity?.Name);
+
+        // Once the inner one ends too, the outer one, already disposed, does not come back.
+        inner.Dispose();
+
+        Assert.Equal("staff", accessor.User?.Identity?.Name);
+
+        // Disposing either again changes nothing.
+        outer.Dispose();
+        inner.Dispose();
+
+        Assert.Equal("staff", accessor.User?.Identity?.Name);
+    }
+
+    [Fact]
+    public void BeginScope_DisposedOutOfOrder_KeepsTheScopesStillOpen()
+    {
+        var accessor = new UserAccessor(new HttpContextAccessor());
+
+        var first = accessor.BeginScope(CreatePrincipal("first"));
+        var second = accessor.BeginScope(CreatePrincipal("second"));
+        var third = accessor.BeginScope(CreatePrincipal("third"));
+
+        second.Dispose();
+        third.Dispose();
+
+        // The second scope ended before the third one: the first one, still open, owns the flow again.
+        Assert.Equal("first", accessor.User?.Identity?.Name);
+
+        first.Dispose();
+
+        Assert.Null(accessor.User);
+    }
+
+    [Fact]
+    public void User_AssignedInsideAScope_DoesNotReplaceTheScopesPrincipal()
+    {
+        var hubUser = CreatePrincipal("admin");
+        var accessor = new UserAccessor(new HttpContextAccessor());
+
+        using (accessor.BeginScope(CreatePrincipal("service")))
+        {
+            // A hub that assigns its caller inside a service identity's scope does not elevate the scope.
+            accessor.User = hubUser;
+
+            Assert.Equal("service", accessor.User?.Identity?.Name);
+        }
+
+        // The assignment set the principal outside the scope, found once the scope ends.
+        Assert.Same(hubUser, accessor.User);
+    }
+
+    [Fact]
+    public void User_AssignedInsideAVisitorScope_LeavesAVisitor()
+    {
+        var accessor = new UserAccessor(new HttpContextAccessor());
+
+        using (accessor.BeginScope(null))
+        {
+            accessor.User = CreatePrincipal("admin");
+
+            Assert.NotNull(accessor.User);
+            Assert.False(accessor.User.Identity?.IsAuthenticated ?? false);
+        }
+    }
+
+    [Fact]
+    public void User_AssignedNull_ClearsTheAssignedPrincipal_InsideAScopeAsOutside()
+    {
+        var requestUser = CreatePrincipal("request-user");
+        var accessor = new UserAccessor(CreateHttpContextAccessor(requestUser))
+        {
+            User = CreatePrincipal("hub-user"),
+        };
+
+        using (accessor.BeginScope(CreatePrincipal("service")))
+        {
+            // Inside a scope, null clears the assigned principal as it does outside one; the scope still wins.
+            accessor.User = null;
+
+            Assert.Equal("service", accessor.User?.Identity?.Name);
+        }
+
+        Assert.Same(requestUser, accessor.User);
+    }
+
     private static async Task<ClaimsPrincipal> AssignAndObserveAsync(UserAccessor accessor, ClaimsPrincipal user)
     {
         accessor.User = user;

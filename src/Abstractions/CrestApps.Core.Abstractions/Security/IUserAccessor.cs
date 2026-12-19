@@ -20,6 +20,19 @@ public interface IUserAccessor
     /// signed in, the same as a principal whose identity is not authenticated. Background work that acts as someone
     /// runs in a scope that names them (see <see cref="BeginScope"/>).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// While a scope of <see cref="BeginScope"/> is open, the getter returns the scope's principal, and the setter does
+    /// not replace it: the default <c>UserAccessor</c> sets the principal the operation falls back to once every scope
+    /// has ended. Code that assigns its caller, such as a hub, therefore cannot raise the rights of work that runs as a
+    /// service identity or as a visitor.
+    /// </para>
+    /// <para>
+    /// Setting <see langword="null"/> clears the assigned principal, inside a scope as outside one: the default
+    /// <c>UserAccessor</c> then falls back to the principal of the current HTTP request, and returns
+    /// <see langword="null"/> when there is none. To run as a visitor, begin a scope with <see langword="null"/>.
+    /// </para>
+    /// </remarks>
     ClaimsPrincipal User { get; set; }
 
     /// <summary>
@@ -31,7 +44,10 @@ public interface IUserAccessor
     /// The principal, or <see langword="null"/> for a visitor: a principal that is not authenticated, so the scope does
     /// not fall back to the principal of the current HTTP request.
     /// </param>
-    /// <returns>The scope. Dispose it to restore the earlier principal.</returns>
+    /// <returns>
+    /// The scope. Dispose it to restore the earlier principal. The default <c>UserAccessor</c> lets scopes be disposed in
+    /// any order, and never brings back a scope that was disposed.
+    /// </returns>
     /// <remarks>
     /// <para>
     /// Begin the scope in the method that runs the work, not inside an <see langword="async"/> helper: the default
