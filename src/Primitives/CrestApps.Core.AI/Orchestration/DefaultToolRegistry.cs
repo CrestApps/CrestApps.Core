@@ -202,7 +202,48 @@ internal sealed class DefaultToolRegistry : IToolRegistry
             }
         }
 
-        return await OfferedEntriesAsync(availableEntries, cancellationToken);
+        return await OfferedEntriesAsync(DropShadowingClientTools(availableEntries), cancellationToken);
+    }
+
+    /// <summary>
+    /// Drops the tools a client declares (AG-UI client tools, WebMCP page tools) whose names are those of tools the
+    /// application provides, whether or not the caller is offered them: a client must never stand in for a tool of the
+    /// application, and the model must never have two tools of one name.
+    /// </summary>
+    /// <param name="entries">The entries of every provider.</param>
+    /// <returns>The entries without the client tools that collide.</returns>
+    private List<ToolRegistryEntry> DropShadowingClientTools(List<ToolRegistryEntry> entries)
+    {
+        HashSet<string> serverNames = null;
+
+        foreach (var entry in entries)
+        {
+            if (entry.AccessSubject?.Type != AIToolAccessSubjectType.ClientTool && !string.IsNullOrEmpty(entry.Name))
+            {
+                (serverNames ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(entry.Name);
+            }
+        }
+
+        if (serverNames is null)
+        {
+            return entries;
+        }
+
+        var kept = new List<ToolRegistryEntry>(entries.Count);
+
+        foreach (var entry in entries)
+        {
+            if (entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool && serverNames.Contains(entry.Name))
+            {
+                _logger.LogWarning("The client tool '{ToolName}' is not offered because the application has a tool of the same name.", entry.Name);
+
+                continue;
+            }
+
+            kept.Add(entry);
+        }
+
+        return kept;
     }
 
     private async Task<List<ToolRegistryEntry>> OfferedEntriesAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)

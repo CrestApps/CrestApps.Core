@@ -195,6 +195,8 @@ An AG-UI client can give the agent tools it runs itself, in `RunAgentInput.tools
 }
 ```
 
+Frontend tools are offered only where the profile opts in: `AIClientToolSettings.AllowClientTools` in the profile's settings (`profile.WithSettings(new AIClientToolSettings { AllowClientTools = true })`), or in a chat interaction's properties. It is off by default, so a client cannot hand the model tools a profile was not built for. The declarations are held to the WebMCP page-tool limits (`AIClientToolLimits`): at most 64 tools, names of 1 to 64 letters, digits, `_` or `-`, descriptions of at most 2,000 characters and schemas of at most 16 KB. A declaration that breaks one is dropped. A frontend tool named like a tool of the application is never offered, whether or not the caller may use that tool. Anyone may be offered a frontend tool, since it runs in the caller's own browser, but its kind is unknown, so it is never exposed anywhere else.
+
 The chat UI does not use frontend tools: the page's tools reach the chat through [WebMCP](../mcp/webmcp.md#the-ai-chat-as-a-webmcp-agent), which runs them in the tab during the run.
 
 ## Runs that continue on the next page
