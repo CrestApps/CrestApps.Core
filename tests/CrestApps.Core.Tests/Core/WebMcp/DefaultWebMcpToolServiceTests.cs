@@ -64,7 +64,9 @@ public sealed class DefaultWebMcpToolServiceTests
         var service = CreateService(new WebMcpOptions
         {
             ExposeAllTools = true,
-            Tools = [SystemTestTool.TheName, HiddenTestTool.TheName],
+
+            // The test tools declare no kind, so they are named to be given.
+            Tools = [SystemTestTool.TheName, HiddenTestTool.TheName, EchoTestTool.TheName, FailingTestTool.TheName, ServicesProbeTestTool.TheName],
         });
 
         var tools = await service.GetToolsAsync(_user, TestContext.Current.CancellationToken);
@@ -81,6 +83,7 @@ public sealed class DefaultWebMcpToolServiceTests
             new WebMcpOptions
             {
                 ExposeAllTools = true,
+                Tools = [EchoTestTool.TheName, FailingTestTool.TheName],
             },
             authorize: name => name != FailingTestTool.TheName);
 
@@ -280,7 +283,7 @@ public sealed class DefaultWebMcpToolServiceTests
     }
 
     [Fact]
-    public async Task GetToolsAsync_ExposingAllTools_LeavesOutDestructiveAndSecurityToolsUnlessNamed()
+    public async Task GetToolsAsync_ExposingAllTools_LeavesOutDestructiveSecurityAndKindlessToolsUnlessNamed()
     {
         var service = CreateService(
             new WebMcpOptions
@@ -290,8 +293,9 @@ public sealed class DefaultWebMcpToolServiceTests
             },
             configure: services =>
             {
-                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().Selectable();
-                services.AddCoreAITool<SecurityKindTestTool>(SecurityKindTestTool.TheName).AsSecurity().Selectable();
+                // They opt out of approvals, so only their kind decides whether ExposeAllTools gives them.
+                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().RequireApproval(false).Selectable();
+                services.AddCoreAITool<SecurityKindTestTool>(SecurityKindTestTool.TheName).AsSecurity().RequireApproval(false).Selectable();
                 services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().Selectable();
             });
 
@@ -301,7 +305,9 @@ public sealed class DefaultWebMcpToolServiceTests
         Assert.DoesNotContain(DestructiveKindTestTool.TheName, names);
         Assert.Contains(SecurityKindTestTool.TheName, names);
         Assert.Contains(ReadKindTestTool.TheName, names);
-        Assert.Contains(EchoTestTool.TheName, names);
+
+        // A tool that declares no kind is given only when it is named, because nothing says what it does.
+        Assert.DoesNotContain(EchoTestTool.TheName, names);
 
         var notGiven = await service.InvokeAsync(_user, DestructiveKindTestTool.TheName, null, TestContext.Current.CancellationToken);
 
@@ -309,34 +315,39 @@ public sealed class DefaultWebMcpToolServiceTests
     }
 
     [Fact]
-    public async Task GetToolsAsync_ExposingAllTools_LeavesOutAToolThatRequiresApprovalUnlessNamed()
+    public async Task ATool_ThatRequiresAnApproval_IsNeverGiven_EvenWhenNamed()
     {
         // A browser agent calls the tool directly and cannot be asked for an approval.
         var service = CreateService(
             new WebMcpOptions
             {
                 ExposeAllTools = true,
-            },
-            configure: services =>
-            {
-                services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).RequireApproval().Selectable();
-                services.AddCoreAITool<SecurityKindTestTool>(SecurityKindTestTool.TheName).Selectable();
-            });
-
-        var names = (await service.GetToolsAsync(_user, TestContext.Current.CancellationToken)).Select(tool => tool.Name).ToList();
-
-        Assert.DoesNotContain(ReadKindTestTool.TheName, names);
-        Assert.Contains(SecurityKindTestTool.TheName, names);
-
-        var named = CreateService(
-            new WebMcpOptions
-            {
-                ExposeAllTools = true,
                 Tools = [ReadKindTestTool.TheName],
             },
-            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).RequireApproval().Selectable());
+            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().RequireApproval().Selectable());
 
-        Assert.Contains(ReadKindTestTool.TheName, (await named.GetToolsAsync(_user, TestContext.Current.CancellationToken)).Select(tool => tool.Name));
+        var names = (await service.GetToolsAsync(_user, TestContext.Current.CancellationToken)).Select(tool => tool.Name).ToList();
+        var call = await service.InvokeAsync(_user, ReadKindTestTool.TheName, null, TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(ReadKindTestTool.TheName, names);
+        Assert.Equal(WebMcpToolInvocationStatus.NotFound, call.Status);
+    }
+
+    [Theory]
+    [InlineData(false, WebMcpToolInvocationStatus.Failed)]
+    [InlineData(true, WebMcpToolInvocationStatus.Succeeded)]
+    public async Task InvokeAsync_ACallTheToolRefuses_IsAFailure(bool signedIn, WebMcpToolInvocationStatus status)
+    {
+        var service = CreateService(
+            new WebMcpOptions
+            {
+                Tools = [AccessRuleTestTool.TheName],
+            },
+            services => services.AddAccessRuleTestTool(signedIn).Selectable());
+
+        var result = await service.InvokeAsync(_user, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(status, result.Status);
     }
 
     [Fact]
@@ -349,7 +360,7 @@ public sealed class DefaultWebMcpToolServiceTests
             },
             configure: services =>
             {
-                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().Selectable();
+                services.AddCoreAITool<DestructiveKindTestTool>(DestructiveKindTestTool.TheName).AsDestructive().RequireApproval(false).Selectable();
                 services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).AsRead().Selectable();
             });
 

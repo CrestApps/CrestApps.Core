@@ -379,19 +379,7 @@ public static class McpServerBuilderExtensions
     /// <returns><see langword="true"/> when the tool is listed and callable.</returns>
     internal static bool IsToolExposed(bool exposeAll, HashSet<string> allowList, string name, AIToolDefinitionEntry definition)
     {
-        if (definition.RequiresApproval)
-        {
-            return false;
-        }
-
-        if (allowList.Contains(name) || definition.IsNamedIn(allowList))
-        {
-            return true;
-        }
-
-        return exposeAll &&
-            definition.Kind != AIToolKind.Unspecified &&
-            definition.Kind.IsExposedWithAllTools();
+        return definition.IsExposedToDirectClients(name, exposeAll, allowList);
     }
 
     /// <summary>

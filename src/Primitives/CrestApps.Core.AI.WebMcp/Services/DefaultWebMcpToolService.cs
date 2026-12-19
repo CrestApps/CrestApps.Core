@@ -96,9 +96,13 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             // A WebMCP call stands in for a top-level completion, so it opens the invocation scope tools expect.
             using var invocationScope = AIInvocationScope.Begin();
 
-            var result = await AIToolInvocation.InvokeAsync(tool.Function, functionArguments, "webmcp", cancellationToken);
+            var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(tool.Function, functionArguments, "webmcp", cancellationToken);
+            var text = WebMcpToolResultFormatter.Format(outcome.Result);
 
-            return WebMcpToolInvocationResult.Success(WebMcpToolResultFormatter.Format(result));
+            // A call the tool refused, such as one its access rule denied, is an error to the agent, not a result.
+            return outcome.Failed
+                ? WebMcpToolInvocationResult.Failure(text)
+                : WebMcpToolInvocationResult.Success(text);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -129,7 +133,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             // A tool that declares no rule while rules are required would refuse every call, so it is not given.
             if (!definition.IsSelectable() ||
                 _toolDefinitions.IsLeftOutForMissingRule(definition) ||
-                !IsToolGiven(options.ExposeAllTools, namedTools, key, definition) ||
+                !definition.IsExposedToDirectClients(key, options.ExposeAllTools, namedTools) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, key, definition))
             {
                 continue;
@@ -257,18 +261,6 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
     /// <param name="name">The name the tool is registered under.</param>
     /// <param name="definition">The definition of the tool.</param>
     /// <returns><see langword="true"/> when the tool is given.</returns>
-    private static bool IsToolGiven(bool exposeAll, HashSet<string> namedTools, string name, AIToolDefinitionEntry definition)
-    {
-        if (namedTools.Contains(name) || definition.IsNamedIn(namedTools))
-        {
-            return true;
-        }
-
-        return exposeAll &&
-            definition.Kind.IsExposedWithAllTools() &&
-            !definition.RequiresApproval;
-    }
-
     private static bool IsAllowed(HashSet<string> allowList, params string[] candidates)
     {
         if (allowList is null)
