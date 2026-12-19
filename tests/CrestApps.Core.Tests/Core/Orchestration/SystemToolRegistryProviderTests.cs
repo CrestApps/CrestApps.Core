@@ -3,7 +3,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
-
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.Tests.Core.Orchestration;
@@ -343,6 +343,49 @@ public sealed class SystemToolRegistryProviderTests
         Assert.Empty(none);
         Assert.Single(withConnection);
         Assert.Single(withAgent);
+    }
+
+    [Theory]
+    [InlineData("mcp_invoke", AIToolPurposes.McpInvoke)]
+    [InlineData("listAvailableAgents", AIToolPurposes.AgentDiscovery)]
+    [InlineData("findAgentForTask", AIToolPurposes.AgentDiscovery)]
+    [InlineData("findToolsForTask", AIToolPurposes.AgentDiscovery)]
+    public async Task GetToolsAsync_ToolsThatReachTheSelection_AreBoundToTheContextTheyAreOfferedFor(string toolName, string purpose)
+    {
+        var provider = CreateProviderWithPurpose((toolName, "Tool", "A tool", purpose));
+        var offered = new AICompletionContext { McpConnectionIds = ["connection-1"], A2AConnectionIds = ["remote"] };
+        AICompletionContext seen = null;
+        var services = new ServiceCollection()
+            .AddKeyedSingleton<AITool>(toolName, AIFunctionFactory.Create(
+                (AIFunctionArguments arguments) =>
+                {
+                    seen = arguments.GetOfferedCompletionContext();
+
+                    return "ok";
+                },
+                toolName))
+            .BuildServiceProvider();
+
+        var entry = Assert.Single(await provider.GetToolsAsync(offered, TestContext.Current.CancellationToken));
+        var tool = Assert.IsAssignableFrom<AIFunction>(await entry.CreateAsync(services));
+        var arguments = new AIFunctionArguments();
+
+        await tool.InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Same(offered, seen);
+        Assert.Null(arguments.GetOfferedCompletionContext());
+    }
+
+    [Fact]
+    public async Task GetToolsAsync_OtherTools_AreNotBound()
+    {
+        var provider = CreateProvider([("generic_tool", "Generic Tool", "A generic system tool")]);
+        var generic = AIFunctionFactory.Create(() => "ok", "generic_tool");
+        var services = new ServiceCollection().AddKeyedSingleton<AITool>("generic_tool", generic).BuildServiceProvider();
+
+        var entry = Assert.Single(await provider.GetToolsAsync(new AICompletionContext(), TestContext.Current.CancellationToken));
+
+        Assert.Same(generic, await entry.CreateAsync(services));
     }
 
     [Fact]
