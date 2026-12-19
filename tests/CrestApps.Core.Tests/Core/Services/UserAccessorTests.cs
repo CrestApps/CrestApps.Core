@@ -242,6 +242,34 @@ public sealed class UserAccessorTests
     }
 
     [Fact]
+    public async Task BeginScope_InnerDisposedInAnotherFlow_DoesNotOutliveEveryScope()
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")));
+
+        var outer = accessor.BeginScope(CreatePrincipal("outer"));
+        var inner = accessor.BeginScope(CreatePrincipal("inner"));
+
+        // The inner scope ends in another flow: this flow still holds it as its current scope.
+        await Task.Run(inner.Dispose, TestContext.Current.CancellationToken);
+
+        Assert.Equal("outer", accessor.User?.Identity?.Name);
+
+        // Once the outer scope ends too, no scope is open, so the principal of the request is back.
+        outer.Dispose();
+
+        Assert.Equal("staff", accessor.User?.Identity?.Name);
+
+        // A scope begun now nests in no ended scope.
+        using (accessor.BeginScope(CreatePrincipal("next")))
+        {
+            Assert.Equal("next", accessor.User?.Identity?.Name);
+        }
+
+        Assert.Equal("staff", accessor.User?.Identity?.Name);
+    }
+
+
+    [Fact]
     public void User_AssignedInsideAScope_DoesNotReplaceTheScopesPrincipal()
     {
         var hubUser = CreatePrincipal("admin");

@@ -118,7 +118,7 @@ The sample hosts edit these on their settings page, in the **WebMCP** card, and 
 
 A [tool instance](../core/tool-instances.md#who-may-call-an-instance) follows the same rules as on the MCP server: the settings name it or expose every tool of a kind they may, it needs no approval (an HTTP API request instance needs one by default, so it is never given), and the gate offers it to the user. Its `kind` is its effective kind, and each call checks the user's access again. An instance that fails any of these is not found.
 
-A tool is listed and callable for a user only when it is selectable, `WebMcpOptions` allows it, the [access gate](../core/tools.md#tool-access-control) offers it to that user, and `IAIToolAccessEvaluator` lets that user pick it. The same tool catalog (`AddCoreAITool<T>()`) and tool instances the rest of the AI services use are the source; WebMCP adds no tools of its own.
+A tool is listed and callable for a user only when it is selectable, `WebMcpOptions` allows it, and the [access gate](../core/tools.md#tool-access-control) offers it to that user; each call runs only when the gate allows that call. `IAIToolAccessEvaluator`, which decides what a user may pick in an editor, is not asked: WebMCP saves no choice of tools, it calls them for the user as a chat does, so each tool's access rule decides. The same tool catalog (`AddCoreAITool<T>()`) and tool instances the rest of the AI services use are the source; WebMCP adds no tools of its own.
 
 ### Who may use them
 
@@ -285,7 +285,7 @@ Both sample hosts have a **WebMCP Playground** page (`/webmcp/playground`) for c
 ## Security
 
 - Nothing is given by default: you select the tools, and only signed-in users get the script.
-- The server checks the user, `IWebMcpAccessEvaluator`, `WebMcpOptions`, the access gate and `IAIToolAccessEvaluator` on every list and every call. The script's list only decides what is registered in the browser.
+- The server checks the user, `IWebMcpAccessEvaluator`, `WebMcpOptions` and the access gate on every list and every call. `IAIToolAccessEvaluator` is not asked: restrict a tool with its access rule. The script's list only decides what is registered in the browser.
 - Calls need the antiforgery token, so another site cannot make the user's browser call a tool.
 - A browser agent acts as the signed-in user. Give agents only the tools you would let the user run, and prefer read-only tools.
 - Page tools never leave the site, and filling in a form does not save it, so the user reviews what an agent changes. The agent submits a form only with `page_submit_form`, which waits for the user's approval. A field in no form may be saved as soon as it changes, so the agent changes it only with `page_set_live_field`, which waits for the user's approval. Mark fields an agent must not read or change with `data-webmcp-ignore`.

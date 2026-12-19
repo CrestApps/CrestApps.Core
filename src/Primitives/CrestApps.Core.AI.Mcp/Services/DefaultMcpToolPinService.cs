@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,8 +19,11 @@ namespace CrestApps.Core.AI.Mcp.Services;
 /// <para>
 /// That first pinning happens while a request reads the connection, so it never saves the copy the request loaded: it
 /// reads the connection again, changes only its pins and saves that, so a change an administrator saved meanwhile is
-/// kept. When the connection cannot be saved (its catalog source is read-only, for example), the failure is logged
-/// once and the tools are still offered to the request.
+/// kept. When the connection cannot be read again or saved (its catalog source is read-only, for example), the failure is
+/// logged once, the tools are offered to the request, and their pins are kept in memory for the life of the process:
+/// later requests check the tools against them as they would against stored pins, so a tool that changes or appears
+/// later is not offered until an administrator accepts it where the connection is stored. Pins stored on the connection
+/// always win over the ones kept in memory. After a restart, the first listing is pinned again.
 /// </para>
 /// <para>
 /// Remote tool names are matched the way the tool registry matches names: ignoring case. When a server lists two tools
@@ -30,9 +32,6 @@ namespace CrestApps.Core.AI.Mcp.Services;
 /// </remarks>
 public sealed class DefaultMcpToolPinService : IMcpToolPinService
 {
-    // The connections whose first pins could not be saved, so the failure is logged once and not on every request.
-    private static readonly ConcurrentDictionary<string, byte> _unsavedConnections = new(StringComparer.Ordinal);
-
     private readonly IServiceProvider _services;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
@@ -65,7 +64,9 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             return [];
         }
 
-        if (!connection.TryGet<McpConnectionToolPins>(out var pins) || pins.Tools is null)
+        var pins = GetPins(connection, out var stored);
+
+        if (pins is null)
         {
             if (!capabilities.IsHealthy)
             {
@@ -89,6 +90,12 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             {
                 return listed;
             }
+        }
+        else if (!stored)
+        {
+            // The pins of a connection that could not be saved, kept in memory, travel with the request's copy like
+            // stored pins, so the rest of the request (an editor that saves the connection, for example) sees them.
+            connection.Put(pins);
         }
 
         var accepted = new List<McpServerCapability>(tools.Count);
@@ -131,9 +138,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     {
         ArgumentNullException.ThrowIfNull(connection);
 
-        connection.TryGet<McpConnectionToolPins>(out var pins);
-
-        var pinned = pins?.Tools ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pinned = GetPins(connection, out _)?.Tools ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var changes = new List<McpToolPinChange>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -263,6 +268,29 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
         return named.Where(tool => kept.TryGetValue(tool.Name, out var keptTool) && ReferenceEquals(keptTool, tool)).ToList();
     }
 
+    /// <summary>
+    /// Gets the pins that decide for a connection: the ones stored on it, or, when it has none, the ones of its first
+    /// listing kept in memory because the connection could not be saved.
+    /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="stored">Whether the pins are stored on the connection.</param>
+    /// <returns>The pins, or <see langword="null"/> when the connection has none.</returns>
+    private McpConnectionToolPins GetPins(McpConnection connection, out bool stored)
+    {
+        if (connection.TryGet<McpConnectionToolPins>(out var pins) && pins.Tools is not null)
+        {
+            stored = true;
+
+            return pins;
+        }
+
+        stored = false;
+
+        return GetUnsavedPins().TryGet(connection.ItemId, out pins) && pins.Tools is not null
+            ? pins
+            : null;
+    }
+
     private static bool TryGetPin(Dictionary<string, string> pins, string name, out string hash)
     {
         if (pins.TryGetValue(name, out hash))
@@ -314,13 +342,15 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     /// <param name="tools">The tools to pin.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>
-    /// The pins an administrator saved since the request loaded the connection, which decide instead, or
-    /// <see langword="null"/> when <paramref name="tools"/> were pinned.
+    /// The pins that decide instead: the ones an administrator saved since the request loaded the connection, or the ones
+    /// another request kept in memory for a connection that cannot be saved. <see langword="null"/> when
+    /// <paramref name="tools"/> were pinned and decide.
     /// </returns>
     private async Task<McpConnectionToolPins> PinFirstListingAsync(McpConnection connection, List<McpServerCapability> tools, CancellationToken cancellationToken)
     {
         var catalog = _services.GetService<ISourceCatalog<McpConnection>>();
         McpConnection stored = null;
+        Exception notSaved = null;
 
         if (catalog is not null && !string.IsNullOrEmpty(connection.ItemId))
         {
@@ -334,7 +364,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             }
             catch (Exception ex)
             {
-                LogNotSaved(connection, ex);
+                notSaved = ex;
             }
 
             if (stored is not null &&
@@ -366,44 +396,70 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             tools.Count,
             connection.ItemId);
 
+        if (notSaved is null && stored is not null)
+        {
+            if (!ReferenceEquals(stored, connection))
+            {
+                stored.Put(pins);
+            }
+
+            try
+            {
+                await catalog.UpdateAsync(stored, cancellationToken);
+
+                return null;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                notSaved = ex;
+            }
+        }
+
         // A connection the catalog does not have is not saved: there is nothing to update.
-        if (stored is null)
+        if (notSaved is null)
         {
             return null;
         }
 
-        if (!ReferenceEquals(stored, connection))
-        {
-            stored.Put(pins);
-        }
-
-        try
-        {
-            await catalog.UpdateAsync(stored, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            // A source that cannot be written must not take the connection's tools away: they are offered to this
-            // request, pinned as listed now, and the next request tries again.
-            LogNotSaved(connection, ex);
-        }
-
-        return null;
-    }
-
-    private void LogNotSaved(McpConnection connection, Exception exception)
-    {
-        if (_unsavedConnections.TryAdd(connection.ItemId, 0))
+        // A source that cannot be written must not take the connection's tools away, nor trust every later listing as a
+        // first one: the tools are offered to this request, and their pins are kept in memory, so a later request checks
+        // the tools against them. When another request kept pins for the connection first, those decide.
+        if (GetUnsavedPins().TryAdd(connection.ItemId, pins, out var kept))
         {
             _logger.LogWarning(
-                exception,
-                "The tools of MCP connection '{ConnectionId}' were pinned on their first listing, but the connection could not be saved (its source may be read-only). They are pinned again on each request until an administrator accepts them where the connection is stored.",
+                notSaved,
+                "The tools of MCP connection '{ConnectionId}' were pinned on their first listing, but the connection could not be saved (its source may be read-only). They stay pinned in memory until the application restarts: a tool that changes or appears later is not offered until an administrator accepts it where the connection is stored.",
                 connection.ItemId);
+
+            return null;
         }
+
+        if (kept is null)
+        {
+            if (McpUnsavedToolPins.TryMarkFullLogged())
+            {
+                _logger.LogWarning(
+                    notSaved,
+                    "The tools of MCP connection '{ConnectionId}' were pinned on their first listing, but the connection could not be saved (its source may be read-only), and pins are already kept in memory for {Count} connections. The tools of such connections are offered as listed until an administrator accepts them where the connections are stored.",
+                    connection.ItemId,
+                    McpUnsavedToolPins.MaxConnections);
+            }
+
+            return null;
+        }
+
+        connection.Put(kept);
+
+        return kept;
+    }
+
+    private McpUnsavedToolPins GetUnsavedPins()
+    {
+        return _services.GetService<McpUnsavedToolPins>() ?? McpUnsavedToolPins.Shared;
     }
 
     private async Task UpdatePinsAsync(McpConnection connection, Action<Dictionary<string, string>> update, CancellationToken cancellationToken)
@@ -426,6 +482,10 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
         if (catalog is not null)
         {
             await catalog.UpdateAsync(connection, cancellationToken);
+
+            // The pins are stored now and decide; the ones kept in memory for a connection that could not be saved are
+            // no longer needed.
+            GetUnsavedPins().Remove(connection.ItemId);
         }
     }
 }

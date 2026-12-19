@@ -22,6 +22,11 @@ namespace CrestApps.Core.AI.Tooling;
 /// resumes rejects it instead of running it (see <see cref="ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson"/>).
 /// </para>
 /// <para>
+/// A model that keeps making calls the gate refuses is answered a few times (<c>MaximumRefusedRounds</c>); after that the
+/// run ends without another round: the calls of the last round are returned with their results (each refused one with
+/// <see cref="ToolApprovalRequests.RefusedReason"/>), so a refused call is never shown to a person as an approval card.
+/// </para>
+/// <para>
 /// A call the gate allows is asked about as before, and the gate decides it again when it runs after the approval.
 /// </para>
 /// </remarks>
@@ -29,9 +34,12 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
 {
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
 
-    // A model that keeps making calls the caller may not make is answered this many times before the round is left
-    // to a person, as it would be without this check.
+    // A model that keeps making calls the caller may not make is answered this many times; the next such round ends the
+    // run instead of asking the model again.
     private const int MaximumRefusedRounds = 3;
+
+    // The result of a call that needed no approval, in the round that ends the run: it was not run either.
+    private const string NotRunReason = "This call was not run, because this reply was ended after repeated calls the current user does not have access to make. Tell the user what was not done.";
 
     private readonly IServiceProvider _services;
 
@@ -56,7 +64,16 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
         {
             var response = await base.GetResponseAsync(history, options, cancellationToken);
             var requests = GetApprovalRequests(response.Messages.SelectMany(message => message.Contents));
-            var answers = await AnswerRefusedRequestsAsync(requests, options, round, cancellationToken);
+            var (answers, ending) = await AnswerRefusedRequestsAsync(requests, options, round, cancellationToken);
+
+            if (ending is not null)
+            {
+                // The model keeps making calls that are refused: the run ends here, nobody is asked, and the calls of
+                // this round are returned with their results.
+                response.Messages = [.. answered, .. WithoutApprovalRequests(response.Messages), .. ending];
+
+                return response;
+            }
 
             if (answers is null)
             {
@@ -105,9 +122,9 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
             }
 
             var requests = GetApprovalRequests(held.SelectMany(update => update.Contents));
-            var answers = await AnswerRefusedRequestsAsync(requests, options, round, cancellationToken);
+            var (answers, ending) = await AnswerRefusedRequestsAsync(requests, options, round, cancellationToken);
 
-            if (answers is null)
+            if (answers is null && ending is null)
             {
                 foreach (var update in held)
                 {
@@ -117,8 +134,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
                 yield break;
             }
 
-            // Nobody needs to be asked about this round: what the held updates carry besides the requests goes out, and
-            // the run goes on with the answers.
+            // Nobody needs to be asked about this round: what the held updates carry besides the requests goes out.
             foreach (var update in held)
             {
                 var contents = update.Contents.Where(content => content is not ToolApprovalRequestContent).ToList();
@@ -132,6 +148,22 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
                 }
             }
 
+            if (ending is not null)
+            {
+                // The model keeps making calls that are refused: the run ends here, and the calls of this round go out
+                // with their results.
+                foreach (var message in ending)
+                {
+                    yield return new ChatResponseUpdate(message.Role, message.Contents)
+                    {
+                        MessageId = message.MessageId,
+                    };
+                }
+
+                yield break;
+            }
+
+            // The run goes on with the answers.
             history.AddRange(updates.ToChatResponse().Messages);
             history.Add(answers);
         }
@@ -139,10 +171,11 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
 
     /// <summary>
     /// Checks the calls of a round that wait for a person. When every one the gate would refuse is refused, and no other
-    /// call waits for a person, returns the message that answers the round; otherwise marks the refused ones and returns
-    /// <see langword="null"/>, so the round goes to a person.
+    /// call waits for a person, returns the message that answers the round, or, once the model made refused calls in too
+    /// many rounds, the messages that end the run; otherwise marks the refused ones and returns neither, so the round goes
+    /// to a person.
     /// </summary>
-    private async Task<ChatMessage> AnswerRefusedRequestsAsync(
+    private async Task<(ChatMessage Answers, List<ChatMessage> Ending)> AnswerRefusedRequestsAsync(
         List<ToolApprovalRequestContent> requests,
         ChatOptions options,
         int round,
@@ -150,7 +183,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
     {
         if (requests.Count == 0 || options?.Tools is not { Count: > 0 } tools)
         {
-            return null;
+            return default;
         }
 
         var refused = new HashSet<ToolApprovalRequestContent>();
@@ -166,7 +199,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
 
         if (refused.Count == 0)
         {
-            return null;
+            return default;
         }
 
         var waitsForAPerson = requests.Any(request => !refused.Contains(request) && !ToolApprovalRequests.NeedsNoApproval(request));
@@ -182,21 +215,45 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
                 request.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
             }
 
-            return null;
+            return default;
         }
 
         if (round >= MaximumRefusedRounds)
         {
-            // The model keeps making calls that are refused: the person is asked, and the gate refuses the call after
-            // the approval, as it would without this check.
-            return null;
+            // The model keeps making calls that are refused. A refused call is never shown to a person, and asking the
+            // model again may never end: the run ends with the calls of this round and their results. Nothing is run,
+            // and each refused call was audited once, when it was checked.
+            return (null, EndRun(requests, refused));
         }
 
-        return new ChatMessage(
+        return (new ChatMessage(
             ChatRole.User,
             [.. requests.Select(request => refused.Contains(request)
                 ? request.CreateResponse(approved: false, reason: ToolApprovalRequests.RefusedReason)
-                : request.CreateResponse(approved: true))]);
+                : request.CreateResponse(approved: true))]), null);
+    }
+
+    /// <summary>
+    /// Builds the messages that end a run: the calls of the round, and a result for each that says it was not run.
+    /// </summary>
+    private static List<ChatMessage> EndRun(List<ToolApprovalRequestContent> requests, HashSet<ToolApprovalRequestContent> refused)
+    {
+        var calls = new List<AIContent>(requests.Count);
+        var results = new List<AIContent>(requests.Count);
+
+        foreach (var request in requests)
+        {
+            var call = (FunctionCallContent)request.ToolCall;
+
+            calls.Add(call);
+            results.Add(new FunctionResultContent(call.CallId, refused.Contains(request) ? ToolApprovalRequests.RefusedReason : NotRunReason));
+        }
+
+        return
+        [
+            new ChatMessage(ChatRole.Assistant, calls) { MessageId = Guid.NewGuid().ToString("N") },
+            new ChatMessage(ChatRole.Tool, results) { MessageId = Guid.NewGuid().ToString("N") },
+        ];
     }
 
     /// <summary>

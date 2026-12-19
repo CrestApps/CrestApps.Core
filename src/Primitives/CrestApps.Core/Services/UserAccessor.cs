@@ -20,9 +20,10 @@ namespace CrestApps.Core.Services;
 /// again; begin a scope with <see langword="null"/> to run as a visitor.
 /// </para>
 /// <para>
-/// Scopes may be disposed in any order. Disposing a scope that is not the current one only marks it disposed: the current
-/// scope keeps the flow, and when that one is disposed the flow goes back to the nearest enclosing scope that is still
-/// open, never to one that was disposed.
+/// Scopes may be disposed in any order, and in any flow. Disposing a scope that is not the current one only marks it
+/// disposed: the current scope keeps the flow, and when that one is disposed the flow goes back to the nearest enclosing
+/// scope that is still open, never to one that was disposed. A scope disposed in another flow (a task the scope's flow
+/// started, for example) ends there too: the flow that began it finds the nearest scope still open, or none.
 /// </para>
 /// </remarks>
 public sealed class UserAccessor : IUserAccessor
@@ -50,7 +51,8 @@ public sealed class UserAccessor : IUserAccessor
     {
         get
         {
-            if (_scope.Value is { } frame)
+            // A scope disposed in another flow is still this flow's current frame: only one still open counts.
+            if (ScopeFrame.FirstOpen(_scope.Value) is { } frame)
             {
                 return frame.User;
             }
@@ -82,7 +84,7 @@ public sealed class UserAccessor : IUserAccessor
     {
         // The scope is a frame of its own: the principal a hub or a request assigned is left untouched, so the code that
         // began the scope finds it again once the scope ends.
-        var frame = new ScopeFrame(user ?? new ClaimsPrincipal(new ClaimsIdentity()), _scope.Value);
+        var frame = new ScopeFrame(user ?? new ClaimsPrincipal(new ClaimsIdentity()), ScopeFrame.FirstOpen(_scope.Value));
 
         _scope.Value = frame;
 
@@ -143,10 +145,13 @@ public sealed class UserAccessor : IUserAccessor
             }
 
             // Only the current scope gives the flow back. A scope disposed while another one, begun inside it, is current
-            // is only marked: the current scope keeps the flow, and skips it when it ends.
-            if (ReferenceEquals(_scope.Value, _frame))
+            // is only marked: the current scope keeps the flow, and skips it when it ends. A current scope that was
+            // disposed in another flow is skipped too.
+            var current = _scope.Value;
+
+            if (current is not null && current.IsDisposed)
             {
-                _scope.Value = ScopeFrame.FirstOpen(_frame.Previous);
+                _scope.Value = ScopeFrame.FirstOpen(current);
             }
         }
     }

@@ -50,6 +50,43 @@ public sealed class ToolApprovalAccessCheckTests
     }
 
     /// <summary>
+    /// Verifies that a model that keeps asking for a call the gate refuses is never answered with an approval card: after
+    /// a few rounds the run ends, the last refused call answered with the reason, and each refused call audited once.
+    /// </summary>
+    /// <param name="streaming">Whether the response is streamed.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AModelThatKeepsMakingARefusedCall_NeverGetsAnApprovalCard_AndTheRunEnds(bool streaming)
+    {
+        var gate = new StubGate(name => name != ToolName);
+        var (services, sink) = CreateServices(gate);
+        var ran = 0;
+        var provider = new ScriptedChatClient([.. Enumerable.Range(1, 10).Select(round => CallResponse(($"call-{round}", ToolName)))]);
+
+        var contents = await CompleteAsync(services, provider, [CreateApprovalTool(ToolName, () => ran++)], streaming);
+
+        Assert.DoesNotContain(contents, content => content is ToolApprovalRequestContent);
+        Assert.Equal(0, ran);
+
+        // The run ended after a few rounds instead of asking the model for ever.
+        Assert.InRange(provider.Histories.Count, 2, 5);
+
+        // The last call is answered with the reason, so a caller that keeps the history has its result.
+        var lastCall = $"call-{provider.Histories.Count}";
+        Assert.Contains(contents, content => content is FunctionCallContent { CallId: var id } && id == lastCall);
+        var result = Assert.Single(contents.OfType<FunctionResultContent>(), result => result.CallId == lastCall);
+        Assert.Contains(ToolApprovalRequests.RefusedReason, result.Result?.ToString(), StringComparison.Ordinal);
+
+        // Each refused call is audited once.
+        Assert.Equal(provider.Histories.Count, sink.Records.Count);
+        Assert.All(sink.Records, record => Assert.Equal(AIToolAuditOutcome.Denied, record.Outcome));
+        Assert.Equal(provider.Histories.Count, gate.CallChecks);
+    }
+
+
+
+    /// <summary>
     /// Verifies that a call the gate allows still asks a person.
     /// </summary>
     /// <param name="streaming">Whether the response is streamed.</param>

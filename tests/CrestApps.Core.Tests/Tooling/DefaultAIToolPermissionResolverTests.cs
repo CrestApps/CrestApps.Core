@@ -30,6 +30,29 @@ public sealed class DefaultAIToolPermissionResolverTests
     }
 
     /// <summary>
+    /// Verifies that the resolver, which is scoped, warns about the missing default policy once, not once per request.
+    /// </summary>
+    [Fact]
+    public async Task ResolveDefaultAsync_WithoutADefaultPolicy_WarnsOnce_AcrossRequests()
+    {
+        var (provider, warnings) = CreateServices(defaultPolicyName: null);
+
+        using (provider)
+        {
+            for (var request = 0; request < 3; request++)
+            {
+                using var scope = provider.CreateScope();
+                var resolver = scope.ServiceProvider.GetRequiredService<IAIToolPermissionResolver>();
+
+                Assert.Null(await resolver.ResolveDefaultAsync(new AIToolAccessResource(AIToolAccessResourceType.ToolInstance, "1", "docs"), TestContext.Current.CancellationToken));
+            }
+        }
+
+        Assert.Single(warnings);
+    }
+
+
+    /// <summary>
     /// Verifies that a configured default policy decides the default permission without a warning.
     /// </summary>
     [Fact]
