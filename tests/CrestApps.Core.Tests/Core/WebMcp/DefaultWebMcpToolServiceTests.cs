@@ -79,15 +79,16 @@ public sealed class DefaultWebMcpToolServiceTests
     [Fact]
     public async Task GetToolsAsync_LeavesOutToolsTheUserMayNotUse()
     {
+        var visitor = new ClaimsPrincipal(new ClaimsIdentity());
         var service = CreateService(
             new WebMcpOptions
             {
                 ExposeAllTools = true,
                 Tools = [EchoTestTool.TheName, FailingTestTool.TheName],
             },
-            authorize: name => name != FailingTestTool.TheName);
+            configure: services => services.AddCoreAITool<FailingTestTool>(FailingTestTool.TheName).WithTitle("Fails").RequireSignedInUser().Selectable());
 
-        var tools = await service.GetToolsAsync(_user, TestContext.Current.CancellationToken);
+        var tools = await service.GetToolsAsync(visitor, TestContext.Current.CancellationToken);
 
         Assert.DoesNotContain(tools, tool => tool.Name == FailingTestTool.TheName);
         Assert.Contains(tools, tool => tool.Name == EchoTestTool.TheName);
@@ -109,23 +110,6 @@ public sealed class DefaultWebMcpToolServiceTests
         var tool = Assert.Single(tools);
         Assert.Equal(instance.GetFunctionName(), tool.Name);
         Assert.Equal("docs", tool.Title);
-    }
-
-    [Fact]
-    public async Task GetToolsAsync_LeavesOutToolInstancesTheUserMayNotUse()
-    {
-        var instance = CreateInstance();
-        var service = CreateService(
-            new WebMcpOptions
-            {
-                ExposeAllTools = true,
-            },
-            configure: services => AddToolInstance(services, instance),
-            authorize: name => name != instance.GetFunctionName());
-
-        var tools = await service.GetToolsAsync(_user, TestContext.Current.CancellationToken);
-
-        Assert.DoesNotContain(tools, tool => tool.Name == instance.GetFunctionName());
     }
 
     [Fact]
@@ -253,6 +237,26 @@ public sealed class DefaultWebMcpToolServiceTests
     [Fact]
     public async Task InvokeAsync_AnswersNotFoundWhenTheUserMayNotUseTheTool()
     {
+        var visitor = new ClaimsPrincipal(new ClaimsIdentity());
+        var service = CreateService(
+            new WebMcpOptions
+            {
+                Tools = [EchoTestTool.TheName],
+            },
+            configure: services => services.AddCoreAITool<EchoTestTool>(EchoTestTool.TheName).WithTitle("Echo").RequireSignedInUser().Selectable());
+
+        var result = await service.InvokeAsync(visitor, EchoTestTool.TheName, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(WebMcpToolInvocationStatus.NotFound, result.Status);
+    }
+
+    /// <summary>
+    /// Verifies that WebMCP gives and calls the tools the access gate lets the user use, as the MCP server does: the
+    /// rules for picking a tool in an editor (<see cref="IAIToolAccessEvaluator"/>) do not decide at run time.
+    /// </summary>
+    [Fact]
+    public async Task GetToolsAsync_AndInvokeAsync_AreDecidedByTheGate_NotByThePickingRules()
+    {
         var service = CreateService(
             new WebMcpOptions
             {
@@ -260,9 +264,11 @@ public sealed class DefaultWebMcpToolServiceTests
             },
             authorize: _ => false);
 
-        var result = await service.InvokeAsync(_user, EchoTestTool.TheName, null, TestContext.Current.CancellationToken);
+        var tools = await service.GetToolsAsync(_user, TestContext.Current.CancellationToken);
+        var result = await service.InvokeAsync(_user, EchoTestTool.TheName, new Dictionary<string, object> { ["text"] = "hi" }, TestContext.Current.CancellationToken);
 
-        Assert.Equal(WebMcpToolInvocationStatus.NotFound, result.Status);
+        Assert.Contains(tools, tool => tool.Name == EchoTestTool.TheName);
+        Assert.Equal(WebMcpToolInvocationStatus.Succeeded, result.Status);
     }
 
     [Fact]
@@ -396,34 +402,18 @@ public sealed class DefaultWebMcpToolServiceTests
     }
 
     [Fact]
-    public async Task GetToolsAsync_GivesARenamedToolWhenTheSettingsAndThePermissionStillUseItsEarlierName()
+    public async Task GetToolsAsync_GivesARenamedToolWhenTheSettingsStillUseItsEarlierName()
     {
         var service = CreateService(
             new WebMcpOptions
             {
                 Tools = ["old_read_tool"],
             },
-            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).WithAlias("old_read_tool", grantsAccess: true).AnonymousSafe().Selectable(),
-            authorize: name => name == "old_read_tool");
+            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).WithAlias("old_read_tool", grantsAccess: true).AnonymousSafe().Selectable());
 
         var tool = Assert.Single(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
 
         Assert.Equal(ReadKindTestTool.TheName, tool.Name);
-    }
-
-    [Fact]
-    public async Task GetToolsAsync_DoesNotGiveAToolOnThePermissionOfANarrowerToolMergedIntoIt()
-    {
-        // The settings still name the earlier tool, but its permission does not reach the tool it was merged into.
-        var service = CreateService(
-            new WebMcpOptions
-            {
-                Tools = ["old_read_tool"],
-            },
-            configure: services => services.AddCoreAITool<ReadKindTestTool>(ReadKindTestTool.TheName).WithAlias("old_read_tool").AnonymousSafe().Selectable(),
-            authorize: name => name == "old_read_tool");
-
-        Assert.Empty(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -581,12 +571,16 @@ public sealed class DefaultWebMcpToolServiceTests
 
         configure?.Invoke(services);
 
-        var provider = services.BuildServiceProvider();
+        // The application's picking rules are registered, as in a host, so a test can show that WebMCP does not ask them.
         var evaluator = new Mock<IAIToolAccessEvaluator>();
 
         evaluator
             .Setup(e => e.IsAuthorizedAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<string>()))
             .ReturnsAsync((ClaimsPrincipal _, string name) => authorize?.Invoke(name) ?? true);
+
+        services.AddSingleton(evaluator.Object);
+
+        var provider = services.BuildServiceProvider();
 
         var monitor = new Mock<IOptionsMonitor<WebMcpOptions>>();
 
@@ -598,7 +592,6 @@ public sealed class DefaultWebMcpToolServiceTests
             provider,
             provider.GetRequiredService<IOptions<AIToolDefinitionOptions>>(),
             monitor.Object,
-            evaluator.Object,
             NullLogger<DefaultWebMcpToolService>.Instance);
     }
 }

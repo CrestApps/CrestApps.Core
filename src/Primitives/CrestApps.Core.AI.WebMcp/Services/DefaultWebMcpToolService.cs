@@ -11,17 +11,20 @@ using Microsoft.Extensions.Options;
 namespace CrestApps.Core.AI.WebMcp.Services;
 
 /// <summary>
-/// Lists and calls the AI tools a user may give to browser agents, from the same tool catalog, tool instances and
-/// per-tool permission the rest of the AI services use. A tool is given only when <see cref="IAIToolAccessGate"/> offers
-/// it to the user and <see cref="IAIToolAccessEvaluator"/> lets them pick it; a call of a tool that is not given is not
-/// found.
+/// Lists and calls the AI tools a user may give to browser agents, from the same tool catalog and tool instances the rest
+/// of the AI services use. As for the MCP server, <see cref="IAIToolAccessGate"/> alone decides at run time: a tool is
+/// listed when the gate offers it to the user, and each call runs only when the gate allows that call. A call of a tool
+/// that is not listed is not found.
 /// </summary>
+/// <remarks>
+/// The rules for picking a tool in an editor (<see cref="IAIToolAccessEvaluator"/>) do not apply here: WebMCP does not
+/// save a choice of tools, it calls them for the user, as a chat does.
+/// </remarks>
 public sealed class DefaultWebMcpToolService : IWebMcpToolService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly AIToolDefinitionOptions _toolDefinitions;
     private readonly IOptionsMonitor<WebMcpOptions> _options;
-    private readonly IAIToolAccessEvaluator _toolAccessEvaluator;
     private readonly ILogger _logger;
 
     /// <summary>
@@ -30,19 +33,16 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
     /// <param name="serviceProvider">The request services, which resolve the tools and are given to them.</param>
     /// <param name="toolDefinitions">The registered AI tool definitions.</param>
     /// <param name="options">The WebMCP options.</param>
-    /// <param name="toolAccessEvaluator">The evaluator of the per-tool permission.</param>
     /// <param name="logger">The logger.</param>
     public DefaultWebMcpToolService(
         IServiceProvider serviceProvider,
         IOptions<AIToolDefinitionOptions> toolDefinitions,
         IOptionsMonitor<WebMcpOptions> options,
-        IAIToolAccessEvaluator toolAccessEvaluator,
         ILogger<DefaultWebMcpToolService> logger)
     {
         _serviceProvider = serviceProvider;
         _toolDefinitions = toolDefinitions.Value;
         _options = options;
-        _toolAccessEvaluator = toolAccessEvaluator;
         _logger = logger;
     }
 
@@ -160,7 +160,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         foreach (var (key, definition) in _toolDefinitions.Tools)
         {
             // A tool that declares no rule would refuse every call, and a tool the gate does not offer to the user would
-            // refuse their calls, so neither is given. The evaluator can narrow the rest further.
+            // refuse their calls, so neither is given. A tool registered in code checks each call itself.
             if (!definition.IsSelectable() ||
                 definition.AccessRule is null ||
                 !definition.IsExposedToDirectClients(key, options.ExposeAllTools, namedTools))
@@ -170,8 +170,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
 
             var definitionSubject = AIToolAccessSubject.ForDefinition(definition);
 
-            if (!await IsOfferedAsync(definitionSubject, caller, cancellationToken) ||
-                !await _toolAccessEvaluator.IsAuthorizedAsync(user, key, definition))
+            if (!await IsOfferedAsync(definitionSubject, caller, cancellationToken))
             {
                 denied.Add(definitionSubject);
 
@@ -232,8 +231,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
                 continue;
             }
 
-            if (!await IsOfferedAsync(subject, caller, cancellationToken) ||
-                !await _toolAccessEvaluator.IsAuthorizedAsync(user, functionName))
+            if (!await IsOfferedAsync(subject, caller, cancellationToken))
             {
                 denied.Add(subject);
 
