@@ -372,7 +372,7 @@ internal sealed class McpToolProxyFunction : AIFunction
 - the connection must be one of the context's `McpConnectionIds`, and a tool must be one the request takes from that connection: when `McpToolNames` lists the connection, only the tools listed there; otherwise all of them, as `McpToolRegistryProvider` offers them. Prompts and resources need only the connection
 - a call of the tool that was not offered through the tool registry, for example one resolved from the service provider and invoked directly, has no selection and is refused
 - a refused call gets the same "not available" answer as a connection that does not exist, so a caller cannot find out which connections the site has
-- a tool name outside `^[a-zA-Z0-9_-]{1,64}$` (`RemoteToolText.IsValidToolName`) is never offered, so a call that names one gets the same "not available" answer
+- the tool name is an argument, not a function name of the model provider, so any name the MCP specification allows (`RemoteToolText.IsValidMcpToolName`: 1 to 128 ASCII letters, digits, `_`, `-` or `.`, such as `db.query`) can be called; a call that names anything else gets the same "not available" answer
 - a tool must be one an administrator accepted, exactly as it was accepted (see [Pinned tools](#pinned-tools))
 - a tool that needs an approval follows the approval policy of the request the tool was offered for, as the tool's own entry would: it runs when the policy lets its kind run without asking and no [approval floor](#who-may-call-a-connections-tools) applies, and each such call is logged and counted as an automatic approval. Otherwise the tool answers that the call needs a person's approval, which `mcp_invoke` cannot ask for
 

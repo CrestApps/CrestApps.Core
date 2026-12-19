@@ -68,6 +68,9 @@ public sealed class CopilotOrchestrator : IOrchestrator
         // A runtime of the host's choice, which the SDK reads from the runtime's environment once one is given.
         "COPILOT_CLI_PATH",
 
+        // The GitHub Enterprise host a deployment points Copilot at (a host name, not a credential).
+        "GH_HOST",
+
         // Network access of hosts behind a proxy or with their own certificate authority.
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -75,6 +78,9 @@ public sealed class CopilotOrchestrator : IOrchestrator
         "http_proxy",
         "https_proxy",
         "no_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NODE_USE_ENV_PROXY",
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",

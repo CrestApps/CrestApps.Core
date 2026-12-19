@@ -34,6 +34,11 @@ public static class RemoteToolText
     public const int MaxToolNameLength = 64;
 
     /// <summary>
+    /// The longest name the MCP specification allows for a tool, in characters.
+    /// </summary>
+    public const int MaxMcpToolNameLength = 128;
+
+    /// <summary>
     /// Determines whether a remote tool may be offered under a name: 1 to <see cref="MaxToolNameLength"/> ASCII letters,
     /// digits, underscores or hyphens (<c>^[a-zA-Z0-9_-]{1,64}$</c>), the names every model provider accepts. A tool
     /// under any other name would make the provider refuse the whole request, and a name of letters from other
@@ -51,6 +56,32 @@ public static class RemoteToolText
         foreach (var c in name)
         {
             if (!char.IsAsciiLetterOrDigit(c) && c != '_' && c != '-')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Determines whether a name is one the MCP specification allows for a tool: 1 to
+    /// <see cref="MaxMcpToolNameLength"/> ASCII letters, digits, underscores, hyphens or dots. It is the check for a
+    /// remote tool named in an argument, as <c>mcp_invoke</c> takes it, where the name never becomes a function name of
+    /// the model provider, so a dotted name such as <c>db.query</c> is allowed.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <returns><see langword="true"/> when the name is a valid MCP tool name.</returns>
+    public static bool IsValidMcpToolName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > MaxMcpToolNameLength)
+        {
+            return false;
+        }
+
+        foreach (var c in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_' && c != '-' && c != '.')
             {
                 return false;
             }

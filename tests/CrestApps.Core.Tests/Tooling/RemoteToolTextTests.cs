@@ -59,4 +59,23 @@ public sealed class RemoteToolTextTests
         Assert.DoesNotContain('\u2028', RemoteToolText.MarkUntrusted("one\u2028two\u2029three"));
         Assert.DoesNotContain('\u2029', RemoteToolText.LimitName("one\u2028two\u2029three"));
     }
+
+    [Theory]
+    [InlineData("search", true)]
+    [InlineData("db.query", true)]
+    [InlineData("files-read_v2", true)]
+    [InlineData("", false)]
+    [InlineData("bad name!", false)]
+    [InlineData("s\u0435arch", false)]
+    public void IsValidMcpToolName_AllowsWhatTheMcpSpecificationAllows(string name, bool expected)
+    {
+        Assert.Equal(expected, RemoteToolText.IsValidMcpToolName(name));
+    }
+
+    [Fact]
+    public void IsValidMcpToolName_RefusesANameLongerThanTheSpecificationAllows()
+    {
+        Assert.True(RemoteToolText.IsValidMcpToolName(new string('a', RemoteToolText.MaxMcpToolNameLength)));
+        Assert.False(RemoteToolText.IsValidMcpToolName(new string('a', RemoteToolText.MaxMcpToolNameLength + 1)));
+    }
 }

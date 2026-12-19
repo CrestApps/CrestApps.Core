@@ -233,7 +233,23 @@ public sealed class McpInvokeFunctionTests
     }
 
     [Fact]
-    public async Task ARemoteToolWithANameAModelProviderWouldRefuse_IsNotAvailable()
+    public async Task ARemoteToolWithADottedName_GoesOnToRun_BecauseMcpAllowsIt()
+    {
+        using var services = CreateInvocationServices(out _, out _, "db.query");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "db.query", offered), TestContext.Current.CancellationToken);
+
+        // The call passed every check and went on to connect: no transport is registered here, so connecting fails.
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.StartsWith("Failed to connect", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARemoteToolWithANameMcpDoesNotAllow_IsNotAvailable()
     {
         using var services = CreateInvocationServices(out _, out _, "bad name!");
         var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };

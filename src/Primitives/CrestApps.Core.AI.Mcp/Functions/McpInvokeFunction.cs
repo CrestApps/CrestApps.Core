@@ -294,8 +294,9 @@ internal sealed class McpInvokeFunction : AIFunction
             return McpInvokeAccess.Allowed;
         }
 
-        // A tool is offered only under a name every model provider accepts, so a call of any other name was not offered.
-        if (!RemoteToolText.IsValidToolName(id))
+        // The name is an argument, not a function name of the model provider, so any name MCP allows is accepted,
+        // dotted names included; nothing else, such as letters of other alphabets that look like another tool's name.
+        if (!RemoteToolText.IsValidMcpToolName(id))
         {
             return McpInvokeAccess.NotAvailable;
         }
