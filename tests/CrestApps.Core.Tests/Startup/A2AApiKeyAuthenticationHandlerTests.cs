@@ -16,17 +16,41 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
     private const string Key = "the-host-key";
 
     [Fact]
-    public async Task AClientWithTheKey_IsAServiceIdentity_NotASignedInPerson()
+    public async Task AClientWithTheKey_IsAVisitor_WhenTheApplicationMapsNoServiceIdentity()
     {
-        var result = await AuthenticateAsync(provider: null);
+        var (result, httpContext) = await AuthenticateAsync(provider: null);
 
         Assert.True(result.Succeeded);
 
         var caller = AIToolCaller.FromPrincipal(result.Principal);
 
-        // A key shared by every client must not pass checks that only people pass, such as RequireSignedInUser.
-        Assert.Equal(AIToolCallerTrust.Service, caller.Trust);
-        Assert.False(result.Principal.IsInRole("Editor"));
+        // A key shared by every client grants nothing by itself: no check that needs a signed-in person or an
+        // authenticated principal passes for it.
+        Assert.Equal(AIToolCallerTrust.Visitor, caller.Trust);
+        Assert.False(result.Principal.Identities.Any(identity => identity.IsAuthenticated));
+
+        // The host still knows the key was accepted.
+        Assert.True(httpContext.Items.ContainsKey(A2AApiKeyAuthenticationDefaults.KeyAcceptedItemKey));
+    }
+
+    [Fact]
+    public async Task TheHostAuthorizationHandler_LetsInARequestWithTheKey_AndNotOneWithout()
+    {
+        var (result, httpContext) = await AuthenticateAsync(provider: null);
+        var handler = new A2AHostAuthorizationHandler(new StaticMonitor<A2AHostOptions>(new A2AHostOptions
+        {
+            AuthenticationType = A2AHostAuthenticationType.ApiKey,
+            ApiKey = Key,
+        }));
+
+        var accepted = new Microsoft.AspNetCore.Authorization.AuthorizationHandlerContext([new A2AHostAuthorizationRequirement()], result.Principal, httpContext);
+        await handler.HandleAsync(accepted);
+
+        var withoutKey = new Microsoft.AspNetCore.Authorization.AuthorizationHandlerContext([new A2AHostAuthorizationRequirement()], AIToolCaller.CreateVisitorPrincipal(), new DefaultHttpContext());
+        await handler.HandleAsync(withoutKey);
+
+        Assert.True(accepted.HasSucceeded);
+        Assert.False(withoutKey.HasSucceeded);
     }
 
     [Fact]
@@ -34,7 +58,7 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
     {
         var provider = new FixedProvider(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "Editor")], "custom")));
 
-        var result = await AuthenticateAsync(provider);
+        var (result, _) = await AuthenticateAsync(provider);
 
         Assert.True(result.Succeeded);
         Assert.Equal(AIServiceIdentityKind.A2AKey, provider.Kind);
@@ -42,7 +66,7 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
         Assert.True(result.Principal.IsInRole("Editor"));
     }
 
-    private static async Task<AuthenticateResult> AuthenticateAsync(IAIServiceIdentityProvider provider)
+    private static async Task<(AuthenticateResult Result, HttpContext HttpContext)> AuthenticateAsync(IAIServiceIdentityProvider provider)
     {
         var services = new ServiceCollection();
 
@@ -51,7 +75,7 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
             services.AddSingleton(provider);
         }
 
-        using var serviceProvider = services.BuildServiceProvider();
+        var serviceProvider = services.BuildServiceProvider();
 
         var hostOptions = new A2AHostOptions
         {
@@ -73,7 +97,7 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
             new AuthenticationScheme(A2AApiKeyAuthenticationDefaults.AuthenticationScheme, null, typeof(A2AApiKeyAuthenticationHandler)),
             httpContext);
 
-        return await handler.AuthenticateAsync();
+        return (await handler.AuthenticateAsync(), httpContext);
     }
 
     private sealed class FixedProvider : IAIServiceIdentityProvider

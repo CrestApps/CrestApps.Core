@@ -118,11 +118,11 @@ public sealed class AIToolAccessGateTests
     [InlineData(Caller.Nobody, false, false)]
     [InlineData(Caller.Visitor, false, false)]
     [InlineData(Caller.SignedIn, true, true)]
-    [InlineData(Caller.Service, false, true)]
+    [InlineData(Caller.Service, false, false)]
     public async Task APolicy_IsOfferedOnlyToSignedInPeopleByDefault_AndNeverRunsForAVisitor(Caller caller, bool offeredByDefault, bool called)
     {
-        // A policy that declares nothing cannot say what a service identity may do, so it is not offered to one; a call
-        // that still comes is decided by the policy.
+        // A policy that declares nothing cannot say what a service identity may do, so it is not offered to one, and a
+        // call that still comes is refused before the policy runs: offer and call never disagree.
         var policy = new CountingPolicy();
         var (offered, allowed) = await DecideAsync(Subject(AIToolAccessRule.ForPolicy<CountingPolicy>()), caller, services => services.AddSingleton(policy));
 
@@ -244,6 +244,20 @@ public sealed class AIToolAccessGateTests
         Assert.False(rule.IsAnonymousSafe);
     }
 
+    [Fact]
+    public async Task AHostAuthorizerThatAsksTheGate_IsAskedOnce_AndDoesNotRecurse()
+    {
+#pragma warning disable CS0618 // The obsolete authorizer is what this test registers.
+        var authorizer = new GateAskingAuthorizer();
+        var subject = Subject(AIToolAccessRule.ForPermission(new RoleRequirement("Editor")));
+
+        var (_, called) = await DecideAsync(subject, Caller.Editor, services => services.AddSingleton<IAIToolCallAuthorizer>(authorizer));
+#pragma warning restore CS0618
+
+        Assert.True(called);
+        Assert.Equal(1, authorizer.Calls);
+    }
+
     private static async Task<(bool Offered, bool Called)> DecideAsync(AIToolAccessSubject subject, Caller caller, Action<IServiceCollection> configure = null)
     {
         using var provider = CreateProvider(configure);
@@ -331,6 +345,28 @@ public sealed class AIToolAccessGateTests
         public override ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(AIToolAccessDecision.Allow());
     }
+
+#pragma warning disable CS0618 // The obsolete authorizer is what a test registers.
+    private sealed class GateAskingAuthorizer : IAIToolCallAuthorizer
+    {
+        public int Calls { get; private set; }
+
+        public async ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+
+            if (Calls > 5)
+            {
+                throw new InvalidOperationException("The gate called the authorizer again from inside it.");
+            }
+
+            // A host authorizer that decorates the gate asks it about the same call.
+            var gate = context.Services.GetRequiredService<IAIToolAccessGate>();
+
+            return await gate.CanCallAsync(context.Subject, context.Caller, context.Arguments, cancellationToken);
+        }
+    }
+#pragma warning restore CS0618
 
     private sealed class CountingPolicy : IAIToolAccessPolicy
     {

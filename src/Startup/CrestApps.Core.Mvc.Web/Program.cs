@@ -345,11 +345,10 @@ app.UseWhen(context => string.Equals(context.Request.Path.Value?.TrimEnd('/'), "
             var providedKey = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? authorization["Bearer ".Length..] : authorization.StartsWith("ApiKey ", StringComparison.OrdinalIgnoreCase) ? authorization["ApiKey ".Length..] : authorization;
             if (!string.IsNullOrEmpty(settings.ApiKey) && string.Equals(providedKey, settings.ApiKey, StringComparison.Ordinal))
             {
-                // A client with the server's key is a service identity, not a signed-in person: it is offered the
-                // tools its grants allow, and none that only people may use.
+                // The key lets the client in; it grants no tools. The client is a visitor unless the application maps
+                // the key to a service identity, and it is never a signed-in person.
                 context.User = await context.RequestServices.GetKeyClientPrincipalAsync(
                     new AIServiceIdentityContext(AIServiceIdentityKind.McpKey, context.RequestServices),
-                    "mcp-api-key",
                     context.RequestAborted);
 
                 await next();

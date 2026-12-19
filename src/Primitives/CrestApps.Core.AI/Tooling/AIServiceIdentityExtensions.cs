@@ -42,23 +42,27 @@ public static class AIServiceIdentityExtensions
 
     /// <summary>
     /// Gets the principal of a client that signed in with a key, such as the key of the MCP server or of the A2A host:
-    /// the principal the service identity provider gives for the kind of work, or else a service identity named
-    /// <paramref name="defaultName"/> with no grants. Either way the client is a service identity, never a signed-in
-    /// person, so a key cannot pass a check that only people pass, such as <c>RequireSignedInUser</c>.
+    /// the principal the service identity provider gives for the kind of work, or else a visitor's principal, which is
+    /// not authenticated. A key alone grants nothing: the client is a visitor unless the application maps the key to a
+    /// service identity (for example a role an administrator chose), and it is never a signed-in person, so a key cannot
+    /// pass a check that only people pass, such as <c>RequireSignedInUser</c>.
     /// </summary>
+    /// <remarks>
+    /// Whether the key itself was accepted is the business of the endpoint that checked it, not of this principal: an
+    /// endpoint that lets only clients with the key in must remember that it accepted the key (for example in
+    /// <see cref="Microsoft.AspNetCore.Http.HttpContext.Items"/>) rather than read it from the principal.
+    /// </remarks>
     /// <param name="services">The services of the request.</param>
     /// <param name="context">The work, such as <see cref="AIServiceIdentityKind.McpKey"/> or <see cref="AIServiceIdentityKind.A2AKey"/>.</param>
-    /// <param name="defaultName">The name of the service identity when the provider gives none.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The service principal.</returns>
+    /// <returns>The service principal, or a visitor's principal.</returns>
     public static async ValueTask<ClaimsPrincipal> GetKeyClientPrincipalAsync(
         this IServiceProvider services,
         AIServiceIdentityContext context,
-        string defaultName,
         CancellationToken cancellationToken = default)
     {
         return await services.ResolveAIServiceIdentityAsync(context, cancellationToken)
-            ?? AIServiceIdentity.CreatePrincipal(string.IsNullOrWhiteSpace(defaultName) ? context.Kind.ToString() : defaultName);
+            ?? AIToolCaller.CreateVisitorPrincipal();
     }
 
     /// <summary>

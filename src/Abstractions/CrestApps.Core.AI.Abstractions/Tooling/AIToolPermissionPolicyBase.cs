@@ -10,6 +10,10 @@ namespace CrestApps.Core.AI.Tooling;
 /// <remarks>
 /// A visitor is refused before the policy runs unless <see cref="DecidesForVisitors"/> is <see langword="true"/>.
 /// Override <see cref="CanOfferAsync"/> when holding the permission on some records is enough to be offered the tool.
+/// The permission is checked with the <see cref="IAuthorizationService"/> the policy is given, not through the gate: a
+/// host that overrides <c>DefaultAIToolAccessGate.AuthorizePermissionAsync</c> to check permissions differently must
+/// override <see cref="CanOfferAsync"/> here too (or register an <see cref="IAuthorizationService"/> that decides the
+/// same way), or the two can disagree.
 /// </remarks>
 public abstract class AIToolPermissionPolicyBase : IAIToolAccessPolicy
 {

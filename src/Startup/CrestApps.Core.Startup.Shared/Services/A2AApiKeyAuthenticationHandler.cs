@@ -74,11 +74,13 @@ public sealed class A2AApiKeyAuthenticationHandler : AuthenticationHandler<A2AAp
             return AuthenticateResult.Fail("Invalid API key.");
         }
 
-        // A client with the host's key is a service identity, not a signed-in person: the application's service
-        // identity provider may give it a principal with grants, and otherwise it has none.
+        // The key lets the client in; it grants no tools. The client is a visitor unless the application's service
+        // identity provider maps the key to a service identity, and it is never a signed-in person. The host's
+        // authorization handler reads the accepted key from the request, not from the principal.
+        Context.Items[A2AApiKeyAuthenticationDefaults.KeyAcceptedItemKey] = true;
+
         var principal = await Context.RequestServices.GetKeyClientPrincipalAsync(
             new AIServiceIdentityContext(AIServiceIdentityKind.A2AKey, Context.RequestServices),
-            "a2a-api-key",
             Context.RequestAborted);
 
         var ticket = new AuthenticationTicket(principal, A2AApiKeyAuthenticationDefaults.AuthenticationScheme);

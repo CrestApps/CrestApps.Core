@@ -18,6 +18,8 @@ namespace CrestApps.Core.AI.Tooling;
 /// </remarks>
 public class DefaultAIToolAccessGate : IAIToolAccessGate
 {
+    private static readonly AsyncLocal<bool> _insideCallAuthorizer = new();
+
     private readonly Dictionary<(string Key, ClaimsPrincipal Principal, AIToolAccessRule Rule), bool> _offers = [];
     private readonly IServiceProvider _services;
     private readonly ILogger _logger;
@@ -125,12 +127,25 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
 #pragma warning disable CS0618 // IAIToolCallAuthorizer is obsolete; a host's own is still honored.
         var authorizer = services.GetService<IAIToolCallAuthorizer>();
 
-        if (authorizer is null or DefaultAIToolCallAuthorizer)
+        // An authorizer that decorates the default one, or asks the gate itself, would call back into this method: inside
+        // an authorizer's call the gate's own decision stands, so the authorizer is asked once, not forever.
+        if (authorizer is null or DefaultAIToolCallAuthorizer || _insideCallAuthorizer.Value)
         {
             return decision;
         }
 
-        var hostDecision = await authorizer.AuthorizeAsync(new AIToolAccessContext(tool, caller, arguments, services), cancellationToken);
+        AIToolAccessDecision hostDecision;
+
+        _insideCallAuthorizer.Value = true;
+
+        try
+        {
+            hostDecision = await authorizer.AuthorizeAsync(new AIToolAccessContext(tool, caller, arguments, services), cancellationToken);
+        }
+        finally
+        {
+            _insideCallAuthorizer.Value = false;
+        }
 #pragma warning restore CS0618
 
         return hostDecision?.IsAllowed == true
@@ -237,6 +252,14 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
                 return await OfferPolicyAsync(policy, new AIToolOfferContext(tool, caller, services), cancellationToken)
                     ? AIToolAccessDecision.Allow()
                     : AIToolAccessDecision.Refuse();
+            }
+
+            // A service identity is never let call what it is not offered: a policy that declares nothing offers its
+            // tool to people only, and its call check, written for people, must not open it to a service.
+            if (caller.Trust == AIToolCallerTrust.Service &&
+                !await OfferPolicyAsync(policy, new AIToolOfferContext(tool, caller, services), cancellationToken))
+            {
+                return AIToolAccessDecision.Refuse();
             }
 
             return await AuthorizePolicyAsync(policy, new AIToolAccessContext(tool, caller, arguments, services), cancellationToken);
