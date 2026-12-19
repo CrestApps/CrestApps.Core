@@ -49,15 +49,8 @@ internal static class A2AHostExtensions
                 policy.AddRequirements(new A2AHostAuthorizationRequirement());
             });
 
-        services.AddSingleton<IAgentHandler, BlazorA2AAgentHandler>();
-        services.AddSingleton<ChannelEventNotifier>();
-        services.AddSingleton<ITaskStore, InMemoryTaskStore>();
-        services.AddSingleton<IA2ARequestHandler>(services =>
-            new A2AServer(
-                services.GetRequiredService<IAgentHandler>(),
-                services.GetRequiredService<ITaskStore>(),
-                services.GetRequiredService<ChannelEventNotifier>(),
-                services.GetRequiredService<ILogger<A2AServer>>()));
+        // No client may read, list, cancel or continue the tasks of another client: the task methods are refused.
+        services.AddA2AHostRequestHandler<BlazorA2AAgentHandler>();
 
         return services;
     }

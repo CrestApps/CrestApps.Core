@@ -11,6 +11,8 @@ namespace CrestApps.Core.Startup.Shared.Services;
 
 public sealed class A2AApiKeyAuthenticationHandler : AuthenticationHandler<A2AApiKeyAuthenticationOptions>
 {
+    private static readonly string[] _keySchemes = ["Bearer ", "ApiKey "];
+
     private readonly IOptionsMonitor<A2AHostOptions> _hostOptionsMonitor;
 
     public A2AApiKeyAuthenticationHandler(
@@ -49,19 +51,18 @@ public sealed class A2AApiKeyAuthenticationHandler : AuthenticationHandler<A2AAp
             return AuthenticateResult.NoResult();
         }
 
-        string apiKey;
+        // The key is sent in the Bearer scheme, or in the ApiKey scheme the sample has always accepted. A header without
+        // a scheme, or in another one, is not read as a key.
+        string apiKey = null;
 
-        if (authHeaderValue.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        foreach (var scheme in _keySchemes)
         {
-            apiKey = authHeaderValue["Bearer ".Length..].Trim();
-        }
-        else if (authHeaderValue.StartsWith("ApiKey ", StringComparison.OrdinalIgnoreCase))
-        {
-            apiKey = authHeaderValue["ApiKey ".Length..].Trim();
-        }
-        else
-        {
-            apiKey = authHeaderValue.Trim();
+            if (authHeaderValue.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
+            {
+                apiKey = authHeaderValue[scheme.Length..].Trim();
+
+                break;
+            }
         }
 
         if (string.IsNullOrEmpty(apiKey))
@@ -90,9 +91,9 @@ public sealed class A2AApiKeyAuthenticationHandler : AuthenticationHandler<A2AAp
 
     private static bool FixedTimeEquals(string a, string b)
     {
-        var aBytes = Encoding.UTF8.GetBytes(a);
-        var bBytes = Encoding.UTF8.GetBytes(b);
-
-        return CryptographicOperations.FixedTimeEquals(aBytes, bBytes);
+        // Hashing first makes both sides the same length, so the comparison does not reveal the key's length either.
+        return CryptographicOperations.FixedTimeEquals(
+            SHA256.HashData(Encoding.UTF8.GetBytes(a)),
+            SHA256.HashData(Encoding.UTF8.GetBytes(b)));
     }
 }

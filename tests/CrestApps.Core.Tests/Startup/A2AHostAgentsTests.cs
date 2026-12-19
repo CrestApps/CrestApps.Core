@@ -72,10 +72,50 @@ public sealed class A2AHostAgentsTests
 
         Assert.False(ran);
         Assert.False(agentRan);
-        Assert.False(string.IsNullOrEmpty(text));
+
+        // The A2A client is not a model: it gets a neutral answer, not the instructions written for one.
+        Assert.Equal(A2AHostAgents.AgentNotAvailableText, text);
+        Assert.DoesNotContain("Tell the user", text, StringComparison.OrdinalIgnoreCase);
 
         var record = Assert.Single(services.GetRequiredService<RecordingAIToolAuditSink>().Records);
         Assert.Equal(AIToolAuditOutcome.Denied, record.Outcome);
+        Assert.Equal(AIToolAccessSubjectType.AgentProfile, record.SubjectType);
+        Assert.Equal("staff-agent", record.ToolName);
+        Assert.Equal(AIToolCallPath.A2A, record.Path);
+    }
+
+    /// <summary>
+    /// Verifies that a request naming an agent the caller is not offered is audited as a refused call of that agent, as
+    /// an MCP client's call of a tool it is not offered is, while a name no agent has, or no name, is not audited.
+    /// </summary>
+    /// <param name="queryAgentName">The agent the URL names.</param>
+    /// <param name="audited">Whether the request is audited.</param>
+    [Theory]
+    [InlineData("staff-agent", true)]
+    [InlineData("STAFF-AGENT", true)]
+    [InlineData("missing-agent", false)]
+    [InlineData("open-agent", false)]
+    [InlineData(null, false)]
+    public async Task ResolveTargetAsync_NamingAnAgentTheCallerIsNotOffered_IsAudited(string queryAgentName, bool audited)
+    {
+        using var services = CreateServices(new StubGate(offer: true, call: true), signedIn: false);
+
+        using var path = AIToolCallPath.Begin(AIToolCallPath.A2A);
+
+        await A2AHostAgents.ResolveTargetAsync(services, queryAgentName, null, exposeAgentsAsSkill: false, TestContext.Current.CancellationToken);
+
+        var records = services.GetRequiredService<RecordingAIToolAuditSink>().Records;
+
+        if (!audited)
+        {
+            Assert.Empty(records);
+
+            return;
+        }
+
+        var record = Assert.Single(records);
+        Assert.Equal(AIToolAuditOutcome.Denied, record.Outcome);
+        Assert.Equal("not_offered", record.Reason);
         Assert.Equal(AIToolAccessSubjectType.AgentProfile, record.SubjectType);
         Assert.Equal("staff-agent", record.ToolName);
         Assert.Equal(AIToolCallPath.A2A, record.Path);

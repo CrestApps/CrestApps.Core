@@ -1,6 +1,7 @@
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -12,6 +13,12 @@ namespace CrestApps.Core.Startup.Shared.Services;
 /// </summary>
 public static class A2AHostAgents
 {
+    /// <summary>
+    /// The answer an A2A client gets when the agent it asked for is not run for it. The client is not a model, so it is
+    /// not given the refusal written for one, and it does not learn why.
+    /// </summary>
+    public const string AgentNotAvailableText = "The requested agent is not available.";
+
     /// <summary>
     /// Gets the agents the caller of the request may call: each agent's own access rule decides, so a client is never
     /// shown, and can never reach, an agent it may not call.
@@ -41,7 +48,9 @@ public static class A2AHostAgents
     /// <summary>
     /// Finds the agent a request is for. A request that names an agent gets that agent or none: a name the caller may
     /// not call, or that no agent has, is answered as not found, never by another agent. Only a request that names no
-    /// agent gets the first agent the caller may call.
+    /// agent gets the first agent the caller may call. A request naming an agent the caller is not offered is handed to
+    /// the <see cref="IAIToolAuditSink"/> as a refused call of that agent, as an MCP client's call of a tool it is not
+    /// offered is.
     /// </summary>
     /// <param name="services">The services of the request.</param>
     /// <param name="queryAgentName">The agent the request's URL names, or <see langword="null"/>.</param>
@@ -59,7 +68,19 @@ public static class A2AHostAgents
         bool exposeAgentsAsSkill,
         CancellationToken cancellationToken)
     {
-        var profiles = await GetCallableAgentsAsync(services, cancellationToken);
+        ArgumentNullException.ThrowIfNull(services);
+
+        var profileManager = services.GetRequiredService<IAIProfileManager>();
+        var allProfiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken) ?? [];
+        var profiles = new List<AIProfile>();
+
+        foreach (var profile in allProfiles)
+        {
+            if (await services.IsAIAgentOfferedAsync(profile, cancellationToken))
+            {
+                profiles.Add(profile);
+            }
+        }
 
         // The URL names the agent of a card; the message's metadata names one when the URL does not.
         var requestedName = !exposeAgentsAsSkill && !string.IsNullOrEmpty(queryAgentName)
@@ -71,7 +92,28 @@ public static class A2AHostAgents
             return (profiles.FirstOrDefault(), null);
         }
 
-        return (profiles.FirstOrDefault(p => string.Equals(p.Name, requestedName, StringComparison.OrdinalIgnoreCase)), requestedName);
+        var target = profiles.FirstOrDefault(p => string.Equals(p.Name, requestedName, StringComparison.OrdinalIgnoreCase));
+
+        if (target is null)
+        {
+            // A name of an agent the caller is not offered is audited; a name no agent has is not.
+            var refused = allProfiles.FirstOrDefault(p => string.Equals(p.Name, requestedName, StringComparison.OrdinalIgnoreCase));
+
+            if (refused is not null)
+            {
+                await AIToolAuditor.RecordCallAsync(
+                    services,
+                    AIToolAccessSubject.ForAgentProfile(refused),
+                    AIToolCaller.From(services.GetService<IUserAccessor>()),
+                    AIToolAuditOutcome.Denied,
+                    "not_offered",
+                    arguments: null,
+                    services.GetService<ILoggerFactory>()?.CreateLogger(typeof(A2AHostAgents)),
+                    cancellationToken);
+            }
+        }
+
+        return (target, requestedName);
     }
 
     /// <summary>
@@ -84,7 +126,9 @@ public static class A2AHostAgents
     /// <param name="run">Runs the agent and returns its answer.</param>
     /// <param name="logger">The logger.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>Whether the agent ran, and its answer or why it did not run.</returns>
+    /// <returns>
+    /// Whether the agent ran, and its answer, or <see cref="AgentNotAvailableText"/> when it did not run.
+    /// </returns>
     public static async Task<(bool Ran, string Text)> RunAsync(
         IServiceProvider services,
         AIProfile agent,
@@ -101,7 +145,10 @@ public static class A2AHostAgents
 
         var result = await function.InvokeAsync(new AIFunctionArguments { Services = services }, cancellationToken);
 
-        return (agentRun.Ran, result?.ToString());
+        // The refusal the access check returns is written for a model; the A2A client gets a neutral answer.
+        return agentRun.Ran
+            ? (true, result?.ToString())
+            : (false, AgentNotAvailableText);
     }
 
     /// <summary>

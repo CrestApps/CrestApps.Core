@@ -66,7 +66,29 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
         Assert.True(result.Principal.IsInRole("Editor"));
     }
 
-    private static async Task<(AuthenticateResult Result, HttpContext HttpContext)> AuthenticateAsync(IAIServiceIdentityProvider provider)
+    /// <summary>
+    /// Verifies that the key is read only from the Bearer or ApiKey scheme: a header that sends the key without a scheme,
+    /// or in another scheme, does not authenticate the request.
+    /// </summary>
+    /// <param name="authorization">The Authorization header.</param>
+    /// <param name="succeeds">Whether the request is authenticated.</param>
+    [Theory]
+    [InlineData(Key, false)]
+    [InlineData("Basic " + Key, false)]
+    [InlineData("Token " + Key, false)]
+    [InlineData("Bearer " + Key, true)]
+    [InlineData("bearer " + Key, true)]
+    [InlineData("ApiKey " + Key, true)]
+    [InlineData("Bearer wrong-key", false)]
+    public async Task TheKey_IsReadOnlyFromTheBearerOrApiKeyScheme(string authorization, bool succeeds)
+    {
+        var (result, httpContext) = await AuthenticateAsync(provider: null, authorization);
+
+        Assert.Equal(succeeds, result.Succeeded);
+        Assert.Equal(succeeds, httpContext.Items.ContainsKey(A2AApiKeyAuthenticationDefaults.KeyAcceptedItemKey));
+    }
+
+    private static async Task<(AuthenticateResult Result, HttpContext HttpContext)> AuthenticateAsync(IAIServiceIdentityProvider provider, string authorization = "Bearer " + Key)
     {
         var services = new ServiceCollection();
 
@@ -91,7 +113,7 @@ public sealed class A2AApiKeyAuthenticationHandlerTests
 
         var httpContext = new DefaultHttpContext { RequestServices = serviceProvider };
 
-        httpContext.Request.Headers.Authorization = "Bearer " + Key;
+        httpContext.Request.Headers.Authorization = authorization;
 
         await handler.InitializeAsync(
             new AuthenticationScheme(A2AApiKeyAuthenticationDefaults.AuthenticationScheme, null, typeof(A2AApiKeyAuthenticationHandler)),
