@@ -2,10 +2,13 @@ using System.Security.Claims;
 using CrestApps.Core.AI.Handlers;
 using CrestApps.Core.AI.Memory;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tools;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
 using CrestApps.Core.Tests.Support;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -38,9 +41,13 @@ public sealed class AIMemoryPreemptiveRagHandlerTests
         Assert.False(canHandle);
     }
 
-    [Fact]
-    public async Task HandleAsync_RelevantMemoriesFound_AppendsMemoryContext()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_RelevantMemoriesFound_AppendsMemoryContext(bool searchToolOffered)
     {
+        using var services = TestToolOffers.CreateServices(searchToolOffered, SearchUserMemoriesTool.TheName);
+
         var handler = CreateHandler(
         [
             new AIMemorySearchResult
@@ -52,7 +59,8 @@ public sealed class AIMemoryPreemptiveRagHandlerTests
                 UpdatedUtc = new DateTime(2026, 3, 21, 0, 0, 0, DateTimeKind.Utc),
                 Score = 0.98f,
             },
-        ]);
+        ],
+        services: services);
 
         var context = new OrchestrationContext
         {
@@ -64,7 +72,17 @@ public sealed class AIMemoryPreemptiveRagHandlerTests
 
         var systemMessage = context.SystemMessageBuilder.ToString();
         Assert.Contains("[Retrieved User Memory]", systemMessage);
-        Assert.Contains("search_user_memories", systemMessage);
+
+        // The search tool is named only to a caller it is offered to.
+        if (searchToolOffered)
+        {
+            Assert.Contains(SearchUserMemoriesTool.TheName, systemMessage);
+        }
+        else
+        {
+            Assert.DoesNotContain(SearchUserMemoriesTool.TheName, systemMessage);
+        }
+
         Assert.Contains("Memory: preferred_name", systemMessage);
         Assert.Contains("Description: The user's preferred name.", systemMessage);
         Assert.Contains("Content: Mike", systemMessage);
@@ -74,7 +92,8 @@ public sealed class AIMemoryPreemptiveRagHandlerTests
         IEnumerable<AIMemorySearchResult> results = null,
         string userId = "user-1",
         bool enableChatInteractionMemory = true,
-        bool enablePreemptiveMemoryRetrieval = true)
+        bool enablePreemptiveMemoryRetrieval = true,
+        IServiceProvider services = null)
     {
         var memorySearchService = new Mock<IAIMemorySearchService>();
         memorySearchService
@@ -116,6 +135,7 @@ public sealed class AIMemoryPreemptiveRagHandlerTests
                         },
                     },
                     httpContextAccessor,
+                    services ?? new ServiceCollection().BuildServiceProvider(),
                     NullLogger<AIMemoryPreemptiveRagHandler>.Instance);
     }
 

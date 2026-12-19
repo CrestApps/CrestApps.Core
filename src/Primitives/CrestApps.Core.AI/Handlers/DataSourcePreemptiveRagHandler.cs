@@ -321,7 +321,9 @@ internal sealed class DataSourcePreemptiveRagHandler : IPreemptiveRagHandler
 
         var templateArguments = new Dictionary<string, object>();
 
-        if (!orchestrationContext.DisableTools)
+        // The search tool is named only when it is offered to the caller.
+        if (!orchestrationContext.DisableTools &&
+            await _serviceProvider.IsAIToolOfferedAsync(SystemToolNames.SearchDataSources))
         {
             templateArguments["searchToolName"] = SystemToolNames.SearchDataSources;
         }

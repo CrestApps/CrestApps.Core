@@ -94,7 +94,7 @@ internal sealed class RealtimeRagGuidanceHandler : IOrchestrationContextBuilderH
             ? AITemplateIds.RagToolSearchStrict
             : AITemplateIds.RagToolSearchRelaxed;
 
-        var prompt = await _templateService.RenderAsync(templateId, CreateSearchToolArguments(), cancellationToken);
+        var prompt = await _templateService.RenderAsync(templateId, await CreateSearchToolArgumentsAsync(orchestrationContext.ServiceProvider, cancellationToken), cancellationToken);
 
         if (!string.IsNullOrEmpty(prompt))
         {
@@ -108,15 +108,14 @@ internal sealed class RealtimeRagGuidanceHandler : IOrchestrationContextBuilderH
         return context.Properties.TryGetValue(RealtimeOrchestrationContextKeys.GroundingEnabled, out var value) && value is true;
     }
 
-    private static Dictionary<string, object> CreateSearchToolArguments()
+    private static async Task<Dictionary<string, object>> CreateSearchToolArgumentsAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
+        // Only the search tools offered to the caller are named.
         return new()
         {
-            ["searchToolNames"] = new[]
-            {
-                SystemToolNames.SearchDataSources,
-                SystemToolNames.SearchDocuments,
-            },
+            ["searchToolNames"] = await services.GetOfferedAIToolNamesAsync(
+                [SystemToolNames.SearchDataSources, SystemToolNames.SearchDocuments],
+                cancellationToken),
         };
     }
 }

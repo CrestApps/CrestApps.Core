@@ -1,5 +1,6 @@
 using CrestApps.Core.Security;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling;
 
@@ -32,6 +33,58 @@ public static class AIToolOfferExtensions
         }
 
         return await gate.CanOfferAsync(subject, AIToolCaller.From(services.GetService<IUserAccessor>()), cancellationToken);
+    }
+
+    /// <summary>
+    /// Determines whether a tool registered in code may be offered to the caller of the request, for code that names
+    /// the tool to the model, such as instructions that tell the model which tool searches the documents.
+    /// </summary>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="toolName">The name of the tool.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>
+    /// <see langword="true"/> when the tool is registered and may be offered; <see langword="false"/> for a tool that
+    /// is not registered, so the model is never told about a tool it does not have.
+    /// </returns>
+    public static async ValueTask<bool> IsAIToolOfferedAsync(this IServiceProvider services, string toolName, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(toolName);
+
+        var definitions = services?.GetService<IOptions<AIToolDefinitionOptions>>()?.Value;
+
+        if (definitions is null || !definitions.Tools.TryGetValue(toolName, out var definition))
+        {
+            return false;
+        }
+
+        return await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(definition), cancellationToken);
+    }
+
+    /// <summary>
+    /// Keeps the names of the tools registered in code that may be offered to the caller of the request.
+    /// </summary>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="toolNames">The names of the tools.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The names of the tools that are registered and may be offered, in their order.</returns>
+    public static async Task<string[]> GetOfferedAIToolNamesAsync(
+        this IServiceProvider services,
+        IEnumerable<string> toolNames,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(toolNames);
+
+        var offered = new List<string>();
+
+        foreach (var toolName in toolNames)
+        {
+            if (!string.IsNullOrEmpty(toolName) && await services.IsAIToolOfferedAsync(toolName, cancellationToken))
+            {
+                offered.Add(toolName);
+            }
+        }
+
+        return [.. offered];
     }
 
     /// <summary>

@@ -145,7 +145,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
         }
 
         // Configure MCP servers so Copilot can manage MCP tools natively.
-        await ConfigureMcpServersAsync(context, sessionConfig);
+        await ConfigureMcpServersAsync(context, sessionConfig, allTools);
 
         // Build client options with authentication settings.
         var clientOptions = await BuildClientOptionsAsync(context, metadata, settings);
@@ -600,10 +600,11 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// <summary>
     /// Retrieves MCP connection metadata from the connection store and configures
     /// them on the Copilot session so that Copilot can manage MCP tools natively.
+    /// Only the connections with a tool offered to the caller are named.
     /// </summary>
-    private async Task ConfigureMcpServersAsync(OrchestrationContext context, SessionConfig sessionConfig)
+    private async Task ConfigureMcpServersAsync(OrchestrationContext context, SessionConfig sessionConfig, IEnumerable<ToolRegistryEntry> offeredEntries)
     {
-        var mcpConnectionIds = context.CompletionContext.McpConnectionIds;
+        var mcpConnectionIds = GetOfferedMcpConnectionIds(context.CompletionContext.McpConnectionIds, offeredEntries);
         if (mcpConnectionIds is not { Length: > 0 })
         {
             return;
@@ -631,6 +632,28 @@ public sealed class CopilotOrchestrator : IOrchestrator
         {
             _logger.LogDebug("CopilotOrchestrator: Configured {Count} MCP connection(s): [{Connections}]", connections.Count, string.Join(", ", connections.Select(c => c.DisplayText ?? c.ItemId)));
         }
+    }
+
+    /// <summary>
+    /// Keeps the MCP connections that have a tool among the entries the tool registry offered to the caller, so the
+    /// system message never names a server the caller may use no tool of.
+    /// </summary>
+    /// <param name="connectionIds">The MCP connections of the request.</param>
+    /// <param name="offeredEntries">The tool entries offered to the caller.</param>
+    /// <returns>The connections to name, in their order.</returns>
+    internal static string[] GetOfferedMcpConnectionIds(IEnumerable<string> connectionIds, IEnumerable<ToolRegistryEntry> offeredEntries)
+    {
+        if (connectionIds is null)
+        {
+            return [];
+        }
+
+        var offered = (offeredEntries ?? [])
+            .Where(entry => entry.Source == ToolRegistryEntrySource.McpServer && !string.IsNullOrEmpty(entry.SourceId))
+            .Select(entry => entry.SourceId)
+            .ToHashSet(StringComparer.Ordinal);
+
+        return connectionIds.Where(offered.Contains).ToArray();
     }
 
     /// <summary>

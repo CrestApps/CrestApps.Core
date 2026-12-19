@@ -81,6 +81,21 @@ public sealed class CopilotOrchestratorToolAccessTests
         return services.BuildServiceProvider(validateScopes: true);
     }
 
+    [Fact]
+    public void TheSystemMessage_NamesOnlyTheMcpServersWithAToolOfferedToTheCaller()
+    {
+        // The registry left out every tool of "hidden" for this caller, so the system message must not name it.
+        var offered = new[]
+        {
+            new ToolRegistryEntry { Id = "mcp:shown:a", Name = "a", Source = ToolRegistryEntrySource.McpServer, SourceId = "shown" },
+            new ToolRegistryEntry { Id = "local", Name = "local", Source = ToolRegistryEntrySource.Local, SourceId = "hidden" },
+        };
+
+        var ids = CopilotOrchestrator.GetOfferedMcpConnectionIds(["hidden", "shown"], offered);
+
+        Assert.Equal(["shown"], ids);
+    }
+
     private static ToolRegistryEntry Entry(string name, AIToolAccessSubject subject, ToolRegistryEntrySource source = ToolRegistryEntrySource.Local)
     {
         return new ToolRegistryEntry

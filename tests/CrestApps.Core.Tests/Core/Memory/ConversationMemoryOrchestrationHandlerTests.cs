@@ -8,11 +8,14 @@ using CrestApps.Core.AI.Handlers;
 using CrestApps.Core.AI.Memory;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tools;
 using CrestApps.Core.Services;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
 using CrestApps.Core.Tests.Support;
+using CrestApps.Core.Tests.Tooling;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -232,6 +235,35 @@ public sealed class ConversationMemoryOrchestrationHandlerTests
         Assert.Equal(string.Empty, context.OrchestrationContext.SystemMessageBuilder.ToString());
     }
 
+    [Fact]
+    public async Task BuiltAsync_DoesNotNameASearchToolTheCallerIsNotOffered()
+    {
+        var handler = CreateHandler(new RecordingChatClient("A summary."), toolsOffered: false);
+        var (context, _) = CreateContext(CreateProfile(), messageCount: 13, window: 4);
+        using var scope = AIInvocationScope.Begin();
+
+        await handler.BuiltAsync(context, TestContext.Current.CancellationToken);
+
+        var systemMessage = context.OrchestrationContext.SystemMessageBuilder.ToString();
+        Assert.Contains("summary=A summary.", systemMessage);
+        Assert.DoesNotContain(SearchConversationTool.TheName, systemMessage);
+    }
+
+    [Fact]
+    public async Task BuiltAsync_PastConversations_AreNotDescribedWhenTheCallerIsOfferedNeitherTool()
+    {
+        var handler = CreateHandler(new RecordingChatClient("unused"), userId: "user-1", toolsOffered: false);
+        var (context, _) = CreateContext(CreateProfile(sessionMemory: false, pastConversations: true), messageCount: 1, window: 10);
+        using var scope = AIInvocationScope.Begin();
+
+        await handler.BuiltAsync(context, TestContext.Current.CancellationToken);
+
+        var systemMessage = context.OrchestrationContext.SystemMessageBuilder.ToString();
+        Assert.DoesNotContain("[PAST]", systemMessage);
+        Assert.DoesNotContain(SearchPastConversationsTool.TheName, systemMessage);
+        Assert.DoesNotContain(ListRecentConversationsTool.TheName, systemMessage);
+    }
+
     private static AIProfile CreateProfile(bool sessionMemory = true, bool pastConversations = false)
     {
         var profile = new AIProfile { ItemId = "profile-1" };
@@ -277,7 +309,8 @@ public sealed class ConversationMemoryOrchestrationHandlerTests
     private static ConversationMemoryOrchestrationHandler CreateHandler(
         RecordingChatClient chatClient,
         string userId = "user-1",
-        ICatalogManager<ChatInteraction> interactionManager = null)
+        ICatalogManager<ChatInteraction> interactionManager = null,
+        bool toolsOffered = true)
     {
         var deploymentManager = new Mock<IAIDeploymentManager>();
         deploymentManager
@@ -290,6 +323,24 @@ public sealed class ConversationMemoryOrchestrationHandlerTests
             .Returns(new ValueTask<IChatClient>(chatClient));
 
         var services = new ServiceCollection();
+
+        // The memory tools, offered or not to the caller, as a host that guards them would declare.
+        services.AddTestCaller(signedIn: true);
+        services.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+
+        foreach (var toolName in new[] { SearchConversationTool.TheName, SearchPastConversationsTool.TheName, ListRecentConversationsTool.TheName })
+        {
+            var tool = services.AddCoreAITool<AccessRuleTestTool>(toolName);
+
+            if (toolsOffered)
+            {
+                tool.AnonymousSafe();
+            }
+            else
+            {
+                tool.RequirePermission(new AssertionRequirement(_ => false));
+            }
+        }
 
         if (interactionManager is not null)
         {
@@ -341,7 +392,10 @@ public sealed class ConversationMemoryOrchestrationHandlerTests
 
             if (id == MemoryConstants.TemplateIds.PastConversationsAvailability)
             {
-                return Task.FromResult("[PAST]");
+                arguments.TryGetValue("searchToolName", out var search);
+                arguments.TryGetValue("listToolName", out var list);
+
+                return Task.FromResult($"[PAST] search={search} list={list}");
             }
 
             return Task.FromResult("SUMMARIZE");
