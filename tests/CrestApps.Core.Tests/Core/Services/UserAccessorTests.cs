@@ -119,6 +119,83 @@ public sealed class UserAccessorTests
         Assert.Null(accessor.User);
     }
 
+    [Fact]
+    public void BeginScope_WinsOverTheRequestPrincipal_AndRestoresItWhenDisposed()
+    {
+        var requestUser = CreatePrincipal("staff");
+        var service = CreatePrincipal("service");
+        var accessor = new UserAccessor(CreateHttpContextAccessor(requestUser));
+
+        using (accessor.BeginScope(service))
+        {
+            Assert.Same(service, accessor.User);
+        }
+
+        Assert.Same(requestUser, accessor.User);
+    }
+
+    [Fact]
+    public void BeginScope_WithNoPrincipal_IsAVisitor_NotTheRequestPrincipal()
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")));
+
+        using (accessor.BeginScope(null))
+        {
+            Assert.NotNull(accessor.User);
+            Assert.False(accessor.User.Identity?.IsAuthenticated ?? false);
+        }
+
+        Assert.Equal("staff", accessor.User?.Identity?.Name);
+    }
+
+    [Fact]
+    public void BeginScope_LeavesTheAssignedPrincipalUntouched_AndNests()
+    {
+        var hubUser = CreatePrincipal("hub");
+        var outer = CreatePrincipal("outer");
+        var inner = CreatePrincipal("inner");
+        var accessor = new UserAccessor(new HttpContextAccessor());
+
+        accessor.User = hubUser;
+
+        using (accessor.BeginScope(outer))
+        {
+            using (accessor.BeginScope(inner))
+            {
+                Assert.Same(inner, accessor.User);
+            }
+
+            Assert.Same(outer, accessor.User);
+        }
+
+        Assert.Same(hubUser, accessor.User);
+    }
+
+    [Fact]
+    public async Task BeginScope_DoesNotLeakIntoAFlowThatStartedBeforeIt()
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")));
+        var started = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+
+        var other = Task.Run(async () =>
+        {
+            started.SetResult();
+            await release.Task;
+
+            return accessor.User;
+        }, TestContext.Current.CancellationToken);
+
+        await started.Task;
+
+        using (accessor.BeginScope(CreatePrincipal("service")))
+        {
+            release.SetResult();
+
+            Assert.Equal("staff", (await other)?.Identity?.Name);
+        }
+    }
+
     private static async Task<ClaimsPrincipal> AssignAndObserveAsync(UserAccessor accessor, ClaimsPrincipal user)
     {
         accessor.User = user;

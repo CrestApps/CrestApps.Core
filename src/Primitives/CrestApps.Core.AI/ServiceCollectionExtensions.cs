@@ -139,6 +139,7 @@ public static class ServiceCollectionExtensions
 
         services.AddOptions();
         services.TryAddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+        services.TryAddScoped<IAIServiceIdentityProvider, DefaultAIServiceIdentityProvider>();
 #pragma warning disable CS0618 // IAIToolCallAuthorizer is obsolete; the default hands each call to the gate.
         services.TryAddSingleton<IAIToolCallAuthorizer, DefaultAIToolCallAuthorizer>();
 #pragma warning restore CS0618
@@ -1128,6 +1129,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ITextTokenizer, LuceneTextTokenizer>();
 
         services.TryAddScoped<IAIToolAccessEvaluator, DefaultAIToolAccessEvaluator>();
+        services.TryAddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+        services.TryAddScoped<IAIServiceIdentityProvider, DefaultAIServiceIdentityProvider>();
         services.TryAddScoped<PreemptiveSearchQueryProvider>();
 
         services.AddPromotSecurityLayer();

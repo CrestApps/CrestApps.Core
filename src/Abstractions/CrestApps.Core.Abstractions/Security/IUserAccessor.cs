@@ -15,12 +15,29 @@ namespace CrestApps.Core.Security;
 public interface IUserAccessor
 {
     /// <summary>
-    /// Gets or sets the principal that owns the current operation, or <see langword="null"/> when the operation did
-    /// not originate from a caller. A <see langword="null"/> principal indicates a trusted server-side invocation,
-    /// such as a background task, rather than an unauthenticated caller. An unauthenticated caller is represented
-    /// by a <see cref="ClaimsPrincipal"/> whose identity is not authenticated. An AI tool that declares the permission
-    /// or the policy its caller needs does not run for a <see langword="null"/> principal. For an unauthenticated
-    /// caller, the application's authorization service decides about a permission, and a policy refuses.
+    /// Gets or sets the principal that owns the current operation, or <see langword="null"/> when the operation names
+    /// nobody. A <see langword="null"/> principal is not trusted: the AI tool gate treats it as a visitor who is not
+    /// signed in, the same as a principal whose identity is not authenticated. Background work that acts as someone
+    /// runs in a scope that names them (see <see cref="BeginScope"/>).
     /// </summary>
     ClaimsPrincipal User { get; set; }
+
+    /// <summary>
+    /// Makes a principal the owner of the current asynchronous flow until the returned scope is disposed, and then
+    /// restores the principal that owned it before. Background work, such as post-session tasks, uses it to run as the
+    /// identity it was given, and never as whoever started it, such as a staff member whose request triggered it.
+    /// </summary>
+    /// <param name="user">
+    /// The principal, or <see langword="null"/> for a visitor: a principal that is not authenticated, so the scope does
+    /// not fall back to the principal of the current HTTP request.
+    /// </param>
+    /// <returns>The scope. Dispose it to restore the earlier principal.</returns>
+    IDisposable BeginScope(ClaimsPrincipal user)
+    {
+        var previous = User;
+
+        User = user ?? new ClaimsPrincipal(new ClaimsIdentity());
+
+        return new UserAccessorScope(this, previous);
+    }
 }

@@ -120,13 +120,13 @@ public sealed class DefaultToolMaterializerTests
     }
 
     [Fact]
-    public async Task MaterializeAsync_WithEnforcementButNullUser_KeepsEveryTool()
+    public async Task MaterializeAsync_WithEnforcementAndNullUser_ChecksTheToolsAsAVisitors()
     {
+        // A null principal names nobody, so nothing is trusted: the tools are checked as they are for a visitor.
         var evaluator = new RecordingToolAccessEvaluator { DenyAll = true };
-        var listable = new TestAIFunction("listable-tool");
         IReadOnlyList<ToolRegistryEntry> entries =
         [
-            CreateEntry("listable", "listable", ToolRegistryEntrySource.Local, listable),
+            CreateEntry("listable", "listable", ToolRegistryEntrySource.Local, new TestAIFunction("listable-tool")),
         ];
 
         var result = await CreateMaterializer(
@@ -137,8 +137,8 @@ public sealed class DefaultToolMaterializerTests
                 new ToolMaterializationOptions { EnforceListableAccess = true, User = null },
                 TestContext.Current.CancellationToken);
 
-        Assert.Empty(evaluator.ToolNames);
-        Assert.Equal([listable], result.Tools);
+        Assert.Equal(["listable"], evaluator.ToolNames);
+        Assert.Empty(result.Tools);
     }
 
     [Fact]

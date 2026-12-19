@@ -1,9 +1,11 @@
+using System.Security.Claims;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Chat.Services;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using CrestApps.Core.Templates.Parsing;
 using CrestApps.Core.Templates.Services;
 using CrestApps.Core.Tests.Tooling;
@@ -371,6 +373,132 @@ public sealed class PostSessionProcessingServiceTests
         await postSession.ProcessAsync(profile, CreateSession(), CreatePrompts(), TestContext.Current.CancellationToken);
 
         Assert.Equal(runs, provider.GetRequiredService<AccessRuleTestTool>().CallCount);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_DoesNotRunAsTheStaffMemberWhoseRequestStartedIt()
+    {
+        // A staff member who closes the conversation or asks for it to be analyzed again must not lend their access to
+        // tasks that read what a customer wrote: without a service identity the tasks run as a visitor.
+        var runs = await RunPostSessionToolAsync(
+            tool => tool.RequirePermission(new DenyAnonymousAuthorizationRequirement()),
+            signedIn: true,
+            servicePrincipal: null);
+
+        Assert.Equal(0, runs.Count);
+        Assert.Null(runs.Context);
+    }
+
+    [Theory]
+    [InlineData("Analyst", 1)]
+    [InlineData("Other", 0)]
+    public async Task ProcessAsync_RunsAsTheServiceIdentity_AndFollowsItsGrants(string role, int expectedRuns)
+    {
+        var runs = await RunPostSessionToolAsync(
+            tool => tool.RequirePermission(new RolesAuthorizationRequirement(["Analyst"])),
+            signedIn: true,
+            servicePrincipal: AIServiceIdentity.CreatePrincipal("PostSession", [new Claim(ClaimTypes.Role, role)]));
+
+        Assert.Equal(expectedRuns, runs.Count);
+        Assert.NotNull(runs.Context);
+        Assert.Equal(AIServiceIdentityKind.PostSession, runs.Context.Kind);
+        Assert.Equal("test-session-id", runs.Context.SessionId);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_AServiceIdentity_IsNotASignedInPerson()
+    {
+        var runs = await RunPostSessionToolAsync(
+            tool => tool.RequireSignedInUser(),
+            signedIn: true,
+            servicePrincipal: new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "bot")], "custom")));
+
+        Assert.Equal(0, runs.Count);
+    }
+
+    private static async Task<(int Count, AIServiceIdentityContext Context)> RunPostSessionToolAsync(
+        Action<AIToolBuilder<AccessRuleTestTool>> declare,
+        bool? signedIn,
+        ClaimsPrincipal servicePrincipal)
+    {
+        var profile = CreateProfile();
+        profile.AlterSettings<AIProfilePostSessionSettings>(s =>
+        {
+            s.EnablePostSessionProcessing = true;
+            s.PostSessionTasks =
+            [
+                new PostSessionTask
+                {
+                    Name = "summary",
+                    Type = PostSessionTaskType.Semantic,
+                    Instructions = "Summarize the conversation.",
+                    ToolNames = [AccessRuleTestTool.TheName],
+                },
+            ];
+        });
+
+        var services = new ServiceCollection();
+
+        services.AddTestCaller(signedIn);
+
+        var identityProvider = new RecordingServiceIdentityProvider(servicePrincipal);
+
+        if (servicePrincipal is not null)
+        {
+            services.AddSingleton<IAIServiceIdentityProvider>(identityProvider);
+        }
+
+        declare(services.AddCoreAITool<AccessRuleTestTool>(AccessRuleTestTool.TheName));
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var entry = CreateToolEntry(AccessRuleTestTool.TheName, scope.ServiceProvider.GetRequiredKeyedService<AITool>(AccessRuleTestTool.TheName));
+        var toolRegistry = new Mock<IToolRegistry>();
+        toolRegistry
+            .Setup(registry => registry.GetAllAsync(It.IsAny<AICompletionContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([entry]);
+
+        var chatClient = new Mock<IChatClient>();
+        chatClient
+            .SetupSequence(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("call-1", AccessRuleTestTool.TheName)])))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant, "{\"tasks\":[{\"name\":\"summary\",\"value\":\"Done.\"}]}")));
+
+        var templateService = new Mock<ITemplateService>();
+        templateService
+            .Setup(service => service.RenderAsync(It.IsAny<string>(), It.IsAny<IDictionary<string, object>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("Rendered prompt");
+
+        var postSession = CreateService(chatClient.Object, toolRegistry.Object, templateService.Object, scope.ServiceProvider);
+        var userAccessor = scope.ServiceProvider.GetRequiredService<IUserAccessor>();
+        var staffMember = userAccessor.User;
+
+        await postSession.ProcessAsync(profile, CreateSession(), CreatePrompts(), TestContext.Current.CancellationToken);
+
+        // The scope ends with the work, so the request that started it finds its own caller again.
+        Assert.Same(staffMember, userAccessor.User);
+
+        return (provider.GetRequiredService<AccessRuleTestTool>().CallCount, identityProvider.Context);
+    }
+
+    private sealed class RecordingServiceIdentityProvider : IAIServiceIdentityProvider
+    {
+        private readonly ClaimsPrincipal _principal;
+
+        public RecordingServiceIdentityProvider(ClaimsPrincipal principal)
+        {
+            _principal = principal;
+        }
+
+        public AIServiceIdentityContext Context { get; private set; }
+
+        public ValueTask<ClaimsPrincipal> GetPrincipalAsync(AIServiceIdentityContext context, CancellationToken cancellationToken = default)
+        {
+            Context = context;
+
+            return ValueTask.FromResult(_principal);
+        }
     }
 
     [Fact]

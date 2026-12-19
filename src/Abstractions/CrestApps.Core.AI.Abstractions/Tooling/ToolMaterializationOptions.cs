@@ -23,8 +23,8 @@ public sealed class ToolMaterializationOptions
 
     /// <summary>
     /// Gets the principal to authorize when <see cref="EnforceListableAccess"/> is <see langword="true"/>.
-    /// A <see langword="null"/> principal means there is no caller (e.g., a background task), so the
-    /// request is treated as trusted server-side and no check is applied.
+    /// A <see langword="null"/> principal names nobody, so the tools are checked as they are for a visitor: no request
+    /// is trusted because it names no caller.
     /// </summary>
     public ClaimsPrincipal User { get; init; }
 

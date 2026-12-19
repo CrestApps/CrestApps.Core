@@ -51,9 +51,8 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
             return new ToolMaterializationResult();
         }
 
-        // A null principal means there is no caller at all (such as a background task), so the request is
-        // treated as a trusted server-side invocation and the check is skipped.
-        var enforceAccess = options.EnforceListableAccess && options.User is not null;
+        // A null principal names nobody, so it is checked as a visitor's: nothing is trusted implicitly.
+        var enforceAccess = options.EnforceListableAccess;
 
         var addedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tools = new List<AITool>(entries.Count);
