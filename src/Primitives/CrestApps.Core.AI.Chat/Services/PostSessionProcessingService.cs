@@ -418,7 +418,9 @@ public sealed class PostSessionProcessingService
         // The tasks read what the customer wrote, so they run as the identity the host gives post-session work, or as a
         // visitor: never as whoever closed the conversation or asked for it to be analyzed again. The tools are offered
         // and called for that identity.
-        using var callerScope = await _serviceProvider.BeginAIServiceIdentityScopeAsync(
+        // The scope is begun here, in this method's own frame: a caller set inside an async helper would be undone when
+        // the helper returned.
+        var servicePrincipal = await _serviceProvider.ResolveAIServiceIdentityAsync(
             new AIServiceIdentityContext(AIServiceIdentityKind.PostSession, _serviceProvider)
             {
                 ProfileId = profile.ItemId,
@@ -426,6 +428,7 @@ public sealed class PostSessionProcessingService
                 SessionId = session.SessionId,
             },
             cancellationToken);
+        using var callerScope = _serviceProvider.BeginAIServiceIdentityScope(servicePrincipal);
 
         var tools = await ResolveToolsAsync(session.SessionId, settings.ToolNames, settings.ToolInstanceNames, tasksToProcess);
 

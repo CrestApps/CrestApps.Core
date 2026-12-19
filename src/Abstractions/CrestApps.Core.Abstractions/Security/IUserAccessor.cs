@@ -32,6 +32,21 @@ public interface IUserAccessor
     /// not fall back to the principal of the current HTTP request.
     /// </param>
     /// <returns>The scope. Dispose it to restore the earlier principal.</returns>
+    /// <remarks>
+    /// <para>
+    /// Begin the scope in the method that runs the work, not inside an <see langword="async"/> helper: the default
+    /// <c>UserAccessor</c> keeps the principal in an <see cref="System.Threading.AsyncLocal{T}"/>, and a value set
+    /// inside an <see langword="async"/> method is undone when that method returns.
+    /// </para>
+    /// <para>
+    /// The default implementation of this method writes through the <see cref="User"/> setter and puts the earlier
+    /// principal back on dispose. That is only as isolated as the setter: an accessor that keeps the principal in a
+    /// singleton field or in <c>HttpContext.User</c> shows it to concurrent work for the length of the scope, and work
+    /// started inside the scope, such as a <c>Task.Run</c>, may still see it after the scope is disposed. An accessor that
+    /// is used for background work overrides this method and keeps the principal per asynchronous flow, as
+    /// <c>UserAccessor</c> does.
+    /// </para>
+    /// </remarks>
     IDisposable BeginScope(ClaimsPrincipal user)
     {
         var previous = User;

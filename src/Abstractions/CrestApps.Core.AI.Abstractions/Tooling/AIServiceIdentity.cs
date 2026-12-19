@@ -26,8 +26,10 @@ public static class AIServiceIdentity
     public const string ClaimType = "crestapps:ai_service_identity";
 
     /// <summary>
-    /// Determines whether a principal is a service identity: one of its identities has the
-    /// <see cref="AuthenticationType"/> authentication type, or carries a <see cref="ClaimType"/> claim.
+    /// Determines whether a principal is a service identity: one of its identities is authenticated, has the
+    /// <see cref="AuthenticationType"/> authentication type and carries a <see cref="ClaimType"/> claim, as the
+    /// identities <see cref="CreatePrincipal"/> and <see cref="EnsureServicePrincipal"/> make. The claim on any other
+    /// identity, such as one mapped from an external token, is ignored, so it cannot be used to pass as a service.
     /// </summary>
     /// <param name="principal">The principal.</param>
     /// <returns><see langword="true"/> when the principal is a service identity.</returns>
@@ -40,7 +42,8 @@ public static class AIServiceIdentity
 
         foreach (var identity in principal.Identities)
         {
-            if (string.Equals(identity.AuthenticationType, AuthenticationType, StringComparison.Ordinal) ||
+            if (identity.IsAuthenticated &&
+                string.Equals(identity.AuthenticationType, AuthenticationType, StringComparison.Ordinal) &&
                 identity.HasClaim(claim => string.Equals(claim.Type, ClaimType, StringComparison.Ordinal)))
             {
                 return true;

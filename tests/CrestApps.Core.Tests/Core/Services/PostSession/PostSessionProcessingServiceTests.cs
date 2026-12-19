@@ -6,10 +6,12 @@ using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
+using CrestApps.Core.Services;
 using CrestApps.Core.Templates.Parsing;
 using CrestApps.Core.Templates.Services;
 using CrestApps.Core.Tests.Tooling;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -383,7 +385,7 @@ public sealed class PostSessionProcessingServiceTests
         // A staff member who closes the conversation or asks for it to be analyzed again must not lend their access to
         // tasks that read what a customer wrote: without a service identity the tasks run as a visitor.
         var runs = await RunPostSessionToolAsync(
-            tool => tool.RequirePermission(new DenyAnonymousAuthorizationRequirement()),
+            tool => tool.RequirePermission(new RolesAuthorizationRequirement(["Analyst"])),
             signedIn: true,
             servicePrincipal: null);
 
@@ -442,6 +444,17 @@ public sealed class PostSessionProcessingServiceTests
         var services = new ServiceCollection();
 
         services.AddTestCaller(signedIn);
+
+        // The real accessor, with the staff member as the user of the HTTP request that started the work. The staff
+        // member is an Analyst, so a task that ran as them would pass every role check of these tests.
+        var httpContextAccessor = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
+
+        if (signedIn == true)
+        {
+            httpContextAccessor.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "staff"), new Claim(ClaimTypes.Role, "Analyst")], "test"));
+        }
+
+        services.AddSingleton<IUserAccessor>(new UserAccessor(httpContextAccessor));
 
         var identityProvider = new RecordingServiceIdentityProvider(servicePrincipal);
 
