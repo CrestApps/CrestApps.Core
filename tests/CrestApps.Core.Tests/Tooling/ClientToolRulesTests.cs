@@ -147,7 +147,7 @@ public sealed class ClientToolRulesTests
         var instances = new Moq.Mock<INamedCatalog<AIToolInstance>>();
         instances
             .Setup(catalog => catalog.GetAllAsync(Moq.It.IsAny<CancellationToken>()))
-            .ReturnsAsync([new AIToolInstance { ItemId = "instance-1", Name = "docs", Source = "test" }]);
+            .Returns(new ValueTask<IReadOnlyCollection<AIToolInstance>>([new AIToolInstance { ItemId = "instance-1", Name = "docs", Source = "test" }]));
 
         var registry = new DefaultToolRegistry(
             [new ClientToolRegistryProvider()],
