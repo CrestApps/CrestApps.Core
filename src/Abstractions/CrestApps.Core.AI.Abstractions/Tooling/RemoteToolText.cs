@@ -32,6 +32,29 @@ public static class RemoteToolText
     /// </summary>
     /// <param name="text">The description.</param>
     /// <returns>The marked description, or <see langword="null"/> when there is none.</returns>
+    /// <summary>
+    /// The longest remote name or URI put in a prompt, in characters.
+    /// </summary>
+    public const int MaxNameLength = 256;
+
+    /// <summary>
+    /// Cuts a name or URI a remote server gives to <see cref="MaxNameLength"/> characters and puts it on one line, so it
+    /// cannot carry a paragraph of instructions into a prompt.
+    /// </summary>
+    /// <param name="name">The name or URI.</param>
+    /// <returns>The cut name, or the value itself when it is <see langword="null"/> or empty.</returns>
+    public static string LimitName(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return name;
+        }
+
+        var cut = name.Length <= MaxNameLength ? name : string.Concat(name.AsSpan(0, MaxNameLength - 1), "…");
+
+        return cut.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+    }
+
     public static string MarkUntrusted(string text)
     {
         var limited = Limit(text);

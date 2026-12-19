@@ -404,17 +404,23 @@ A connection says who may call its remote tools, what they do and whether each c
 
 ### Pinned tools
 
-Only the remote tools an administrator accepted, exactly as they were accepted, are offered. `McpConnectionToolPins` (in `Properties`) keeps a SHA-256 hash of each accepted tool's name, description and input schema. A tool whose hash differs, or that is new, is not offered (to the model, to `mcp_invoke`) until it is accepted, and each listing logs it at Warning. This stops a server from rewriting a tool after it was approved.
+Only the remote tools an administrator accepted, exactly as they were accepted, are offered. `McpConnectionToolPins` (in `Properties`) keeps a SHA-256 hash of each accepted tool's name, description and input schema (each field length-prefixed, the schema with its keys sorted, see `McpToolPinning`). A pin covers what the server says about a tool, not what it does: a server that changes a tool's behavior behind an unchanged name, description and schema is not detected. A tool whose hash differs, or that is new, is not offered (to the model, to `mcp_invoke`) until it is accepted, and each listing logs it at Warning. This stops a server from rewriting a tool after it was approved.
 
 `IMcpToolPinService`:
 
 | Method | Purpose |
 | --- | --- |
 | `GetAcceptedToolsAsync(connection, capabilities)` | The tools that may be offered |
-| `GetChanges(connection, capabilities)` | Each tool as `Accepted`, `New`, `Changed` or `Removed`, for an editor |
-| `AcceptToolsAsync(connection, tools)` | Accept the given tools as they are now, and save the connection |
+| `GetChanges(connection, capabilities)` | Each tool as `Accepted`, `New`, `Changed` or `Removed`, with its hash, for an editor |
+| `AcceptChangesAsync(connection, changes)` | Accept the changes the administrator reviewed, by the hashes they were shown; a `Removed` change unpins its tool |
+| `AcceptToolsAsync(connection, tools)` | Accept the given tools as they are now (for an editor that pins what it showed when the connection is saved) |
+| `RevokeToolsAsync(connection, names)` | Unpin tools |
 
-A connection that has no pins yet (saved before pinning existed, or saved without accepting its tools) gets the tools of its first successful listing pinned, logged at Information. Refusing every tool of every existing connection would break every site on upgrade, and pinning what the server lists now still stops any later change. An editor should call `AcceptToolsAsync` when an administrator saves a connection after reviewing its tools.
+Accepting merges: the pins of tools a call does not name are kept. A tool that changed between the review and the acceptance stays hidden, because the reviewed hash no longer matches.
+
+A connection created from now on starts with an empty set of pins (the MCP connection catalog handler adds it when the connection is created), so it offers no tool until an administrator accepts its tools. The marker comes from the catalog manager's handlers: a host that writes connections straight to `ICatalog<McpConnection>` (as the sample hosts do) puts an empty `McpConnectionToolPins` on a new connection itself, or the connection is treated as one stored before pinning. Only a connection stored before pinning existed has no pins at all; its tools ran unpinned until now, so its first successful listing is pinned and logged at Warning for an administrator to review. Refusing every tool of every existing connection would break every site on upgrade, and pinning what the server lists now still stops any later change.
+
+`IMcpMetadataPromptGenerator` describes only what it is given: filter each connection's capabilities with `IMcpToolPinService.GetOfferedCapabilitiesAsync` first.
 
 Remote descriptions are cut to 1,024 characters (`RemoteToolText.MaxDescriptionLength`) before they reach a model, and the MCP capabilities prompt marks each as untrusted data from the remote server.
 

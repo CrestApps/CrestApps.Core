@@ -56,15 +56,15 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
                 return [];
             }
 
+            // Only a connection stored before tools were pinned has no pins at all: a connection created since starts
+            // with an empty set. Its tools ran unpinned until now, so what it lists now is pinned, and an administrator
+            // should review it.
             await AcceptToolsAsync(connection, tools, cancellationToken);
 
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation(
-                    "The {Count} tool(s) of MCP connection '{ConnectionId}' were pinned on their first listing. A tool that changes or appears later is not offered until it is accepted.",
-                    tools.Count,
-                    connection.ItemId);
-            }
+            _logger.LogWarning(
+                "The {Count} tool(s) of MCP connection '{ConnectionId}', stored before remote tools were pinned, were pinned on their first listing. Review them; a tool that changes or appears later is not offered until it is accepted.",
+                tools.Count,
+                connection.ItemId);
 
             return tools;
         }
@@ -128,14 +128,14 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
                     ? McpToolPinState.Accepted
                     : McpToolPinState.Changed;
 
-            changes.Add(new McpToolPinChange(tool.Name, state, tool));
+            changes.Add(new McpToolPinChange(tool.Name, state, tool, McpToolPinning.ComputeHash(tool)));
         }
 
         foreach (var name in pinned.Keys)
         {
             if (!seen.Contains(name))
             {
-                changes.Add(new McpToolPinChange(name, McpToolPinState.Removed, null));
+                changes.Add(new McpToolPinChange(name, McpToolPinState.Removed, null, null));
             }
         }
 
@@ -143,23 +143,82 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     }
 
     /// <inheritdoc />
-    public async Task AcceptToolsAsync(McpConnection connection, IEnumerable<McpServerCapability> tools, CancellationToken cancellationToken = default)
+    public Task AcceptChangesAsync(McpConnection connection, IEnumerable<McpToolPinChange> changes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(changes);
+
+        return UpdatePinsAsync(connection, pins =>
+        {
+            foreach (var change in changes)
+            {
+                if (string.IsNullOrEmpty(change?.Name))
+                {
+                    continue;
+                }
+
+                if (change.State == McpToolPinState.Removed || string.IsNullOrEmpty(change.Hash))
+                {
+                    pins.Remove(change.Name);
+                }
+                else
+                {
+                    // The hash the administrator was shown, not the tool as it is now: a tool that changed since the
+                    // review stays hidden.
+                    pins[change.Name] = change.Hash;
+                }
+            }
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task AcceptToolsAsync(McpConnection connection, IEnumerable<McpServerCapability> tools, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(tools);
 
+        return UpdatePinsAsync(connection, pins =>
+        {
+            foreach (var tool in tools)
+            {
+                if (!string.IsNullOrEmpty(tool?.Name))
+                {
+                    pins[tool.Name] = McpToolPinning.ComputeHash(tool);
+                }
+            }
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task RevokeToolsAsync(McpConnection connection, IEnumerable<string> toolNames, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(toolNames);
+
+        return UpdatePinsAsync(connection, pins =>
+        {
+            foreach (var name in toolNames)
+            {
+                if (!string.IsNullOrEmpty(name))
+                {
+                    pins.Remove(name);
+                }
+            }
+        }, cancellationToken);
+    }
+
+    private async Task UpdatePinsAsync(McpConnection connection, Action<Dictionary<string, string>> update, CancellationToken cancellationToken)
+    {
+        connection.TryGet<McpConnectionToolPins>(out var existing);
+
+        // The pins of tools a change does not name are kept: accepting one tool never unpins another.
         var pins = new McpConnectionToolPins
         {
+            Tools = new Dictionary<string, string>(existing?.Tools ?? new Dictionary<string, string>(), StringComparer.Ordinal),
             AcceptedUtc = _timeProvider.GetUtcNow().UtcDateTime,
         };
 
-        foreach (var tool in tools)
-        {
-            if (!string.IsNullOrEmpty(tool?.Name))
-            {
-                pins.Tools[tool.Name] = McpToolPinning.ComputeHash(tool);
-            }
-        }
+        update(pins.Tools);
 
         connection.Put(pins);
 

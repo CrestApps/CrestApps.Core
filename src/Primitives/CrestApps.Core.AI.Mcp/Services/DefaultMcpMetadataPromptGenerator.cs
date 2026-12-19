@@ -59,7 +59,7 @@ public sealed class DefaultMcpMetadataPromptGenerator : IMcpMetadataPromptGenera
 
             builder.AppendLine();
             builder.Append("## Server: ");
-            builder.AppendLine(server.ConnectionDisplayText ?? server.ConnectionId);
+            builder.AppendLine(RemoteToolText.LimitName(server.ConnectionDisplayText ?? server.ConnectionId));
             builder.Append("  clientId: ");
             builder.AppendLine(server.ConnectionId);
 
@@ -70,7 +70,7 @@ public sealed class DefaultMcpMetadataPromptGenerator : IMcpMetadataPromptGenera
                 foreach (var tool in server.Tools.OrderBy(t => t.Name))
                 {
                     builder.Append("    - ");
-                    builder.Append(tool.Name);
+                    builder.Append(RemoteToolText.LimitName(tool.Name));
 
                     if (RemoteToolText.MarkUntrusted(tool.Description) is { } toolDescription)
                     {
@@ -94,7 +94,7 @@ public sealed class DefaultMcpMetadataPromptGenerator : IMcpMetadataPromptGenera
                 foreach (var prompt in server.Prompts.OrderBy(p => p.Name))
                 {
                     builder.Append("    - ");
-                    builder.Append(prompt.Name);
+                    builder.Append(RemoteToolText.LimitName(prompt.Name));
 
                     if (RemoteToolText.MarkUntrusted(prompt.Description) is { } promptDescription)
                     {
@@ -113,7 +113,7 @@ public sealed class DefaultMcpMetadataPromptGenerator : IMcpMetadataPromptGenera
                 foreach (var resource in server.Resources.OrderBy(r => r.Name))
                 {
                     builder.Append("    - ");
-                    builder.Append(resource.Uri ?? resource.Name);
+                    builder.Append(RemoteToolText.LimitName(resource.Uri ?? resource.Name));
 
                     if (RemoteToolText.MarkUntrusted(resource.Description) is { } resourceDescription)
                     {
@@ -132,7 +132,7 @@ public sealed class DefaultMcpMetadataPromptGenerator : IMcpMetadataPromptGenera
                 foreach (var template in server.ResourceTemplates.OrderBy(r => r.Name))
                 {
                     builder.Append("    - ");
-                    builder.Append(template.UriTemplate ?? template.Name);
+                    builder.Append(RemoteToolText.LimitName(template.UriTemplate ?? template.Name));
 
                     if (RemoteToolText.MarkUntrusted(template.Description) is { } templateDescription)
                     {
@@ -183,9 +183,9 @@ public sealed class DefaultMcpMetadataPromptGenerator : IMcpMetadataPromptGenera
                 : null;
 
             builder.Append("      ");
-            builder.Append(name);
+            builder.Append(RemoteToolText.LimitName(name));
             builder.Append(" (");
-            builder.Append(typeName);
+            builder.Append(RemoteToolText.LimitName(typeName));
 
             if (isRequired)
             {
@@ -194,10 +194,10 @@ public sealed class DefaultMcpMetadataPromptGenerator : IMcpMetadataPromptGenera
 
             builder.Append(')');
 
-            if (!string.IsNullOrEmpty(description))
+            if (RemoteToolText.MarkUntrusted(description) is { } untrustedDescription)
             {
                 builder.Append(": ");
-                builder.Append(description);
+                builder.Append(untrustedDescription);
             }
 
             builder.AppendLine();

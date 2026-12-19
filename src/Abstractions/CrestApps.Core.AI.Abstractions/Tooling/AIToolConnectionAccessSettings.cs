@@ -41,18 +41,21 @@ public class AIToolConnectionAccessSettings : AIToolCallerSettings
             ? tool
             : connection;
 
-        var kind = tool is not null && tool.Kind != AIToolKind.Unspecified
+        var kind = tool is not null && tool.Kind != AIToolKind.Unspecified && Enum.IsDefined(tool.Kind)
             ? tool.Kind
             : connection.Kind;
 
-        if (kind == AIToolKind.Unspecified)
+        // A kind that is not set, or that no version of the framework defines (such as a value edited by hand in
+        // stored data), is treated as a remote tool's default: it reaches outside the application.
+        if (kind == AIToolKind.Unspecified || !Enum.IsDefined(kind))
         {
             kind = AIToolKind.External;
         }
 
         var settings = new AIToolCallerSettings
         {
-            Callers = callers.Callers,
+            // Callers no version of the framework defines need the default permission.
+            Callers = Enum.IsDefined(callers.Callers) ? callers.Callers : AIToolCallers.Default,
             Permissions = [.. callers.GetPermissionNames()],
         };
 

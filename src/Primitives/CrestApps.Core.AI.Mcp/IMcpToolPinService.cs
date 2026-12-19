@@ -10,8 +10,9 @@ public interface IMcpToolPinService
 {
     /// <summary>
     /// Gets the remote tools of a connection that may be offered: those whose name, description and input schema match
-    /// the accepted ones. A connection that has never had its tools accepted gets the tools of its first successful
-    /// listing pinned.
+    /// the accepted ones. A connection created since tools were pinned offers none until an administrator accepts them.
+    /// Only a connection stored before that (it has no <see cref="McpConnectionToolPins"/> at all) gets the tools of its
+    /// first successful listing pinned, with a warning in the log.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="capabilities">What the remote server lists now.</param>
@@ -20,20 +21,40 @@ public interface IMcpToolPinService
     Task<IReadOnlyList<McpServerCapability>> GetAcceptedToolsAsync(McpConnection connection, McpServerCapabilities capabilities, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Compares what the remote server lists now with the accepted tools.
+    /// Compares what the remote server lists now with the accepted tools, for the administrator to review.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="capabilities">What the remote server lists now.</param>
-    /// <returns>Each tool and how it compares, removed tools included.</returns>
+    /// <returns>Each tool, its hash and how it compares, removed tools included.</returns>
     IReadOnlyList<McpToolPinChange> GetChanges(McpConnection connection, McpServerCapabilities capabilities);
 
     /// <summary>
-    /// Accepts the given remote tools, as they are now, as the connection's tools, and saves the connection. Tools left
-    /// out are no longer offered.
+    /// Accepts the changes an administrator reviewed, by the hashes they were shown, and saves the connection. A
+    /// <see cref="McpToolPinState.Removed"/> change unpins its tool. The pins of tools not named are kept.
+    /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="changes">The changes the administrator accepted, as <see cref="GetChanges"/> gave them.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the connection is saved.</returns>
+    Task AcceptChangesAsync(McpConnection connection, IEnumerable<McpToolPinChange> changes, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Accepts the given remote tools, as they are now, and saves the connection. The pins of tools not named are kept.
+    /// An editor that shows the tools when the administrator saves a connection calls it with the tools it showed.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="tools">The tools to accept.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the connection is saved.</returns>
     Task AcceptToolsAsync(McpConnection connection, IEnumerable<McpServerCapability> tools, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes the pins of the named tools, so they are not offered until they are accepted again, and saves the
+    /// connection.
+    /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="toolNames">The names of the tools.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the connection is saved.</returns>
+    Task RevokeToolsAsync(McpConnection connection, IEnumerable<string> toolNames, CancellationToken cancellationToken = default);
 }
