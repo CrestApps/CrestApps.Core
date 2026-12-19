@@ -269,6 +269,125 @@ public sealed class UserAccessorTests
     }
 
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("service")]
+    public async Task BeginScope_ATaskThatOutlivesTheScope_IsAVisitor_NotTheUser(string scopeUser)
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")))
+        {
+            User = CreatePrincipal("admin"),
+        };
+
+        var release = new TaskCompletionSource();
+        Task<ClaimsPrincipal> child;
+
+        using (accessor.BeginScope(scopeUser is null ? null : CreatePrincipal(scopeUser)))
+        {
+            // A task started inside the scope, that is still running when the scope ends.
+            child = Task.Run(async () =>
+            {
+                await release.Task;
+
+                return accessor.User;
+            }, TestContext.Current.CancellationToken);
+        }
+
+        release.SetResult();
+
+        var observed = await child;
+
+        // The scope ended while the task ran: the task does not get the rights of the user or of the request.
+        Assert.NotNull(observed);
+        Assert.False(observed.Identity?.IsAuthenticated ?? false);
+
+        // The flow that ended its own scope gets its assigned principal back.
+        Assert.Equal("admin", accessor.User?.Identity?.Name);
+    }
+
+    [Fact]
+    public async Task BeginScope_ATaskThatOutlivesTheScope_StaysAVisitor_AfterAScopeOfItsOwnEnds()
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")));
+        var release = new TaskCompletionSource();
+        Task<(ClaimsPrincipal Inside, ClaimsPrincipal After)> child;
+
+        using (accessor.BeginScope(null))
+        {
+            child = Task.Run(async () =>
+            {
+                await release.Task;
+
+                ClaimsPrincipal inside;
+
+                using (accessor.BeginScope(CreatePrincipal("own")))
+                {
+                    inside = accessor.User;
+                }
+
+                return (inside, accessor.User);
+            }, TestContext.Current.CancellationToken);
+        }
+
+        release.SetResult();
+
+        var (inside, after) = await child;
+
+        Assert.Equal("own", inside?.Identity?.Name);
+        Assert.NotNull(after);
+        Assert.False(after.Identity?.IsAuthenticated ?? false);
+    }
+
+    [Fact]
+    public async Task BeginScope_ATaskWhoseOwnScopeEndsAfterTheEnclosingOneEndedElsewhere_IsAVisitor()
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")));
+        var ownScopeBegun = new TaskCompletionSource();
+        var outerEnded = new TaskCompletionSource();
+        Task<ClaimsPrincipal> child;
+
+        using (accessor.BeginScope(CreatePrincipal("service")))
+        {
+            child = Task.Run(async () =>
+            {
+                using (accessor.BeginScope(CreatePrincipal("own")))
+                {
+                    ownScopeBegun.SetResult();
+                    await outerEnded.Task;
+                }
+
+                return accessor.User;
+            }, TestContext.Current.CancellationToken);
+
+            await ownScopeBegun.Task;
+        }
+
+        outerEnded.SetResult();
+
+        var observed = await child;
+
+        Assert.NotNull(observed);
+        Assert.False(observed.Identity?.IsAuthenticated ?? false);
+    }
+
+    [Fact]
+    public async Task BeginScope_DisposedInAnotherFlow_ThenByItsOwnFlow_GivesTheOwnFlowItsPrincipalBack()
+    {
+        var accessor = new UserAccessor(CreateHttpContextAccessor(CreatePrincipal("staff")));
+
+        var scope = accessor.BeginScope(CreatePrincipal("service"));
+
+        await Task.Run(scope.Dispose, TestContext.Current.CancellationToken);
+
+        // The scope ended elsewhere while this flow still runs: it is no longer the service, and not the user either.
+        Assert.False(accessor.User?.Identity?.IsAuthenticated ?? false);
+
+        // This flow ends its scope too: it is back to the principal of the request.
+        scope.Dispose();
+
+        Assert.Equal("staff", accessor.User?.Identity?.Name);
+    }
+
     [Fact]
     public void User_AssignedInsideAScope_DoesNotReplaceTheScopesPrincipal()
     {

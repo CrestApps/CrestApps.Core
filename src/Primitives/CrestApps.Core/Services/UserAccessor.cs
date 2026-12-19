@@ -22,14 +22,20 @@ namespace CrestApps.Core.Services;
 /// <para>
 /// Scopes may be disposed in any order, and in any flow. Disposing a scope that is not the current one only marks it
 /// disposed: the current scope keeps the flow, and when that one is disposed the flow goes back to the nearest enclosing
-/// scope that is still open, never to one that was disposed. A scope disposed in another flow (a task the scope's flow
-/// started, for example) ends there too: the flow that began it finds the nearest scope still open, or none.
+/// scope that is still open, never to one that was disposed.
+/// </para>
+/// <para>
+/// A flow gets the principal it falls back to (the assigned one, or the request's) only once it has ended its scopes
+/// itself: disposing a scope in a flow ends, for that flow, the scope and every scope begun inside it. A scope that ends
+/// in another flow fails closed for the flows that still hold it: a task started inside a scope that outlives it, or a
+/// flow whose scope another flow disposed, runs as a visitor, never as the user, until it ends the scope itself. A
+/// scope that encloses it and is still open keeps the flow.
 /// </para>
 /// </remarks>
 public sealed class UserAccessor : IUserAccessor
 {
     private static readonly AsyncLocal<UserHolder?> _current = new();
-    private static readonly AsyncLocal<ScopeFrame?> _scope = new();
+    private static readonly AsyncLocal<ScopeState?> _scope = new();
 
     private readonly IHttpContextAccessor _httpContextAccessor;
 
@@ -51,10 +57,12 @@ public sealed class UserAccessor : IUserAccessor
     {
         get
         {
-            // A scope disposed in another flow is still this flow's current frame: only one still open counts.
-            if (ScopeFrame.FirstOpen(_scope.Value) is { } frame)
+            if (_scope.Value is { } state)
             {
-                return frame.User;
+                // A scope disposed in another flow is still this flow's current frame: only one still open counts. When
+                // every scope this flow holds ended elsewhere, the flow is a visitor: the scopes may have narrowed the
+                // user's rights, so falling back to the user would widen them.
+                return ScopeFrame.FirstOpen(state.Top)?.User ?? CreateVisitor();
             }
 
             return _current.Value?.User ?? _httpContextAccessor.HttpContext?.User;
@@ -84,11 +92,90 @@ public sealed class UserAccessor : IUserAccessor
     {
         // The scope is a frame of its own: the principal a hub or a request assigned is left untouched, so the code that
         // began the scope finds it again once the scope ends.
-        var frame = new ScopeFrame(user ?? new ClaimsPrincipal(new ClaimsIdentity()), ScopeFrame.FirstOpen(_scope.Value));
+        // A scope begun over scopes that ended elsewhere keeps them below it, so this flow is a visitor again, not the
+        // user, once the new scope ends.
+        var state = _scope.Value;
+        var frame = new ScopeFrame(user ?? CreateVisitor(), state?.Top);
 
-        _scope.Value = frame;
+        _scope.Value = new ScopeState(frame, state?.EndedHere ?? []);
 
         return new ScopeHandle(frame);
+    }
+
+    private static ClaimsPrincipal CreateVisitor() => new(new ClaimsIdentity());
+
+    /// <summary>
+    /// The scopes of one flow: the current frame, and the frames this flow disposed itself.
+    /// </summary>
+    /// <remarks>
+    /// A flow that starts another one hands it its state; each flow then changes only its own copy.
+    /// </remarks>
+    private sealed class ScopeState
+    {
+        public ScopeState(ScopeFrame top, ScopeFrame[] endedHere)
+        {
+            Top = top;
+            EndedHere = endedHere;
+        }
+
+        public ScopeFrame Top { get; }
+
+        public ScopeFrame[] EndedHere { get; }
+
+        /// <summary>
+        /// Ends a frame for this flow, and returns the state the flow has after it.
+        /// </summary>
+        public ScopeState? End(ScopeFrame frame)
+        {
+            var chain = new List<ScopeFrame>();
+
+            for (var current = Top; current is not null; current = current.Previous)
+            {
+                chain.Add(current);
+            }
+
+            if (!chain.Contains(frame))
+            {
+                // Not one of this flow's scopes.
+                return this;
+            }
+
+            var endedHere = EndedHere.Contains(frame)
+                ? EndedHere
+                : [.. EndedHere, frame];
+
+            // Ending a scope ends, for this flow, every scope begun inside it: the frames above the outermost one this flow
+            // ended are skipped when they are disposed, wherever they were. Below it, a disposed frame was ended by another
+            // flow, so it stays this flow's frame and the flow is a visitor, unless a scope still open encloses it.
+            var outermostEnded = -1;
+
+            for (var i = chain.Count - 1; i >= 0; i--)
+            {
+                if (endedHere.Contains(chain[i]))
+                {
+                    outermostEnded = i;
+
+                    break;
+                }
+            }
+
+            var top = 0;
+
+            while (top < chain.Count && top <= outermostEnded && chain[top].IsDisposed)
+            {
+                top++;
+            }
+
+            if (top == chain.Count)
+            {
+                // Every scope of this flow ended here: the flow falls back to its assigned principal or the request's.
+                return null;
+            }
+
+            var remaining = chain.Skip(top).ToArray();
+
+            return new ScopeState(chain[top], [.. endedHere.Where(remaining.Contains)]);
+        }
     }
 
     private sealed class UserHolder
@@ -112,7 +199,7 @@ public sealed class UserAccessor : IUserAccessor
 
         public bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
-        public bool MarkDisposed() => Interlocked.Exchange(ref _disposed, 1) == 0;
+        public void MarkDisposed() => Volatile.Write(ref _disposed, 1);
 
         /// <summary>
         /// Gets the nearest frame, from this one outward, that is still open.
@@ -139,19 +226,14 @@ public sealed class UserAccessor : IUserAccessor
 
         public void Dispose()
         {
-            if (!_frame.MarkDisposed())
-            {
-                return;
-            }
+            _frame.MarkDisposed();
 
-            // Only the current scope gives the flow back. A scope disposed while another one, begun inside it, is current
-            // is only marked: the current scope keeps the flow, and skips it when it ends. A current scope that was
-            // disposed in another flow is skipped too.
-            var current = _scope.Value;
-
-            if (current is not null && current.IsDisposed)
+            // The scope ends for this flow even when another flow disposed it first, so the flow that began it can still
+            // end it. Only the current scope gives the flow back: a scope disposed while another one, begun inside it,
+            // is current is only marked, and the current scope skips it when it ends.
+            if (_scope.Value is { } state && state.End(_frame) is var next && !ReferenceEquals(next, state))
             {
-                _scope.Value = ScopeFrame.FirstOpen(current);
+                _scope.Value = next;
             }
         }
     }
