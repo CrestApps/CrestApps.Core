@@ -64,7 +64,9 @@ internal sealed class DataSourceOrchestrationHandler : IOrchestrationContextBuil
         {
             ["tools"] = dataSourceTools,
         };
-        if (!context.OrchestrationContext.DisableTools)
+        // The search tool is named only when it is offered to the caller.
+        if (!context.OrchestrationContext.DisableTools &&
+            dataSourceTools.Any(tool => string.Equals(tool.Name, SystemToolNames.SearchDataSources, StringComparison.OrdinalIgnoreCase)))
         {
             arguments["searchToolName"] = SystemToolNames.SearchDataSources;
         }

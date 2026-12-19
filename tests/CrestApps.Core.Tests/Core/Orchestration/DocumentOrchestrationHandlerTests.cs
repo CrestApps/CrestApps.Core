@@ -32,7 +32,7 @@ public sealed class DocumentOrchestrationHandlerTests
     private static AIToolDefinitionOptions CreateToolOptionsWithDocTools()
     {
         var options = new AIToolDefinitionOptions();
-        options.SetTool("read_document", new AIToolDefinitionEntry(typeof(object)) { Name = "read_document", Description = "Reads document content", Purpose = AIToolPurposes.DocumentProcessing, });
+        options.SetTool("read_document", new AIToolDefinitionEntry(typeof(object)) { Name = "read_document", Description = "Reads document content", Purpose = AIToolPurposes.DocumentProcessing, AccessRule = AIToolAccessRule.AnonymousSafe, });
 
         return options;
     }
