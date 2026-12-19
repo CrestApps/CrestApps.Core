@@ -10,6 +10,7 @@ using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using CrestApps.Core.Support;
 using Cysharp.Text;
@@ -91,8 +92,12 @@ public sealed class CopilotOrchestrator : IOrchestrator
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(context.CompletionContext);
         context.SourceName ??= Name;
-        // Get the full tool registry for this context.
-        var allTools = await _toolRegistry.GetAllAsync(context.CompletionContext, cancellationToken);
+
+        // Get the full tool registry for this context. A request with its tools disabled gives the session none, as the
+        // other orchestrators do.
+        var allTools = context.DisableTools || context.CompletionContext.DisableTools
+            ? []
+            : await _toolRegistry.GetAllAsync(context.CompletionContext, cancellationToken);
         // Store scoped entries so the FunctionInvocationHandler can resolve tool factories.
         context.CompletionContext.ToolNames = allTools.Select(e => e.Name).ToArray();
         context.CompletionContext.AdditionalProperties[FunctionInvocationAICompletionServiceHandler.ScopedEntriesKey] = allTools;
@@ -259,6 +264,82 @@ public sealed class CopilotOrchestrator : IOrchestrator
         }
 
         return clientOptions;
+    }
+
+    /// <summary>
+    /// Creates an empty directory of its own for one Copilot session, which serves as the runtime's base directory
+    /// (<c>COPILOT_HOME</c>) and working directory, so nothing the session discovers on disk comes from the host.
+    /// </summary>
+    /// <returns>The full path of the new, empty directory.</returns>
+    internal static string CreateSessionDirectory()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "crestapps-copilot", Guid.NewGuid().ToString("N"));
+
+        Directory.CreateDirectory(directory);
+
+        return directory;
+    }
+
+    /// <summary>
+    /// Keeps a Copilot session from loading anything from the host's disk or from the GitHub organization: custom
+    /// instructions, file hooks, custom agents, skills, plugins, configuration, git context and other sessions' state.
+    /// With allow-all on, the permission handler approves whatever those would ask for, so none is loaded.
+    /// </summary>
+    /// <remarks>
+    /// The client runs in the SDK's <see cref="CopilotClientMode.Empty"/> mode, its mode for servers, which turns the
+    /// ambient behavior of the Copilot CLI off and installs no plugins. The flags the SDK defaults in that mode are set
+    /// here as well, so a change of its defaults cannot turn them back on.
+    /// </remarks>
+    /// <param name="clientOptions">The Copilot client options.</param>
+    /// <param name="sessionConfig">The Copilot session configuration.</param>
+    /// <param name="directory">The empty directory of the session, from <see cref="CreateSessionDirectory"/>.</param>
+    internal static void IsolateFromHost(CopilotClientOptions clientOptions, SessionConfig sessionConfig, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(clientOptions);
+        ArgumentNullException.ThrowIfNull(sessionConfig);
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+
+        clientOptions.Mode = CopilotClientMode.Empty;
+        clientOptions.BaseDirectory = directory;
+
+        // The runtime process starts in the session's directory, not in the site's. The in-process transport, which a
+        // host can choose with the COPILOT_SDK_DEFAULT_CONNECTION environment variable, cannot take a working directory.
+        if (clientOptions.Connection is null &&
+            !string.Equals(Environment.GetEnvironmentVariable("COPILOT_SDK_DEFAULT_CONNECTION"), "inprocess", StringComparison.OrdinalIgnoreCase))
+        {
+            clientOptions.WorkingDirectory = directory;
+        }
+
+        sessionConfig.WorkingDirectory = directory;
+        sessionConfig.SkipCustomInstructions = true;
+        sessionConfig.CustomAgentsLocalOnly = true;
+        sessionConfig.EnableConfigDiscovery = false;
+        sessionConfig.EnableFileHooks = false;
+        sessionConfig.EnableOnDemandInstructionDiscovery = false;
+        sessionConfig.EnableSkills = false;
+        sessionConfig.EnableHostGitOperations = false;
+        sessionConfig.EnableSessionStore = false;
+    }
+
+    /// <summary>
+    /// Deletes the directory of a Copilot session once the session has ended. A directory that cannot be deleted, for
+    /// example because the runtime process still holds a file, is left behind and logged.
+    /// </summary>
+    /// <param name="directory">The directory from <see cref="CreateSessionDirectory"/>.</param>
+    /// <param name="logger">The logger, or <see langword="null"/>.</param>
+    internal static void DeleteSessionDirectory(string directory, ILogger logger)
+    {
+        try
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger?.LogWarning(ex, "CopilotOrchestrator: The directory of a Copilot session could not be deleted: {Directory}", directory);
+        }
     }
 
     private static bool IsConfigured(CopilotOptions settings)
@@ -433,6 +514,22 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// <param name="allowAll">Whether allow-all permissions should be enabled for the session.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     private async Task<string> RunCopilotSessionAsync(CopilotClientOptions clientOptions, SessionConfig sessionConfig, OrchestrationContext context, bool allowAll, CancellationToken cancellationToken)
+    {
+        var directory = CreateSessionDirectory();
+
+        try
+        {
+            IsolateFromHost(clientOptions, sessionConfig, directory);
+
+            return await RunIsolatedCopilotSessionAsync(clientOptions, sessionConfig, context, allowAll, cancellationToken);
+        }
+        finally
+        {
+            DeleteSessionDirectory(directory, _logger);
+        }
+    }
+
+    private async Task<string> RunIsolatedCopilotSessionAsync(CopilotClientOptions clientOptions, SessionConfig sessionConfig, OrchestrationContext context, bool allowAll, CancellationToken cancellationToken)
     {
         await using var client = new CopilotClient(clientOptions);
         await using var session = await client.CreateSessionAsync(sessionConfig, cancellationToken);
@@ -695,12 +792,6 @@ public sealed class CopilotOrchestrator : IOrchestrator
     }
 
     /// <summary>
-    /// A thin wrapper around an <see cref="AIFunction"/> that ensures
-    /// <see cref="AIFunctionArguments.Services"/> is always set before the
-    /// inner function is invoked. The Copilot SDK does not populate this
-    /// property, but tools depend on it for scoped service resolution.
-    /// </summary>
-    /// <summary>
     /// Creates the functions the Copilot session gets from the registry entries of the request. MCP tools are left out
     /// because Copilot manages MCP connections natively. The materializer offers each entry to the caller again and wraps
     /// each tool in the access check. This orchestrator cannot pause for an approval, so a tool that requires one is
@@ -710,7 +801,10 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// <param name="toolMaterializer">The materializer.</param>
     /// <param name="entries">The registry entries of the request, offered to its caller.</param>
     /// <param name="approvalPolicy">The approval policy of the request, or <see langword="null"/>.</param>
-    /// <param name="services">The services given to each call, which the Copilot SDK does not set.</param>
+    /// <param name="services">
+    /// The services given to each call, which the Copilot SDK does not set. Each call runs as the caller their
+    /// <see cref="IUserAccessor"/> names when the functions are created.
+    /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The functions.</returns>
     internal static async Task<List<AIFunction>> CreateToolsAsync(
@@ -721,8 +815,19 @@ public sealed class CopilotOrchestrator : IOrchestrator
         CancellationToken cancellationToken)
     {
         var tools = new List<AIFunction>();
+        var localEntries = entries.Where(entry => entry.Source != ToolRegistryEntrySource.McpServer).ToList();
+
+        if (localEntries.Count == 0)
+        {
+            return tools;
+        }
+
+        // The caller the tools are offered to. Each call runs as this caller, whatever execution context the Copilot SDK
+        // calls the tool from.
+        var caller = services?.GetService<IUserAccessor>()?.User;
+
         var materialized = await toolMaterializer.MaterializeAsync(
-            entries.Where(entry => entry.Source != ToolRegistryEntrySource.McpServer).ToList(),
+            localEntries,
             new ToolMaterializationOptions { ApprovalPolicy = approvalPolicy },
             cancellationToken);
 
@@ -733,29 +838,39 @@ public sealed class CopilotOrchestrator : IOrchestrator
                 // Wrap the function so that arguments.Services is always set when the Copilot SDK invokes the tool.
                 // The SDK does not populate AIFunctionArguments.Services, but tools rely on it to resolve scoped
                 // services.
-                tools.Add(new ServiceInjectedAIFunction(function, services));
+                tools.Add(new ServiceInjectedAIFunction(function, services, caller));
             }
         }
 
         return tools;
     }
 
+    /// <summary>
+    /// A thin wrapper around an <see cref="AIFunction"/> that runs each call with the services and as the caller of the
+    /// request. The Copilot SDK sets no <see cref="AIFunctionArguments.Services"/>, which tools need to resolve scoped
+    /// services, and calls the tool from its JSON-RPC reader, whose execution context is not necessarily the request's,
+    /// so the caller the tools were offered to is made the caller of each call.
+    /// </summary>
     private sealed class ServiceInjectedAIFunction : AIFunction
     {
         private readonly AIFunction _inner;
         private readonly IServiceProvider _services;
+        private readonly ClaimsPrincipal _caller;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ServiceInjectedAIFunction"/> class.
         /// </summary>
-        /// <param name="inner">The inner catalog.</param>
-        /// <param name="services">The service collection.</param>
+        /// <param name="inner">The function.</param>
+        /// <param name="services">The services of the request.</param>
+        /// <param name="caller">The caller of the request, or <see langword="null"/> for a visitor.</param>
         public ServiceInjectedAIFunction(
             AIFunction inner,
-            IServiceProvider services)
+            IServiceProvider services,
+            ClaimsPrincipal caller)
         {
             _inner = inner;
             _services = services;
+            _caller = caller;
         }
 
         public override string Name => _inner.Name;
@@ -792,12 +907,15 @@ public sealed class CopilotOrchestrator : IOrchestrator
         /// </summary>
         /// <param name="arguments">The arguments.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+        protected override async ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
         {
             arguments.Services ??= _services;
 
+            // The caller lives in an AsyncLocal, so the scope is begun here, in the method that runs the call.
+            using var callerScope = arguments.Services?.GetService<IUserAccessor>()?.BeginScope(_caller);
+
             // Through the shared invoker, so the tools Copilot calls are traced and timed like every other client's.
-            return AIToolInvocation.InvokeAsync(_inner, arguments, cancellationToken);
+            return await AIToolInvocation.InvokeAsync(_inner, arguments, cancellationToken);
         }
     }
 

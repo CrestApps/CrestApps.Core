@@ -145,6 +145,79 @@ public sealed class CopilotOrchestratorSecurityTests
     }
 
     [Fact]
+    public async Task IsolateFromHost_LoadsNothingFromTheHostDiskOrTheOrganization()
+    {
+        var directory = CopilotOrchestrator.CreateSessionDirectory();
+
+        try
+        {
+            Assert.True(Directory.Exists(directory));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(directory));
+
+            var other = CopilotOrchestrator.CreateSessionDirectory();
+            CopilotOrchestrator.DeleteSessionDirectory(other, logger: null);
+            Assert.NotEqual(directory, other, StringComparer.OrdinalIgnoreCase);
+
+            var clientOptions = new CopilotClientOptions();
+            var sessionConfig = CopilotOrchestrator.CreateSessionConfig([], new CopilotSessionMetadata(), logger: null);
+
+            CopilotOrchestrator.IsolateFromHost(clientOptions, sessionConfig, directory);
+
+            // The SDK's mode for servers: no ambient CLI behavior, nothing installed, every tool opted into.
+            Assert.Equal(CopilotClientMode.Empty, clientOptions.Mode);
+            Assert.Equal(directory, clientOptions.BaseDirectory);
+            Assert.Equal(directory, sessionConfig.WorkingDirectory);
+
+            Assert.True(sessionConfig.SkipCustomInstructions);
+            Assert.True(sessionConfig.CustomAgentsLocalOnly);
+            Assert.False(sessionConfig.EnableConfigDiscovery);
+            Assert.False(sessionConfig.EnableFileHooks);
+            Assert.False(sessionConfig.EnableOnDemandInstructionDiscovery);
+            Assert.False(sessionConfig.EnableSkills);
+            Assert.False(sessionConfig.EnableHostGitOperations);
+            Assert.False(sessionConfig.EnableSessionStore);
+            Assert.NotNull(sessionConfig.AvailableTools);
+
+            // The client accepts the options: the empty mode requires a base directory.
+            await using var client = new CopilotClient(clientOptions);
+        }
+        finally
+        {
+            CopilotOrchestrator.DeleteSessionDirectory(directory, logger: null);
+        }
+
+        Assert.False(Directory.Exists(directory));
+    }
+
+    [Fact]
+    public void SessionMetadata_IgnoresAnAllowAllStoredByAnEarlierVersion()
+    {
+        // Earlier versions allowed all by default and stored "IsAllowAll": true on every profile. That value must not
+        // carry over: an administrator turns allow-all on again.
+        var profile = JsonSerializer.Deserialize<AIProfile>("""{"Properties":{"CopilotSessionMetadata":{"CopilotModel":"gpt-5","IsAllowAll":true}}}""");
+
+        Assert.True(profile.TryGet<CopilotSessionMetadata>(out var metadata));
+        Assert.Equal("gpt-5", metadata.CopilotModel);
+        Assert.False(metadata.IsAllowAll);
+    }
+
+    [Fact]
+    public void SessionMetadata_KeepsAnAllowAllSavedByThisVersion()
+    {
+        var profile = new AIProfile();
+
+        profile.Put(new CopilotSessionMetadata { CopilotModel = "gpt-5", IsAllowAll = true });
+
+        var json = JsonSerializer.Serialize(profile);
+        var stored = JsonSerializer.Deserialize<AIProfile>(json);
+
+        Assert.DoesNotContain("\"IsAllowAll\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"AllowAllPermissions\":true", json, StringComparison.Ordinal);
+        Assert.True(stored.TryGet<CopilotSessionMetadata>(out var metadata));
+        Assert.True(metadata.IsAllowAll);
+    }
+
+    [Fact]
     public async Task InteractionSettings_IgnoreAnAllowAllTheClientSends()
     {
         var interaction = new ChatInteraction();
