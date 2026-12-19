@@ -112,6 +112,7 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
                         Description = toolDescription,
                         Source = ToolRegistryEntrySource.McpServer,
                         SourceId = connectionId,
+                        AccessSubject = AIToolAccessSubject.ForMcpTool(connectionId, toolName),
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
                             new McpToolProxyFunction(toolName, toolDescription, toolSchema, connectionId)),
                     });

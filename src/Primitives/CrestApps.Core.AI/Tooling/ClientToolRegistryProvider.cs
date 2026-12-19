@@ -36,6 +36,7 @@ internal sealed class ClientToolRegistryProvider : IToolRegistryProvider
                 Description = tool.Description,
                 Source = ToolRegistryEntrySource.Local,
                 SourceId = "client",
+                AccessSubject = AIToolAccessSubject.ForClientTool(tool.Name, "client"),
                 CreateAsync = _ => ValueTask.FromResult(tool),
             })
             .ToList();

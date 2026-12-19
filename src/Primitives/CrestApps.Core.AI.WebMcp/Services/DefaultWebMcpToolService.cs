@@ -12,7 +12,9 @@ namespace CrestApps.Core.AI.WebMcp.Services;
 
 /// <summary>
 /// Lists and calls the AI tools a user may give to browser agents, from the same tool catalog, tool instances and
-/// per-tool permission the rest of the AI services use.
+/// per-tool permission the rest of the AI services use. A tool is given only when <see cref="IAIToolAccessGate"/> offers
+/// it to the user and <see cref="IAIToolAccessEvaluator"/> lets them pick it; a call of a tool that is not given is not
+/// found.
 /// </summary>
 public sealed class DefaultWebMcpToolService : IWebMcpToolService
 {
@@ -127,13 +129,16 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             : namedTools;
         var tools = new List<(WebMcpToolDescriptor Descriptor, AIFunction Function)>();
         var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        var caller = AIToolCaller.FromPrincipal(user);
 
         foreach (var (key, definition) in _toolDefinitions.Tools)
         {
-            // A tool that declares no rule while rules are required would refuse every call, so it is not given.
+            // A tool that declares no rule would refuse every call, and a tool the gate does not offer to the user would
+            // refuse their calls, so neither is given. The evaluator can narrow the rest further.
             if (!definition.IsSelectable() ||
                 _toolDefinitions.IsLeftOutForMissingRule(definition) ||
                 !definition.IsExposedToDirectClients(key, options.ExposeAllTools, namedTools) ||
+                !await IsOfferedAsync(AIToolAccessSubject.ForDefinition(definition), caller, cancellationToken) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, key, definition))
             {
                 continue;
@@ -172,6 +177,7 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
             var functionName = instance.GetFunctionName();
 
             if (!IsAllowed(allowList, functionName, instance.Name) ||
+                !await IsOfferedAsync(AIToolAccessSubject.ForToolInstance(instance, functionName), caller, cancellationToken) ||
                 !await _toolAccessEvaluator.IsAuthorizedAsync(user, functionName))
             {
                 continue;
@@ -188,6 +194,18 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
         }
 
         return tools;
+    }
+
+    private async ValueTask<bool> IsOfferedAsync(AIToolAccessSubject subject, AIToolCaller caller, CancellationToken cancellationToken)
+    {
+        var gate = _serviceProvider.GetService<IAIToolAccessGate>();
+
+        if (gate is null)
+        {
+            return subject.Rule?.IsAnonymousSafe == true;
+        }
+
+        return await gate.CanOfferAsync(subject, caller, cancellationToken);
     }
 
     private AIFunction CreateFunction(string key)

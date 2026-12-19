@@ -127,6 +127,7 @@ internal sealed class SystemToolRegistryProvider : IToolRegistryProvider
             // An explicit .RequireApproval() is the tool author's floor: no approval policy lowers it.
             ApprovalFloor = definition.RequiresApprovalExplicit == true ? ToolApprovalMode.EveryCall : null,
             Kind = definition.Kind,
+            AccessSubject = AIToolAccessSubject.ForDefinition(definition),
             CreateAsync = (sp) =>
             {
                 var tool = sp.GetKeyedService<AITool>(toolName);

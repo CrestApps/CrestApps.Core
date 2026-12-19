@@ -92,7 +92,10 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
 
         context.OrchestrationContext.CompletionContext.AdditionalProperties[AICompletionContextKeys.HasMemory] = true;
         AIInvocationScope.Current?.Items.TryAdd(MemoryConstants.CompletionContextKeys.UserId, userId);
-        var memoryTools = _toolDefinitions.Tools.Where(t => t.Value.HasPurpose(AIToolPurposes.Memory)).Select(t => t.Value).ToList();
+        // The system prompt names only the tools the caller may be offered.
+        var memoryTools = await context.OrchestrationContext.ServiceProvider.GetOfferedAIToolsAsync(
+            _toolDefinitions.Tools.Where(t => t.Value.HasPurpose(AIToolPurposes.Memory)).Select(t => t.Value),
+            cancellationToken);
         context.OrchestrationContext.MustIncludeTools.AddRange(memoryTools.Select(tool => tool.Name));
         var header = await _templateService.RenderAsync(MemoryConstants.TemplateIds.MemoryAvailability, new Dictionary<string, object> { ["tools"] = memoryTools, ["searchToolName"] = SearchUserMemoriesTool.TheName, ["listToolName"] = ListUserMemoriesTool.TheName, ["saveToolName"] = SaveUserMemoryTool.TheName, ["removeToolName"] = RemoveUserMemoryTool.TheName, }, cancellationToken);
         if (!string.IsNullOrEmpty(header))

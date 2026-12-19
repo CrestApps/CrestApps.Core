@@ -7,7 +7,6 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
-using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -23,7 +22,6 @@ public sealed class ClaudeOrchestrator : IOrchestrator
 
     private readonly IToolRegistry _toolRegistry;
     private readonly IToolMaterializer _toolMaterializer;
-    private readonly IUserAccessor _userAccessor;
     private readonly ClaudeClientService _clientService;
     private readonly IOptionsSnapshot<ClaudeOptions> _anthropicOptions;
     private readonly DefaultAIOptions _defaultOptions;
@@ -35,7 +33,6 @@ public sealed class ClaudeOrchestrator : IOrchestrator
     /// </summary>
     /// <param name="toolRegistry">The tool registry.</param>
     /// <param name="toolMaterializer">The shared scoped-entries-to-tools materializer.</param>
-    /// <param name="userAccessor">The accessor that resolves the principal owning the current request.</param>
     /// <param name="clientService">The client service.</param>
     /// <param name="anthropicOptions">The anthropic options.</param>
     /// <param name="defaultOptions">The default options with the site's overrides applied.</param>
@@ -44,7 +41,6 @@ public sealed class ClaudeOrchestrator : IOrchestrator
     public ClaudeOrchestrator(
         IToolRegistry toolRegistry,
         IToolMaterializer toolMaterializer,
-        IUserAccessor userAccessor,
         ClaudeClientService clientService,
         IOptionsSnapshot<ClaudeOptions> anthropicOptions,
         DefaultAIOptions defaultOptions,
@@ -53,7 +49,6 @@ public sealed class ClaudeOrchestrator : IOrchestrator
     {
         _toolRegistry = toolRegistry;
         _toolMaterializer = toolMaterializer;
-        _userAccessor = userAccessor;
         _clientService = clientService;
         _anthropicOptions = anthropicOptions;
         _defaultOptions = defaultOptions;
@@ -216,11 +211,6 @@ public sealed class ClaudeOrchestrator : IOrchestrator
             return;
         }
 
-        // The per-user access check applies to Chat Interaction requests only. AI Sessions run the
-        // profile exactly as configured (the profile is the authorization boundary) and may be
-        // anonymous, so no session-time tool gate is applied.
-        var isChatInteraction = completionContext.AdditionalProperties.ContainsKey(AICompletionContextKeys.Interaction);
-
         // This orchestrator cannot pause for an approval, so SupportsToolApproval stays false: a tool that requires an
         // approval is replaced with one that does not run and tells the model why, unless the profile was set to run
         // its tools without asking.
@@ -228,8 +218,6 @@ public sealed class ClaudeOrchestrator : IOrchestrator
             scopedEntries,
             new ToolMaterializationOptions
             {
-                EnforceListableAccess = isChatInteraction,
-                User = isChatInteraction ? _userAccessor.User : null,
                 ApprovalPolicy = completionContext.GetToolApprovalPolicy(),
             },
             cancellationToken);
@@ -241,13 +229,6 @@ public sealed class ClaudeOrchestrator : IOrchestrator
 
         // Tools that describe other tools to the model (findToolsForTask) name only these.
         completionContext.SetOfferedToolEntries(scopedEntries, result.Tools);
-
-        if (result.DeniedToolNames.Count > 0)
-        {
-            _logger.LogWarning(
-                "The current Chat Interaction caller is not authorized to use the following listable AI tools, which were excluded from the request: {ToolNames}.",
-                string.Join(", ", result.DeniedToolNames));
-        }
     }
 
     private static ChatOptions BuildChatOptions(AICompletionContext context, string modelId, ClaudeEffortLevel effortLevel)

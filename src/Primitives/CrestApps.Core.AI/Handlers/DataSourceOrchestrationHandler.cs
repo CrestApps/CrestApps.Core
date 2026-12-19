@@ -51,7 +51,10 @@ internal sealed class DataSourceOrchestrationHandler : IOrchestrationContextBuil
             return;
         }
 
-        var dataSourceTools = _toolDefinitions.Tools.Where(tool => tool.Value.HasPurpose(AIToolPurposes.DataSourceSearch)).Select(tool => tool.Value).ToList();
+        // The system prompt names only the tools the caller may be offered.
+        var dataSourceTools = await context.OrchestrationContext.ServiceProvider.GetOfferedAIToolsAsync(
+            _toolDefinitions.Tools.Where(tool => tool.Value.HasPurpose(AIToolPurposes.DataSourceSearch)).Select(tool => tool.Value),
+            cancellationToken);
         if (!context.OrchestrationContext.DisableTools)
         {
             context.OrchestrationContext.MustIncludeTools.AddRange(dataSourceTools.Select(tool => tool.Name));

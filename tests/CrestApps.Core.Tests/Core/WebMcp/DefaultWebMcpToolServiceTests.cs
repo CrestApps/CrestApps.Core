@@ -164,7 +164,7 @@ public sealed class DefaultWebMcpToolServiceTests
     }
 
     [Fact]
-    public async Task GetToolsAsync_LeavesOutAToolWithoutAnAccessRule_WhenRulesAreRequired()
+    public async Task GetToolsAsync_LeavesOutAToolWithoutAnAccessRule()
     {
         var service = CreateService(
             new WebMcpOptions
@@ -173,7 +173,7 @@ public sealed class DefaultWebMcpToolServiceTests
             },
             services =>
             {
-                services.Configure<AIToolDefinitionOptions>(definitions => definitions.RequireAccessRules = true);
+                services.PostConfigure<AIToolDefinitionOptions>(definitions => definitions.Tools[EchoTestTool.TheName].AccessRule = null);
                 services.AddAccessRuleTestTool(signedIn: true).Selectable();
             });
 
@@ -204,6 +204,30 @@ public sealed class DefaultWebMcpToolServiceTests
         await service.InvokeAsync(_user, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
 
         Assert.Equal(runs, tool.CallCount);
+    }
+
+    [Fact]
+    public async Task GetToolsAsync_AndInvokeAsync_LeaveOutAToolTheGateDoesNotOfferToTheUser()
+    {
+        var tool = new AccessRuleTestTool();
+        var visitor = new ClaimsPrincipal(new ClaimsIdentity());
+        var service = CreateService(
+            new WebMcpOptions
+            {
+                Tools = [AccessRuleTestTool.TheName],
+            },
+            services =>
+            {
+                services.AddAccessRuleTestTool(signedIn: false).Selectable();
+                services.AddSingleton(tool);
+            });
+
+        var tools = await service.GetToolsAsync(visitor, TestContext.Current.CancellationToken);
+        var result = await service.InvokeAsync(visitor, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
+
+        Assert.Empty(tools);
+        Assert.Equal(WebMcpToolInvocationStatus.NotFound, result.Status);
+        Assert.Equal(0, tool.CallCount);
     }
 
     [Theory]
@@ -437,19 +461,22 @@ public sealed class DefaultWebMcpToolServiceTests
     {
         var services = new ServiceCollection();
 
-        // The test tools declare no rule. A test of the rule itself turns this back on in its configure delegate.
-        services.Configure<AIToolDefinitionOptions>(definitions => definitions.RequireAccessRules = false);
+        // Every caller may use the test tools. A test of the rule itself takes it away in its configure delegate.
         services.AddCoreAITool<EchoTestTool>(EchoTestTool.TheName)
             .WithTitle("Echo")
+            .AnonymousSafe()
             .Selectable();
         services.AddCoreAITool<FailingTestTool>(FailingTestTool.TheName)
             .WithTitle("Fails")
+            .AnonymousSafe()
             .Selectable();
         services.AddCoreAITool<ServicesProbeTestTool>(ServicesProbeTestTool.TheName)
             .WithTitle("Services probe")
+            .AnonymousSafe()
             .Selectable();
-        services.AddCoreAITool<SystemTestTool>(SystemTestTool.TheName);
+        services.AddCoreAITool<SystemTestTool>(SystemTestTool.TheName).AnonymousSafe();
         services.AddCoreAITool<HiddenTestTool>(HiddenTestTool.TheName)
+            .AnonymousSafe()
             .Selectable()
             .Hidden();
 

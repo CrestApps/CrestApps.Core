@@ -82,6 +82,7 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                         Description = skill.Description ?? agentCard.Description,
                         Source = ToolRegistryEntrySource.A2AAgent,
                         SourceId = connectionId,
+                        AccessSubject = AIToolAccessSubject.ForA2AAgent(connectionId, skillName),
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
                             new A2AAgentProxyTool(skillName, skill.Description ?? agentCard.Description, connection.Endpoint, capturedConnectionId)),
                     });

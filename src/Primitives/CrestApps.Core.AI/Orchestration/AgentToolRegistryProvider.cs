@@ -66,6 +66,7 @@ internal sealed class AgentToolRegistryProvider : IToolRegistryProvider
                 Description = agent.Description,
                 Source = ToolRegistryEntrySource.Agent,
                 SourceId = agent.ItemId,
+                AccessSubject = AIToolAccessSubject.ForAgentProfile(agent),
                 CreateAsync = (sp) => ValueTask.FromResult<AITool>(new AgentProxyTool(agentName, agent.Description)),
             });
         }

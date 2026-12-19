@@ -399,9 +399,38 @@ public sealed class McpServerBuilderExtensionsTests
 
         using var serviceProvider = services.BuildServiceProvider();
 
-        await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken);
+        // A tool the client may not use is not found, as if it did not exist.
+        if (signedIn)
+        {
+            await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<McpException>(async () =>
+                await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken));
+        }
 
         Assert.Equal(runs, serviceProvider.GetRequiredService<AccessRuleTestTool>().CallCount);
+    }
+
+    /// <summary>
+    /// Verifies that a tool the client may not use leaves no trace in the list, and is listed for a client that may.
+    /// </summary>
+    /// <param name="signedIn">Whether the caller is signed in.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ListToolsHandler_ListsOnlyTheToolsTheClientMayUse(bool signedIn)
+    {
+        var services = CreateServices(configureOptions: options => options.Tools = [AccessRuleTestTool.TheName]);
+
+        services.AddAccessRuleTestTool(signedIn).Selectable();
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var listed = await InvokeListToolsHandlerAsync(serviceProvider, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(signedIn, listed.Tools.Any(tool => tool.Name == AccessRuleTestTool.TheName));
     }
 
     /// <summary>
@@ -413,15 +442,36 @@ public sealed class McpServerBuilderExtensionsTests
     [InlineData(true)]
     public async Task CallToolHandler_ARefusedCall_IsAnError(bool signedIn)
     {
+        // The tool is offered to every signed-in caller, and its policy refuses this call.
         var services = CreateServices(configureOptions: options => options.Tools = [AccessRuleTestTool.TheName]);
 
-        services.AddAccessRuleTestTool(signedIn).Selectable();
+        services.AddTestCaller(signedIn: true);
+        services.AddCoreAITool<AccessRuleTestTool>(AccessRuleTestTool.TheName)
+            .WithKind(AIToolKind.Read)
+            .RequirePolicy<RefusingUnlessAllowedPolicy>()
+            .Selectable();
+        services.AddSingleton(new RefusingUnlessAllowedPolicy(signedIn));
 
         using var serviceProvider = services.BuildServiceProvider();
 
         var result = await InvokeCallToolHandlerAsync(serviceProvider, AccessRuleTestTool.TheName, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(!signedIn, result.IsError == true);
+    }
+
+    private sealed class RefusingUnlessAllowedPolicy : IAIToolAccessPolicy
+    {
+        private readonly bool _allow;
+
+        public RefusingUnlessAllowedPolicy(bool allow)
+        {
+            _allow = allow;
+        }
+
+        public ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(_allow ? AIToolAccessDecision.Allow() : AIToolAccessDecision.Refuse());
+        }
     }
 
     /// <summary>
@@ -524,12 +574,10 @@ public sealed class McpServerBuilderExtensionsTests
     [Fact]
     public async Task ATool_WithoutAnAccessRule_IsNotExposedByDefault()
     {
-        var services = CreateServices(
-            configureOptions: options => options.Tools = ["bare", "ruled"],
-            requireAccessRules: true);
+        var services = CreateServices(configureOptions: options => options.Tools = ["bare", "ruled"]);
         var bare = new CountingAIFunction("bare");
 
-        AddLocalTool(services, "bare", bare);
+        AddLocalTool(services, "bare", bare, configure: entry => entry.AccessRule = null);
         AddLocalTool(
             services,
             "ruled",
@@ -1118,21 +1166,14 @@ public sealed class McpServerBuilderExtensionsTests
     /// Creates the MCP service collection and registers the CrestApps handlers.
     /// </summary>
     /// <param name="configureOptions">An optional delegate that configures the exposure settings.</param>
-    /// <param name="requireAccessRules">
-    /// Whether tools must declare who may call them. Most tests register bare test tools without a rule, so they turn
-    /// it off; the tests of the rule itself keep the default.
-    /// </param>
     /// <returns>The configured service collection.</returns>
-    private static ServiceCollection CreateServices(
-        Action<ServerToolOptions> configureOptions = null,
-        bool requireAccessRules = false)
+    private static ServiceCollection CreateServices(Action<ServerToolOptions> configureOptions = null)
     {
         var services = new ServiceCollection();
         var builder = services.AddMcpServer();
 
         services.AddLogging();
         services.AddOptions<AIToolDefinitionOptions>();
-        services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = requireAccessRules);
         services.AddOptions<ServerToolOptions>();
 
         if (configureOptions is not null)
@@ -1212,11 +1253,13 @@ public sealed class McpServerBuilderExtensionsTests
     {
         services.Configure<AIToolDefinitionOptions>(options =>
         {
+            // Every caller may use the test tools unless a test says otherwise.
             var entry = new AIToolDefinitionEntry(typeof(TestAIFunction))
             {
                 Hidden = hidden,
                 IsSystemTool = isSystemTool,
                 Kind = AIToolKind.Read,
+                AccessRule = AIToolAccessRule.AnonymousSafe,
             };
 
             configure?.Invoke(entry);

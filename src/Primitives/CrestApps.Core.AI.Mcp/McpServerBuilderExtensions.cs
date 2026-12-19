@@ -52,7 +52,9 @@ public static class McpServerBuilderExtensions
     /// <see cref="IMcpServerPromptService"/>, and <see cref="IMcpServerResourceService"/>
     /// into the MCP protocol so both Orchard Core and standalone MVC hosts share the same handler logic.
     /// Only selectable tools (those that are neither system tools nor hidden) are ever exposed, so
-    /// system tools that the orchestrator auto-includes are never listed or callable over MCP.
+    /// system tools that the orchestrator auto-includes are never listed or callable over MCP. A tool, tool instance or
+    /// agent that <see cref="IAIToolAccessGate"/> does not offer to the client's principal is neither listed nor callable:
+    /// a call names it in vain and is answered that the tool is not found.
     /// Which of those selectable tools and tool instances are actually listed and callable is further
     /// controlled by the <see cref="McpServerOptions"/> site settings allow-list. A tool that requires an approval is
     /// never exposed, because nobody can approve a call an MCP client makes. A call a tool refuses, or any failure the
@@ -79,7 +81,9 @@ public static class McpServerBuilderExtensions
 
                 foreach (var (name, definition) in toolDefinitions.Tools)
                 {
-                    if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition))
+                    // A tool the client may not use leaves no trace in the list.
+                    if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition) ||
+                        !await request.Services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(definition), cancellationToken))
                     {
                         continue;
                     }
@@ -119,7 +123,8 @@ public static class McpServerBuilderExtensions
 
                         var functionName = instance.GetFunctionName();
 
-                        if (!IsAllowed(exposeAll, allowList, functionName, instance.Name))
+                        if (!IsAllowed(exposeAll, allowList, functionName, instance.Name) ||
+                            !await request.Services.IsAIToolOfferedAsync(AIToolAccessSubject.ForToolInstance(instance, functionName), cancellationToken))
                         {
                             continue;
                         }
@@ -192,7 +197,8 @@ public static class McpServerBuilderExtensions
                 var toolDefinitions = request.Services.GetRequiredService<IOptions<AIToolDefinitionOptions>>().Value;
 
                 var logger = request.Services.GetService<ILogger<IMcpServerPromptService>>();
-                var codeTool = ResolveAllowedCodeTool(request.Services, toolDefinitions, exposeAll, allowList, request.Params.Name, logger);
+                // A tool the client may not use is not found, as if it did not exist.
+                var codeTool = await ResolveAllowedCodeToolAsync(request.Services, toolDefinitions, exposeAll, allowList, request.Params.Name, logger, cancellationToken);
 
                 if (codeTool is not null)
                 {
@@ -321,12 +327,21 @@ public static class McpServerBuilderExtensions
         }
 
         var allowList = exposeAllAgents ? null : BuildAllowList(serverOptions.Agents);
+        var allowed = new List<AIProfile>();
 
-        return agents
-            .Where(agent => !string.IsNullOrEmpty(agent.Name) &&
+        foreach (var agent in agents)
+        {
+            // An agent the client may not use is neither listed nor callable.
+            if (!string.IsNullOrEmpty(agent.Name) &&
                 !string.IsNullOrEmpty(agent.Description) &&
-                IsAllowed(exposeAllAgents, allowList, agent.Name))
-            .ToList();
+                IsAllowed(exposeAllAgents, allowList, agent.Name) &&
+                await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(agent), cancellationToken))
+            {
+                allowed.Add(agent);
+            }
+        }
+
+        return allowed;
     }
 
     private static HashSet<string> BuildAllowList(IEnumerable<string> names)
@@ -366,10 +381,10 @@ public static class McpServerBuilderExtensions
     }
 
     /// <summary>
-    /// Determines whether a code-registered tool is listed and callable: it is selectable, it declares who may call it
-    /// when <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is on (a tool without a rule would refuse every
-    /// call), and the settings expose it (see <see cref="AIToolExposureExtensions.IsExposedToDirectClients"/>, which
-    /// WebMCP shares).
+    /// Determines whether the settings let a code-registered tool be listed and called: it is selectable, it declares
+    /// who may call it (a tool without a rule would refuse every call), and the settings expose it (see
+    /// <see cref="AIToolExposureExtensions.IsExposedToDirectClients"/>, which WebMCP shares). Whether the client may use
+    /// it is asked of <see cref="IAIToolAccessGate"/> next.
     /// </summary>
     /// <param name="toolDefinitions">The registered tools.</param>
     /// <param name="exposeAll">Whether the server exposes every tool.</param>
@@ -410,16 +425,18 @@ public static class McpServerBuilderExtensions
         };
     }
 
-    private static AIFunction ResolveAllowedCodeTool(
+    private static async Task<AIFunction> ResolveAllowedCodeToolAsync(
         IServiceProvider services,
         AIToolDefinitionOptions toolDefinitions,
         bool exposeAll,
         HashSet<string> allowList,
         string protocolName,
-        ILogger logger)
+        ILogger logger,
+        CancellationToken cancellationToken)
     {
         if (toolDefinitions.Tools.TryGetValue(protocolName, out var direct) &&
             IsCodeToolExposed(toolDefinitions, exposeAll, allowList, protocolName, direct) &&
+            await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(direct), cancellationToken) &&
             TryCreateFunction(services, protocolName, logger) is { } directFunction &&
             string.Equals(directFunction.Name, protocolName, StringComparison.Ordinal))
         {
@@ -428,7 +445,8 @@ public static class McpServerBuilderExtensions
 
         foreach (var (name, definition) in toolDefinitions.Tools)
         {
-            if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition))
+            if (!IsCodeToolExposed(toolDefinitions, exposeAll, allowList, name, definition) ||
+                !await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForDefinition(definition), cancellationToken))
             {
                 continue;
             }
@@ -484,7 +502,8 @@ public static class McpServerBuilderExtensions
         foreach (var instance in instances)
         {
             if (string.IsNullOrEmpty(instance.Source) ||
-                !IsAllowed(exposeAll, allowList, instance.GetFunctionName(), instance.Name))
+                !IsAllowed(exposeAll, allowList, instance.GetFunctionName(), instance.Name) ||
+                !await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForToolInstance(instance, instance.GetFunctionName()), cancellationToken))
             {
                 continue;
             }

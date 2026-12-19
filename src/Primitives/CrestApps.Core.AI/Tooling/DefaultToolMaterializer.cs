@@ -1,38 +1,38 @@
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
 /// Default <see cref="IToolMaterializer"/>. Resolves each scoped <see cref="ToolRegistryEntry"/> to an
-/// <see cref="AITool"/> via its factory, optionally enforcing per-user access for listable tools,
-/// de-duplicating by function name, and ordering local/system tools ahead of MCP tools.
+/// <see cref="AITool"/> via its factory, de-duplicating by function name, and ordering local/system tools ahead of MCP
+/// tools. Only the entries the <see cref="IAIToolAccessGate"/> offers to the caller are created.
 /// </summary>
 public sealed class DefaultToolMaterializer : IToolMaterializer
 {
-    private readonly IAIToolAccessEvaluator _toolAccessEvaluator;
-    private readonly IOptions<AIToolDefinitionOptions> _toolDefinitions;
+    private readonly IAIToolAccessGate _accessGate;
+    private readonly IUserAccessor _userAccessor;
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<DefaultToolMaterializer> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultToolMaterializer"/> class.
     /// </summary>
-    /// <param name="toolAccessEvaluator">The tool access evaluator (used when access enforcement is enabled).</param>
-    /// <param name="toolDefinitions">The registered tool definitions, used to identify listable tools.</param>
+    /// <param name="accessGate">The access gate, which decides which entries are offered to the caller.</param>
     /// <param name="serviceProvider">The service provider passed to each tool factory.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
     public DefaultToolMaterializer(
-        IAIToolAccessEvaluator toolAccessEvaluator,
-        IOptions<AIToolDefinitionOptions> toolDefinitions,
+        IAIToolAccessGate accessGate,
         IServiceProvider serviceProvider,
-        ILogger<DefaultToolMaterializer> logger)
+        ILogger<DefaultToolMaterializer> logger,
+        IUserAccessor userAccessor = null)
     {
-        _toolAccessEvaluator = toolAccessEvaluator;
-        _toolDefinitions = toolDefinitions;
+        _accessGate = accessGate;
+        _userAccessor = userAccessor;
         _serviceProvider = serviceProvider;
         _logger = logger;
     }
@@ -51,12 +51,12 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
             return new ToolMaterializationResult();
         }
 
-        // A null principal names nobody, so it is checked as a visitor's: nothing is trusted implicitly.
-        var enforceAccess = options.EnforceListableAccess;
+        // The caller is whoever owns the request now; a null principal is a visitor. Entries from the registry were
+        // offered to the same caller already, and the gate remembers its answers for the request.
+        var caller = AIToolCaller.From(_userAccessor);
 
         var addedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tools = new List<AITool>(entries.Count);
-        List<string> deniedToolNames = null;
 
         // Snapshot a stable partition before authorization or factory callbacks can mutate the source:
         // local/system tools keep their order, MCP tools are appended in original order after them.
@@ -80,30 +80,25 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
 
         foreach (var entry in orderedEntries)
         {
-            if (IsLeftOutForMissingRule(entry))
+            if (entry.AccessSubject is null)
             {
-                // The tool would refuse every call, so it is not offered either.
-                AITelemetry.ToolDenials.Add(1, new KeyValuePair<string, object>(AITelemetry.ReasonTag, "no_rule"));
+                AITelemetry.ToolDenials.Add(1, new KeyValuePair<string, object>(AITelemetry.ReasonTag, "no_subject"));
 
                 _logger.LogWarning(
-                    "Tool '{ToolName}' is not offered because its registration does not say who may call it. Declare AnonymousSafe(), RequirePermission(...) or RequirePolicy<T>() on it.",
-                    entry.Name);
+                    "Tool '{ToolName}' from {Source} ({Id}) is not offered because its registry entry does not say who may call it. Set ToolRegistryEntry.AccessSubject.",
+                    entry.Name, entry.Source, entry.Id);
 
                 continue;
             }
 
-            if (enforceAccess &&
-                TryGetListableDefinition(entry, out var definition) &&
-                !await _toolAccessEvaluator.IsAuthorizedAsync(options.User, entry.Name, definition))
+            if (!await _accessGate.CanOfferAsync(entry.AccessSubject, caller, cancellationToken))
             {
-                (deniedToolNames ??= []).Add(entry.Name);
-
-                AITelemetry.ToolDenials.Add(1, new KeyValuePair<string, object>(AITelemetry.ReasonTag, "access"));
+                AITelemetry.ToolDenials.Add(1, new KeyValuePair<string, object>(AITelemetry.ReasonTag, entry.AccessSubject.Rule is null ? "no_rule" : "access"));
 
                 if (_logger.IsEnabled(LogLevel.Debug))
                 {
                     _logger.LogDebug(
-                        "Tool '{ToolName}' from {Source} ({Id}) denied by access evaluator for the current caller.",
+                        "Tool '{ToolName}' from {Source} ({Id}) is not offered to the current caller.",
                         entry.Name, entry.Source, entry.Id);
                 }
 
@@ -181,7 +176,6 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
         return new ToolMaterializationResult
         {
             Tools = tools,
-            DeniedToolNames = (IReadOnlyList<string>)deniedToolNames ?? [],
         };
     }
 
@@ -240,39 +234,4 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
         return new ApprovalUnavailableAIFunction(function);
     }
 #pragma warning restore MEAI001
-
-    /// <summary>
-    /// Determines whether an entry is a tool registered in code that declares no rule while
-    /// <see cref="AIToolDefinitionOptions.RequireAccessRules"/> is on. Such a tool refuses every call, so it is not
-    /// offered.
-    /// </summary>
-    /// <param name="entry">The registry entry.</param>
-    /// <returns><see langword="true"/> when the entry is left out.</returns>
-    private bool IsLeftOutForMissingRule(ToolRegistryEntry entry)
-    {
-        // Only the tools registered in code have a rule. Tool instances, MCP, A2A, agent, client and page tools come
-        // from other sources and are left to them.
-        if (entry.Source is not (ToolRegistryEntrySource.Local or ToolRegistryEntrySource.System))
-        {
-            return false;
-        }
-
-        var options = _toolDefinitions.Value;
-
-        return options.TryGetTool(entry.Name, out var definition) && options.IsLeftOutForMissingRule(definition);
-    }
-
-    /// <summary>
-    /// Gets the definition of an entry that represents a listable (user-selectable) tool. Only listable tools are
-    /// subject to the per-user access check; system tools are auto-injected and hidden tools are
-    /// dependency-only, so both bypass it. The access check accepts the tool's name or one of its aliases, so
-    /// access granted for an earlier name of a renamed tool still applies.
-    /// </summary>
-    /// <param name="entry">The registry entry.</param>
-    /// <param name="definition">The definition of the listable tool.</param>
-    /// <returns><see langword="true"/> when the entry is a listable tool.</returns>
-    private bool TryGetListableDefinition(ToolRegistryEntry entry, out AIToolDefinitionEntry definition)
-    {
-        return _toolDefinitions.Value.TryGetTool(entry.Name, out definition) && definition.IsSelectable();
-    }
 }

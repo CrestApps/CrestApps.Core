@@ -2,6 +2,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -9,13 +10,16 @@ namespace CrestApps.Core.AI.Orchestration;
 
 /// <summary>
 /// Provides dependency-aware tool registry lookups and relevance-based search using the shared
-/// <see cref="ITextTokenizer"/>.
+/// <see cref="ITextTokenizer"/>. Only the entries <see cref="IAIToolAccessGate"/> offers to the caller of the request
+/// are returned: an entry without an <see cref="ToolRegistryEntry.AccessSubject"/> is dropped and logged.
 /// </summary>
 internal sealed class DefaultToolRegistry : IToolRegistry
 {
     private readonly IEnumerable<IToolRegistryProvider> _providers;
     private readonly AIToolDefinitionOptions _toolOptions;
     private readonly ITextTokenizer _tokenizer;
+    private readonly IAIToolAccessGate _accessGate;
+    private readonly IUserAccessor _userAccessor;
     private readonly ILogger<DefaultToolRegistry> _logger;
 
     /// <summary>
@@ -24,24 +28,32 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// <param name="providers">The tool registry providers.</param>
     /// <param name="toolOptions">The tool definition options.</param>
     /// <param name="tokenizer">The tokenizer.</param>
+    /// <param name="accessGate">The access gate, which decides which entries are offered to the caller.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
     public DefaultToolRegistry(
         IEnumerable<IToolRegistryProvider> providers,
         IOptions<AIToolDefinitionOptions> toolOptions,
         ITextTokenizer tokenizer,
-        ILogger<DefaultToolRegistry> logger)
+        IAIToolAccessGate accessGate,
+        ILogger<DefaultToolRegistry> logger,
+        IUserAccessor userAccessor = null)
     {
         _providers = providers;
         _toolOptions = toolOptions.Value;
         _tokenizer = tokenizer;
+        _accessGate = accessGate;
+        _userAccessor = userAccessor;
         _logger = logger;
     }
 
     /// <summary>
-    /// Gets all.
+    /// Gets the entries of every provider that the caller of the request may be offered, with the dependencies of
+    /// each.
     /// </summary>
     /// <param name="context">The context.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The offered entries.</returns>
     public async Task<IReadOnlyList<ToolRegistryEntry>> GetAllAsync(
         AICompletionContext context,
         CancellationToken cancellationToken = default)
@@ -190,7 +202,44 @@ internal sealed class DefaultToolRegistry : IToolRegistry
             }
         }
 
-        return availableEntries;
+        return await OfferedEntriesAsync(availableEntries, cancellationToken);
+    }
+
+    private async Task<List<ToolRegistryEntry>> OfferedEntriesAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)
+    {
+        if (entries.Count == 0)
+        {
+            return entries;
+        }
+
+        // The caller is whoever owns the request now: a person, a visitor (a null principal is one), or the service
+        // identity background work runs as. A tool the caller may not use leaves no trace: not in the tool list, not in
+        // the plan, not in the system prompt, not in a search.
+        var caller = AIToolCaller.From(_userAccessor);
+        var offered = new List<ToolRegistryEntry>(entries.Count);
+
+        foreach (var entry in entries)
+        {
+            if (entry.AccessSubject is null)
+            {
+                _logger.LogWarning(
+                    "Tool '{ToolName}' from {Source} ({Id}) is not offered because its registry entry does not say who may call it. Set ToolRegistryEntry.AccessSubject in the provider that adds it.",
+                    entry.Name, entry.Source, entry.Id);
+
+                continue;
+            }
+
+            if (await _accessGate.CanOfferAsync(entry.AccessSubject, caller, cancellationToken))
+            {
+                offered.Add(entry);
+            }
+            else if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("Tool '{ToolName}' from {Source} ({Id}) is not offered to the current caller.", entry.Name, entry.Source, entry.Id);
+            }
+        }
+
+        return offered;
     }
 
     private void AddEntryWithDependencies(

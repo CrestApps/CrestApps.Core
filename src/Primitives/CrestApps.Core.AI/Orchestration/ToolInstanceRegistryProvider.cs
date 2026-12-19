@@ -109,6 +109,7 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
                 Description = description,
                 Source = ToolRegistryEntrySource.Local,
                 SourceId = instance.Source,
+                AccessSubject = AIToolAccessSubject.ForToolInstance(instance, functionName),
                 CreateAsync = _ => ValueTask.FromResult(SafeCreate(source, instance)),
             });
         }
