@@ -142,6 +142,41 @@ public sealed class AIToolInstanceAccessTests
         Assert.NotNull(entry.AccessSubject.Rule.DefaultPermissionResource);
     }
 
+    [Fact]
+    public async Task TheRegistry_GivesAnInstanceThatAlwaysAsksAnApprovalFloor_SoAnAutoApprovingPolicyStillAsks()
+    {
+        var asking = CreateHttpInstance("weather", "GET");
+        asking.Put(new AIToolInstanceAccessMetadata { RequiresApproval = true });
+
+        var byKind = CreateHttpInstance("purge", "DELETE");
+
+        using var provider = BuildRegistryProvider([asking, byKind]);
+        var registryProvider = new ToolInstanceRegistryProvider(provider, provider.GetRequiredService<ILogger<ToolInstanceRegistryProvider>>());
+
+        var settings = new AIToolApprovalSettings();
+
+        foreach (var kind in Enum.GetValues<AIToolKind>())
+        {
+            settings.Kinds[kind.ToString()] = new ToolApprovalRule { Mode = ToolApprovalMode.Never };
+        }
+
+        var policy = ToolApprovalPolicy.FromSettings(settings);
+
+        var entries = await registryProvider.GetToolsAsync(new AICompletionContext { ToolInstanceNames = ["weather", "purge"] }, TestContext.Current.CancellationToken);
+
+        var floored = entries.Single(entry => entry.Id == "tool-instance:weather");
+        var kindOnly = entries.Single(entry => entry.Id == "tool-instance:purge");
+
+        Assert.True(floored.RequiresApproval);
+        Assert.Equal(ToolApprovalMode.EveryCall, floored.ApprovalFloor);
+        Assert.False(policy.RunsWithoutAsking(floored));
+
+        // Destructive asks by its kind only, which the policy may lower.
+        Assert.True(kindOnly.RequiresApproval);
+        Assert.Null(kindOnly.ApprovalFloor);
+        Assert.True(policy.RunsWithoutAsking(kindOnly));
+    }
+
     [Theory]
     [InlineData(HttpApiRequestToolConstants.SourceName, AIToolCallers.Anyone, AIToolKind.Unspecified, false)]
     [InlineData(WebsiteSource, AIToolCallers.Anyone, AIToolKind.Unspecified, true)]

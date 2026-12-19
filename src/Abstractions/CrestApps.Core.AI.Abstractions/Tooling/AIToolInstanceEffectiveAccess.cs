@@ -42,6 +42,12 @@ public sealed class AIToolInstanceEffectiveAccess
     public bool RequiresApproval { get; private init; }
 
     /// <summary>
+    /// Gets a value indicating whether the instance's own rules ask for an approval on each call, whatever its kind. Such
+    /// an approval is a floor no approval policy lowers (see <see cref="AIToolAccessSubject.ApprovalFloor"/>).
+    /// </summary>
+    public bool RequiresApprovalExplicitly { get; private init; }
+
+    /// <summary>
     /// Gets the record the instance's default permission belongs to.
     /// </summary>
     /// <param name="instance">The instance.</param>
@@ -93,6 +99,7 @@ public sealed class AIToolInstanceEffectiveAccess
             Kind = kind,
             MinimumKind = minimumKind,
             RequiresApproval = metadata.RequiresApproval || kind.RequiresApproval(),
+            RequiresApprovalExplicitly = metadata.RequiresApproval,
         };
     }
 }

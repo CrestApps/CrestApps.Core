@@ -205,6 +205,58 @@ public sealed class McpInvokeFunctionTests
         AssertNotAvailable(result);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ARemoteToolAnAdministratorAlwaysWantsAskedFor_IsRefused_EvenWhenThePolicyLetsItsKindRunWithoutAsking(bool connectionAsks, bool toolAsks)
+    {
+        using var services = CreateInvocationServices(out var connection);
+        connection.Put(new McpConnectionAccessMetadata
+        {
+            Kind = AIToolKind.External,
+            RequiresApproval = connectionAsks,
+            Tools = new Dictionary<string, AIToolConnectionAccessSettings>
+            {
+                ["search"] = new() { RequiresApproval = toolAsks },
+            },
+        });
+
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        var text = Assert.IsType<string>(result);
+        using var document = JsonDocument.Parse(text);
+
+        Assert.Equal(McpInvokeFunction.NeedsApprovalMessage, document.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ARemoteToolWithANameAModelProviderWouldRefuse_IsNotAvailable()
+    {
+        using var services = CreateInvocationServices(out _, out _, "bad name!");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "bad name!", offered), TestContext.Current.CancellationToken);
+
+        AssertNotAvailable(result);
+    }
+
+    [Fact]
+    public async Task Invoke_NeverWritesTheConnection_WhenItHasNoPins()
+    {
+        using var services = CreateInvocationServices(out var connection, out var store, "search");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        store.Verify(catalog => catalog.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.False(connection.Has<McpConnectionToolPins>());
+    }
+
     [Fact]
     public void WhatARemotePromptOrResourceReturns_IsMarkedUntrusted_AndLosesItsHiddenCharacters()
     {
@@ -232,6 +284,11 @@ public sealed class McpInvokeFunctionTests
 
     private static ServiceProvider CreateInvocationServices(out McpConnection connection)
     {
+        return CreateInvocationServices(out connection, out _, "search");
+    }
+
+    private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, params string[] toolNames)
+    {
         var storedConnection = new McpConnection { ItemId = SelectedConnection };
         connection = storedConnection;
 
@@ -246,7 +303,7 @@ public sealed class McpInvokeFunctionTests
             .ReturnsAsync(new McpServerCapabilities
             {
                 IsHealthy = true,
-                Tools = [new McpServerCapability { Name = "search", Description = "Searches." }],
+                Tools = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches." }).ToList(),
             });
 
         var services = new ServiceCollection();
@@ -258,6 +315,8 @@ public sealed class McpInvokeFunctionTests
         services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
         services.AddSingleton<McpService>();
         services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
+
+        catalog = store;
 
         return services.BuildServiceProvider();
     }

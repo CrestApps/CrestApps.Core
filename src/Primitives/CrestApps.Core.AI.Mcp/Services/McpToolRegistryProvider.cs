@@ -112,7 +112,10 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
 
                     // The remote server wrote the description: it is cut to a length so it cannot crowd out the prompt.
                     var toolDescription = RemoteToolText.Limit(tool.Description) ?? toolName;
-                    var toolSchema = tool.InputSchema ?? _emptySchema;
+                    // The descriptions and titles inside the input schema reach the model too: they are cleaned the same way.
+                    var toolSchema = tool.InputSchema is JsonElement inputSchema
+                        ? RemoteToolText.SanitizeSchema(inputSchema)
+                        : _emptySchema;
                     var subject = connection.CreateToolAccessSubject(toolName);
 
                     entries.Add(new ToolRegistryEntry
@@ -124,6 +127,9 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
                         SourceId = connectionId,
                         Kind = subject.Kind,
                         RequiresApproval = subject.RequiresApproval,
+
+                        // An administrator's "always ask" on the connection or the tool is a floor no approval policy lowers.
+                        ApprovalFloor = subject.ApprovalFloor,
                         AccessSubject = subject,
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
                             new McpToolProxyFunction(toolName, toolDescription, toolSchema, connectionId)),

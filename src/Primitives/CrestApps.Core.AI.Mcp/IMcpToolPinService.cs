@@ -11,8 +11,9 @@ public interface IMcpToolPinService
     /// <summary>
     /// Gets the remote tools of a connection that may be offered: those whose name, description and input schema match
     /// the accepted ones. A connection created since tools were pinned offers none until an administrator accepts them.
-    /// Only a connection stored before that (it has no <see cref="McpConnectionToolPins"/> at all) gets the tools of its
-    /// first successful listing pinned, with a warning in the log.
+    /// Only a connection stored before that (it has no <see cref="McpConnectionToolPins"/> at all) has the tools of the
+    /// first successful listing this process sees kept in memory as its accepted tools, with a warning in the log, until
+    /// an administrator accepts them. It never writes the connection.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="capabilities">What the remote server lists now.</param>

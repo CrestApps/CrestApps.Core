@@ -117,6 +117,9 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
                 SourceId = instance.Source,
                 Kind = subject.Kind,
                 RequiresApproval = subject.RequiresApproval,
+
+                // An administrator's "always ask" on the instance is a floor no approval policy lowers.
+                ApprovalFloor = subject.ApprovalFloor,
                 AccessSubject = subject,
                 CreateAsync = _ => ValueTask.FromResult(SafeCreate(source, instance)),
             });

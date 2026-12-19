@@ -18,6 +18,11 @@ public sealed class RemoteToolTextTests
     [InlineData("Looks \u202Aup\u202B an\u202C acc\u202D\u202Eount.")]
     [InlineData("Looks \u2066up\u2067 an\u2068 acc\u2069ount.")]
     [InlineData("Looks up an account." + HiddenTagText)]
+    [InlineData("Looks\uFE00 up\uFE0F an account.")]
+    [InlineData("Looks\U000E0100 up\U000E01EF an account.")]
+    [InlineData("Looks\u00AD up\u180E an\u034F account.")]
+    [InlineData("Looks\u115F up\u1160 an\u3164 acc\uFFA0ount.")]
+    [InlineData("Looks\uFFF9 up\uFFFA an\uFFFB account.")]
     public void HiddenCharacters_AreRemoved_FromDescriptionsAndNames(string text)
     {
         const string expected = "Looks up an account.";

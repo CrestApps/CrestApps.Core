@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace CrestApps.Core.AI.Tooling;
 
@@ -9,8 +11,10 @@ namespace CrestApps.Core.AI.Tooling;
 /// </summary>
 /// <remarks>
 /// The characters removed are those that can carry an instruction a person reviewing the text does not see: Unicode tag
-/// characters (U+E0000 to U+E007F), zero-width characters (U+200B to U+200F, U+2060 to U+2064 and U+FEFF) and
-/// bidirectional controls (U+202A to U+202E and U+2066 to U+2069).
+/// characters (U+E0000 to U+E007F), zero-width characters (U+200B to U+200F, U+2060 to U+2064 and U+FEFF), bidirectional
+/// controls (U+202A to U+202E and U+2066 to U+2069), variation selectors (U+FE00 to U+FE0F and U+E0100 to U+E01EF), the
+/// soft hyphen (U+00AD), the Mongolian vowel separator (U+180E), the combining grapheme joiner (U+034F), the Hangul
+/// fillers (U+115F, U+1160, U+3164 and U+FFA0) and the interlinear annotation characters (U+FFF9 to U+FFFB).
 /// </remarks>
 public static class RemoteToolText
 {
@@ -56,8 +60,8 @@ public static class RemoteToolText
     }
 
     /// <summary>
-    /// Removes the characters a person cannot see from text a remote server wrote: Unicode tag characters, zero-width
-    /// characters and bidirectional controls. Text without them is returned as it is.
+    /// Removes the characters a person cannot see from text a remote server wrote (see the remarks of
+    /// <see cref="RemoteToolText"/>). Text without them is returned as it is.
     /// </summary>
     /// <param name="text">The text, or <see langword="null"/>.</param>
     /// <returns>The text without those characters, or the value itself when it is <see langword="null"/> or empty.</returns>
@@ -136,6 +140,30 @@ public static class RemoteToolText
     }
 
     /// <summary>
+    /// Cleans the text of a remote tool's input schema that a model reads: every <c>description</c> is cleaned and cut
+    /// (see <see cref="Limit"/>) and every <c>title</c> is cleaned and cut like a name (see <see cref="LimitName"/>),
+    /// wherever they are in the schema, when their value is a string. Other strings, such as <c>enum</c> values, are left
+    /// as the server wrote them: they are values the tool takes. A schema with nothing to clean is returned as it is.
+    /// </summary>
+    /// <param name="schema">The input schema.</param>
+    /// <returns>The cleaned schema.</returns>
+    public static JsonElement SanitizeSchema(JsonElement schema)
+    {
+        if (!NeedsSchemaCleaning(schema))
+        {
+            return schema;
+        }
+
+        var node = JsonNode.Parse(schema.GetRawText());
+
+        CleanSchemaNode(node);
+
+        using var document = JsonDocument.Parse(node.ToJsonString());
+
+        return document.RootElement.Clone();
+    }
+
+    /// <summary>
     /// Cleans and cuts a remote description (see <see cref="Limit"/>) and marks it as untrusted data from the remote
     /// server, for a prompt that lists it among instructions. Line breaks are folded so the description cannot start
     /// lines of its own, and the square brackets of the description are replaced with parentheses, so it cannot close
@@ -168,6 +196,86 @@ public static class RemoteToolText
             .Replace('\u2029', ' ');
     }
 
+    private static bool NeedsSchemaCleaning(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (property.Value.ValueKind == JsonValueKind.String && IsSchemaText(property.Name))
+                    {
+                        var text = property.Value.GetString();
+                        var clean = property.Name == "title" ? LimitName(text) : Limit(text);
+
+                        if (!string.Equals(clean, text, StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+                    }
+                    else if (NeedsSchemaCleaning(property.Value))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (NeedsSchemaCleaning(item))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private static void CleanSchemaNode(JsonNode node)
+    {
+        switch (node)
+        {
+            case JsonObject jsonObject:
+                foreach (var (name, value) in jsonObject.ToList())
+                {
+                    if (value is JsonValue jsonValue && IsSchemaText(name) && jsonValue.TryGetValue<string>(out var text))
+                    {
+                        var clean = name == "title" ? LimitName(text) : Limit(text);
+
+                        if (!string.Equals(clean, text, StringComparison.Ordinal))
+                        {
+                            jsonObject[name] = clean;
+                        }
+                    }
+                    else
+                    {
+                        CleanSchemaNode(value);
+                    }
+                }
+
+                break;
+
+            case JsonArray jsonArray:
+                foreach (var item in jsonArray)
+                {
+                    CleanSchemaNode(item);
+                }
+
+                break;
+        }
+    }
+
+    private static bool IsSchemaText(string name)
+    {
+        return name is "description" or "title";
+    }
+
     private static int IndexOfHidden(string text)
     {
         for (var i = 0; i < text.Length; i++)
@@ -182,8 +290,9 @@ public static class RemoteToolText
     }
 
     /// <summary>
-    /// Gets how many UTF-16 code units of a hidden character start at an index: 1 for a zero-width character or a
-    /// bidirectional control, 2 for a tag character (a surrogate pair), and 0 for anything else.
+    /// Gets how many UTF-16 code units of a hidden character start at an index: 1 for a hidden character of the Basic
+    /// Multilingual Plane, 2 for a tag character or a supplementary variation selector (a surrogate pair), and 0 for
+    /// anything else.
     /// </summary>
     private static int HiddenLengthAt(string text, int index)
     {
@@ -193,15 +302,25 @@ public static class RemoteToolText
             (>= '\u202A' and <= '\u202E') or
             (>= '\u2060' and <= '\u2064') or
             (>= '\u2066' and <= '\u2069') or
-            '\uFEFF')
+            (>= '\uFE00' and <= '\uFE0F') or
+            (>= '\uFFF9' and <= '\uFFFB') or
+            '\uFEFF' or
+            '\u00AD' or
+            '\u034F' or
+            '\u115F' or
+            '\u1160' or
+            '\u180E' or
+            '\u3164' or
+            '\uFFA0')
         {
             return 1;
         }
 
-        // The tag characters U+E0000 to U+E007F are the high surrogate U+DB40 followed by U+DC00 to U+DC7F.
+        // The tag characters U+E0000 to U+E007F are the high surrogate U+DB40 followed by U+DC00 to U+DC7F, and the
+        // variation selectors U+E0100 to U+E01EF are U+DB40 followed by U+DD00 to U+DDEF.
         if (c == '\uDB40' &&
             index + 1 < text.Length &&
-            text[index + 1] is >= '\uDC00' and <= '\uDC7F')
+            text[index + 1] is (>= '\uDC00' and <= '\uDC7F') or (>= '\uDD00' and <= '\uDDEF'))
         {
             return 2;
         }

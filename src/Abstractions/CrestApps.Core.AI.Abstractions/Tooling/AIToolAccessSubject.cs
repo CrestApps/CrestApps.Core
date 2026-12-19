@@ -16,7 +16,8 @@ public sealed class AIToolAccessSubject
         AIToolAccessRule rule,
         AIToolKind kind,
         bool requiresApproval,
-        AIToolDefinitionEntry definition)
+        AIToolDefinitionEntry definition,
+        bool requiresApprovalExplicitly = false)
     {
         Type = type;
         Name = name;
@@ -24,6 +25,7 @@ public sealed class AIToolAccessSubject
         Rule = rule;
         Kind = kind;
         RequiresApproval = requiresApproval;
+        ApprovalFloor = requiresApproval && requiresApprovalExplicitly ? ToolApprovalMode.EveryCall : null;
         Definition = definition;
         Key = string.IsNullOrEmpty(sourceId)
             ? $"{type}:{name}"
@@ -70,6 +72,15 @@ public sealed class AIToolAccessSubject
     public bool RequiresApproval { get; }
 
     /// <summary>
+    /// Gets the least strict approval the tool allows, or <see langword="null"/> when it has none: a tool whose approval
+    /// was asked for explicitly (an explicit <c>.RequireApproval()</c>, or an administrator's "always ask" on a tool
+    /// instance, an MCP or A2A connection, or one remote tool) has <see cref="ToolApprovalMode.EveryCall"/>, which no
+    /// approval policy lowers. A tool that requires an approval only because of its <see cref="Kind"/> has none. A tool
+    /// registry entry carries it as <see cref="ToolRegistryEntry.ApprovalFloor"/>.
+    /// </summary>
+    public ToolApprovalMode? ApprovalFloor { get; }
+
+    /// <summary>
     /// Gets the registration of a tool registered in code, or <see langword="null"/> for a tool from another source.
     /// </summary>
     public AIToolDefinitionEntry Definition { get; }
@@ -91,7 +102,8 @@ public sealed class AIToolAccessSubject
             definition.AccessRule,
             definition.Kind,
             definition.RequiresApproval,
-            definition);
+            definition,
+            definition.RequiresApprovalExplicit == true);
     }
 
     /// <summary>
@@ -117,7 +129,8 @@ public sealed class AIToolAccessSubject
             access.Rule,
             access.Kind,
             access.RequiresApproval,
-            null);
+            null,
+            access.RequiresApprovalExplicitly);
     }
 
     /// <summary>
@@ -153,7 +166,8 @@ public sealed class AIToolAccessSubject
             rule,
             kind,
             requiresApproval,
-            null);
+            null,
+            connectionSettings?.RequiresApproval == true || toolSettings?.RequiresApproval == true);
     }
 
     /// <summary>
@@ -187,7 +201,8 @@ public sealed class AIToolAccessSubject
             rule,
             kind,
             requiresApproval,
-            null);
+            null,
+            connectionSettings?.RequiresApproval == true);
     }
 
     /// <summary>

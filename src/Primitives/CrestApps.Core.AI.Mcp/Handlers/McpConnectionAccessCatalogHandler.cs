@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Handlers;
 using CrestApps.Core.Models;
@@ -8,16 +9,22 @@ using Microsoft.Extensions.Localization;
 namespace CrestApps.Core.AI.Mcp.Handlers;
 
 /// <summary>
-/// Checks the access rules of an MCP connection on every save, and marks a connection created from now on as one
-/// whose tools an administrator accepts before they are offered.
+/// Checks the access rules of an MCP connection on every save, marks a connection created from now on as one whose tools
+/// an administrator accepts before they are offered, and forgets the first listing kept in memory for a connection once
+/// its accepted tools are stored or it is deleted.
 /// </summary>
 internal sealed class McpConnectionAccessCatalogHandler : CatalogEntryHandlerBase<McpConnection>
 {
+    private readonly McpUnsavedToolPins _unsavedPins;
+
     internal readonly IStringLocalizer S;
 
-    public McpConnectionAccessCatalogHandler(IStringLocalizer<McpConnectionAccessCatalogHandler> stringLocalizer)
+    public McpConnectionAccessCatalogHandler(
+        IStringLocalizer<McpConnectionAccessCatalogHandler> stringLocalizer,
+        McpUnsavedToolPins unsavedPins = null)
     {
         S = stringLocalizer;
+        _unsavedPins = unsavedPins;
     }
 
     public override Task CreatingAsync(CreatingContext<McpConnection> context, CancellationToken cancellationToken = default)
@@ -29,6 +36,25 @@ internal sealed class McpConnectionAccessCatalogHandler : CatalogEntryHandlerBas
         {
             context.Model.Put(new McpConnectionToolPins());
         }
+
+        return Task.CompletedTask;
+    }
+
+    public override Task UpdatedAsync(UpdatedContext<McpConnection> context, CancellationToken cancellationToken = default)
+    {
+        // Accepted tools stored on the connection decide from now on. A save without them (an editor that does not show
+        // the tools) keeps the first listing kept in memory.
+        if (context.Model.TryGet<McpConnectionToolPins>(out var pins) && pins.Tools is not null)
+        {
+            _unsavedPins?.Remove(context.Model.ItemId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public override Task DeletedAsync(DeletedContext<McpConnection> context, CancellationToken cancellationToken = default)
+    {
+        _unsavedPins?.Remove(context.Model.ItemId);
 
         return Task.CompletedTask;
     }

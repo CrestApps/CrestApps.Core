@@ -294,6 +294,12 @@ internal sealed class McpInvokeFunction : AIFunction
             return McpInvokeAccess.Allowed;
         }
 
+        // A tool is offered only under a name every model provider accepts, so a call of any other name was not offered.
+        if (!RemoteToolText.IsValidToolName(id))
+        {
+            return McpInvokeAccess.NotAvailable;
+        }
+
         var metadataProvider = services.GetService<IMcpServerMetadataCacheProvider>();
         var pinService = services.GetService<IMcpToolPinService>();
 
@@ -323,6 +329,7 @@ internal sealed class McpInvokeFunction : AIFunction
             SourceId = connection.ItemId,
             Kind = subject.Kind,
             RequiresApproval = subject.RequiresApproval,
+            ApprovalFloor = subject.ApprovalFloor,
             AccessSubject = subject,
         };
 

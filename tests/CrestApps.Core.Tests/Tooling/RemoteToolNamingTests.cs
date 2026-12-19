@@ -106,6 +106,27 @@ public sealed class RemoteToolNamingTests
     }
 
     [Fact]
+    public async Task RemoteToolsThatShareANameIgnoringCase_AreAllLeftOut_WhateverOrderTheyComeIn()
+    {
+        // Neither remote server is trusted over the other, so neither gets the name, and the outcome never depends on
+        // the order the providers or the servers list them in.
+        IReadOnlyList<ToolRegistryEntry> entries =
+        [
+            McpEntry("search", "connection-a"),
+            McpEntry("Search", "connection-b"),
+            A2AEntry("SEARCH", "connection-c"),
+            McpEntry("lookup", "connection-a"),
+            A2AEntry("summarize", "connection-c"),
+        ];
+
+        var offered = await CreateRegistry(entries).GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+        var reversed = await CreateRegistry([.. entries.Reverse()]).GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["lookup", "summarize"], offered.Select(entry => entry.Name));
+        Assert.Equal(["lookup", "summarize"], reversed.Select(entry => entry.Name).Order());
+    }
+
+    [Fact]
     public async Task TheMaterializer_GivesASharedNameToTheApplicationsTool_EvenWhenTheRemoteOneComesFirst()
     {
         var remote = A2AEntry("lookup");
@@ -139,27 +160,27 @@ public sealed class RemoteToolNamingTests
             TestAccessSubjects.Caller(null));
     }
 
-    private static ToolRegistryEntry McpEntry(string name)
+    private static ToolRegistryEntry McpEntry(string name, string connectionId = ConnectionId)
     {
         return new ToolRegistryEntry
         {
-            Id = $"mcp:{ConnectionId}:{name}",
+            Id = $"mcp:{connectionId}:{name}",
             Name = name,
             Source = ToolRegistryEntrySource.McpServer,
-            SourceId = ConnectionId,
-            AccessSubject = AIToolAccessSubject.ForMcpTool(ConnectionId, name, OpenConnection()),
+            SourceId = connectionId,
+            AccessSubject = AIToolAccessSubject.ForMcpTool(connectionId, name, OpenConnection()),
         };
     }
 
-    private static ToolRegistryEntry A2AEntry(string name)
+    private static ToolRegistryEntry A2AEntry(string name, string connectionId = ConnectionId)
     {
         return new ToolRegistryEntry
         {
-            Id = $"a2a:{ConnectionId}:{name}",
+            Id = $"a2a:{connectionId}:{name}",
             Name = name,
             Source = ToolRegistryEntrySource.A2AAgent,
-            SourceId = ConnectionId,
-            AccessSubject = AIToolAccessSubject.ForA2AAgent(ConnectionId, name, OpenConnection()),
+            SourceId = connectionId,
+            AccessSubject = AIToolAccessSubject.ForA2AAgent(connectionId, name, OpenConnection()),
         };
     }
 

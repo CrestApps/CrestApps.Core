@@ -19,8 +19,10 @@ namespace CrestApps.Core.AI.Orchestration;
 /// A tool from outside the application (a client tool, an MCP server's tool or an A2A agent's skill) never takes the
 /// name of a tool of the application (a tool registered in code or one of its aliases, a tool instance or an agent),
 /// whether or not the caller is offered that tool, and a remote tool is offered only under a name every model provider
-/// accepts (see <see cref="RemoteToolText.IsValidToolName"/>). Remote tools are not renamed, so the selections and pins
-/// that name them keep working.
+/// accepts (see <see cref="RemoteToolText.IsValidToolName"/>). Remote tools that share a name (ignoring case), such as
+/// tools of two MCP connections or an MCP tool and an A2A skill, are all left out: neither remote server is trusted over
+/// the other, and the outcome never depends on the order the tools are listed in. Remote tools are not renamed, so the
+/// selections and pins that name them keep working.
 /// </remarks>
 internal sealed class DefaultToolRegistry : IToolRegistry
 {
@@ -231,7 +233,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// or not the caller is offered them, and the remote tools whose names a model provider would refuse: a client tool
     /// (an AG-UI frontend tool, a WebMCP page tool), an MCP server's tool or an A2A agent's skill must never stand in
     /// for a tool of the application, the model must never have two tools of one name, and one remote tool with a bad
-    /// name must not break every request that offers it.
+    /// name must not break every request that offers it. Remote tools that share a name are all dropped.
     /// </summary>
     /// <param name="entries">The entries of every provider.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -249,6 +251,12 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         var remoteNames = new HashSet<string>(
             entries.Where(entry => IsRemoteTool(entry) && !string.IsNullOrEmpty(entry.Name)).Select(entry => entry.Name),
             StringComparer.OrdinalIgnoreCase);
+
+        // Two remote tools of one name: neither is trusted over the other, so both are dropped, whatever the order.
+        var remoteNameCounts = entries
+            .Where(entry => IsRemoteTool(entry) && RemoteToolText.IsValidToolName(entry.Name))
+            .GroupBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
         var kept = new List<ToolRegistryEntry>(entries.Count);
 
         foreach (var entry in entries)
@@ -267,6 +275,17 @@ internal sealed class DefaultToolRegistry : IToolRegistry
                 _logger.LogWarning(
                     "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because its name is not 1 to 64 ASCII letters, digits, underscores or hyphens.",
                     RemoteToolText.LimitName(entry.Name),
+                    entry.AccessSubject.Type,
+                    entry.AccessSubject.SourceId ?? entry.SourceId);
+
+                continue;
+            }
+
+            if (isRemote && remoteNameCounts.TryGetValue(entry.Name, out var count) && count > 1)
+            {
+                _logger.LogWarning(
+                    "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because a tool of another remote connection has the same name.",
+                    entry.Name,
                     entry.AccessSubject.Type,
                     entry.AccessSubject.SourceId ?? entry.SourceId);
 
