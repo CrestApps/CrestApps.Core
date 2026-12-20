@@ -19,10 +19,12 @@ namespace CrestApps.Core.AI.Orchestration;
 /// A tool from outside the application (a client tool, an MCP server's tool or an A2A agent's skill) never takes the
 /// name of a tool of the application (a tool registered in code or one of its aliases, a tool instance or an agent),
 /// whether or not the caller is offered that tool, and a remote tool is offered only under a name every model provider
-/// accepts (see <see cref="RemoteToolText.IsValidToolName"/>). Remote tools that share a name (ignoring case), such as
-/// tools of two MCP connections or an MCP tool and an A2A skill, are all left out: neither remote server is trusted over
-/// the other, and the outcome never depends on the order the tools are listed in. Remote tools are not renamed, so the
-/// selections and pins that name them keep working.
+/// accepts (see <see cref="RemoteToolText.IsValidToolName"/>). Remote tools that share a name (ignoring case) are decided
+/// among the remote tools the caller is offered, so a remote tool the caller may not use never knocks out one the caller
+/// may: of an MCP tool and an A2A skill, the MCP tool is kept (an administrator accepted it, as pinned), and two MCP tools
+/// of different connections, or two A2A skills, are all left out, since neither remote server is trusted over the other.
+/// The outcome never depends on the order the tools are listed in. Remote tools are not renamed, so the selections and
+/// pins that name them keep working.
 /// </remarks>
 internal sealed class DefaultToolRegistry : IToolRegistry
 {
@@ -225,7 +227,11 @@ internal sealed class DefaultToolRegistry : IToolRegistry
             }
         }
 
-        return await OfferedEntriesAsync(await DropShadowingToolsAsync(availableEntries, cancellationToken), cancellationToken);
+        // The offer check runs first, so the remote tools that collide are counted among the ones this caller is
+        // offered; the names they may not take are still read from every entry.
+        var offeredEntries = await OfferedEntriesAsync(availableEntries, cancellationToken);
+
+        return await DropShadowingToolsAsync(offeredEntries, availableEntries, cancellationToken);
     }
 
     /// <summary>
@@ -233,33 +239,44 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// or not the caller is offered them, and the remote tools whose names a model provider would refuse: a client tool
     /// (an AG-UI frontend tool, a WebMCP page tool), an MCP server's tool or an A2A agent's skill must never stand in
     /// for a tool of the application, the model must never have two tools of one name, and one remote tool with a bad
-    /// name must not break every request that offers it. Remote tools that share a name are all dropped.
+    /// name must not break every request that offers it.
     /// </summary>
-    /// <param name="entries">The entries of every provider.</param>
+    /// <remarks>
+    /// Remote tools that share a name are counted among the offered ones only, so a remote server cannot knock out a tool
+    /// the caller is offered by publishing a tool of the same name that the caller is not offered. Of those, an MCP tool
+    /// wins over an A2A skill: an administrator accepted each MCP tool as it is listed (it is pinned), while an agent's
+    /// skills are not pinned and may change at any time. Two MCP tools, or two A2A skills, of one name are all dropped,
+    /// and an A2A skill is dropped whenever an MCP tool of its name is offered, even when that tool is dropped too. A
+    /// client tool may not take the name of any remote tool of the request, offered or not.
+    /// </remarks>
+    /// <param name="offeredEntries">The entries the caller is offered.</param>
+    /// <param name="allEntries">The entries of every provider, offered or not, whose names are read.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The entries without the tools that collide or have a bad name.</returns>
-    private async Task<List<ToolRegistryEntry>> DropShadowingToolsAsync(List<ToolRegistryEntry> entries, CancellationToken cancellationToken)
+    /// <returns>The offered entries without the tools that collide or have a bad name.</returns>
+    private async Task<List<ToolRegistryEntry>> DropShadowingToolsAsync(
+        List<ToolRegistryEntry> offeredEntries,
+        List<ToolRegistryEntry> allEntries,
+        CancellationToken cancellationToken)
     {
-        if (!entries.Any(entry => IsOutsideTool(entry)))
+        if (!offeredEntries.Any(entry => IsOutsideTool(entry)))
         {
-            return entries;
+            return offeredEntries;
         }
 
-        var applicationNames = await GetApplicationToolNamesAsync(entries, cancellationToken);
+        var applicationNames = await GetApplicationToolNamesAsync(allEntries, cancellationToken);
 
-        // A client tool may not take the name of a remote tool of this request either: the server keeps its tools.
+        // A client tool may not take the name of a remote tool of this request either, offered or not: the server keeps
+        // its tools.
         var remoteNames = new HashSet<string>(
-            entries.Where(entry => IsRemoteTool(entry) && !string.IsNullOrEmpty(entry.Name)).Select(entry => entry.Name),
+            allEntries.Where(entry => IsRemoteTool(entry) && !string.IsNullOrEmpty(entry.Name)).Select(entry => entry.Name),
             StringComparer.OrdinalIgnoreCase);
 
-        // Two remote tools of one name: neither is trusted over the other, so both are dropped, whatever the order.
-        var remoteNameCounts = entries
-            .Where(entry => IsRemoteTool(entry) && RemoteToolText.IsValidToolName(entry.Name))
-            .GroupBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-        var kept = new List<ToolRegistryEntry>(entries.Count);
+        // The offered remote tools of each name, by source. A tool the caller is not offered never decides for one it is.
+        var mcpNameCounts = CountOfferedRemoteNames(offeredEntries, AIToolAccessSubjectType.McpTool);
+        var a2aNameCounts = CountOfferedRemoteNames(offeredEntries, AIToolAccessSubjectType.A2AAgent);
+        var kept = new List<ToolRegistryEntry>(offeredEntries.Count);
 
-        foreach (var entry in entries)
+        foreach (var entry in offeredEntries)
         {
             if (!IsOutsideTool(entry))
             {
@@ -281,13 +298,24 @@ internal sealed class DefaultToolRegistry : IToolRegistry
                 continue;
             }
 
-            if (isRemote && remoteNameCounts.TryGetValue(entry.Name, out var count) && count > 1)
+            if (isRemote && CollidesWithAnotherRemoteTool(entry, mcpNameCounts, a2aNameCounts, out var lostToMcpTool))
             {
-                _logger.LogWarning(
-                    "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because a tool of another remote connection has the same name.",
-                    entry.Name,
-                    entry.AccessSubject.Type,
-                    entry.AccessSubject.SourceId ?? entry.SourceId);
+                if (lostToMcpTool)
+                {
+                    _logger.LogWarning(
+                        "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because a tool of an MCP connection, which an administrator accepted, has the same name.",
+                        entry.Name,
+                        entry.AccessSubject.Type,
+                        entry.AccessSubject.SourceId ?? entry.SourceId);
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because a tool of another remote connection has the same name.",
+                        entry.Name,
+                        entry.AccessSubject.Type,
+                        entry.AccessSubject.SourceId ?? entry.SourceId);
+                }
 
                 continue;
             }
@@ -317,6 +345,51 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         }
 
         return kept;
+    }
+
+    /// <summary>
+    /// Counts the offered remote tools of one source under each valid name, ignoring case.
+    /// </summary>
+    private static Dictionary<string, int> CountOfferedRemoteNames(List<ToolRegistryEntry> offeredEntries, AIToolAccessSubjectType type)
+    {
+        return offeredEntries
+            .Where(entry => entry.AccessSubject?.Type == type && RemoteToolText.IsValidToolName(entry.Name))
+            .GroupBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Whether an offered remote tool shares its name with another offered remote tool and is dropped: an MCP tool when
+    /// another MCP tool has its name; an A2A skill when any MCP tool, or another A2A skill, has its name.
+    /// </summary>
+    /// <param name="entry">The remote tool.</param>
+    /// <param name="mcpNameCounts">The offered MCP tools of each name.</param>
+    /// <param name="a2aNameCounts">The offered A2A skills of each name.</param>
+    /// <param name="lostToMcpTool">Set when the tool is an A2A skill dropped because an MCP tool has its name.</param>
+    /// <returns><see langword="true"/> when the tool is dropped.</returns>
+    private static bool CollidesWithAnotherRemoteTool(
+        ToolRegistryEntry entry,
+        Dictionary<string, int> mcpNameCounts,
+        Dictionary<string, int> a2aNameCounts,
+        out bool lostToMcpTool)
+    {
+        lostToMcpTool = false;
+
+        mcpNameCounts.TryGetValue(entry.Name, out var mcpCount);
+
+        if (entry.AccessSubject.Type == AIToolAccessSubjectType.McpTool)
+        {
+            return mcpCount > 1;
+        }
+
+        if (mcpCount > 0)
+        {
+            lostToMcpTool = true;
+
+            return true;
+        }
+
+        return a2aNameCounts.TryGetValue(entry.Name, out var a2aCount) && a2aCount > 1;
     }
 
     /// <summary>

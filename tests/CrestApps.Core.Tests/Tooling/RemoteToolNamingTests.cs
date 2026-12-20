@@ -108,8 +108,8 @@ public sealed class RemoteToolNamingTests
     [Fact]
     public async Task RemoteToolsThatShareANameIgnoringCase_AreAllLeftOut_WhateverOrderTheyComeIn()
     {
-        // Neither remote server is trusted over the other, so neither gets the name, and the outcome never depends on
-        // the order the providers or the servers list them in.
+        // Neither MCP server is trusted over the other, so neither gets the name, and the A2A skill does not get it
+        // either: the outcome never depends on the order the providers or the servers list them in.
         IReadOnlyList<ToolRegistryEntry> entries =
         [
             McpEntry("search", "connection-a"),
@@ -124,6 +124,57 @@ public sealed class RemoteToolNamingTests
 
         Assert.Equal(["lookup", "summarize"], offered.Select(entry => entry.Name));
         Assert.Equal(["lookup", "summarize"], reversed.Select(entry => entry.Name).Order());
+    }
+
+    [Fact]
+    public async Task ARemoteToolTheCallerIsNotOffered_DoesNotKnockOutAnOfferedRemoteToolOfTheSameName()
+    {
+        // A second server publishes tools named like the ones the caller is offered, but the caller may not use that
+        // server: the tools the caller is offered keep their names, whatever order they come in.
+        IReadOnlyList<ToolRegistryEntry> entries =
+        [
+            McpEntry("search", "connection-a"),
+            McpEntry("Search", "connection-hidden", GuardedConnection()),
+            A2AEntry("summarize", "connection-c"),
+            McpEntry("summarize", "connection-hidden", GuardedConnection()),
+        ];
+
+        var offered = await CreateRegistry(entries).GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+        var reversed = await CreateRegistry([.. entries.Reverse()]).GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["search", "summarize"], offered.Select(entry => entry.Name));
+        Assert.Equal(["search", "summarize"], reversed.Select(entry => entry.Name).Order());
+    }
+
+    [Fact]
+    public async Task AnMcpToolAndAnA2ASkillOfOneName_KeepTheMcpTool_WhateverOrderTheyComeIn()
+    {
+        // An administrator accepted the MCP tool as it is listed (it is pinned); an agent's skills are not pinned.
+        IReadOnlyList<ToolRegistryEntry> entries =
+        [
+            A2AEntry("Lookup_Order", "connection-agent"),
+            McpEntry("lookup_order", "connection-a"),
+        ];
+
+        var offered = await CreateRegistry(entries).GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+        var reversed = await CreateRegistry([.. entries.Reverse()]).GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        var kept = Assert.Single(offered);
+        Assert.Equal(AIToolAccessSubjectType.McpTool, kept.AccessSubject.Type);
+        Assert.Equal(AIToolAccessSubjectType.McpTool, Assert.Single(reversed).AccessSubject.Type);
+    }
+
+    [Fact]
+    public async Task TwoMcpToolsOfOneName_AreBothLeftOut()
+    {
+        var offered = await CreateRegistry(
+        [
+            McpEntry("lookup_order", "connection-a"),
+            McpEntry("Lookup_Order", "connection-b"),
+            McpEntry("list_orders", "connection-b"),
+        ]).GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["list_orders"], offered.Select(entry => entry.Name));
     }
 
     [Fact]
@@ -160,7 +211,7 @@ public sealed class RemoteToolNamingTests
             TestAccessSubjects.Caller(null));
     }
 
-    private static ToolRegistryEntry McpEntry(string name, string connectionId = ConnectionId)
+    private static ToolRegistryEntry McpEntry(string name, string connectionId = ConnectionId, AIToolConnectionAccessSettings access = null)
     {
         return new ToolRegistryEntry
         {
@@ -168,11 +219,11 @@ public sealed class RemoteToolNamingTests
             Name = name,
             Source = ToolRegistryEntrySource.McpServer,
             SourceId = connectionId,
-            AccessSubject = AIToolAccessSubject.ForMcpTool(connectionId, name, OpenConnection()),
+            AccessSubject = AIToolAccessSubject.ForMcpTool(connectionId, name, access ?? OpenConnection()),
         };
     }
 
-    private static ToolRegistryEntry A2AEntry(string name, string connectionId = ConnectionId)
+    private static ToolRegistryEntry A2AEntry(string name, string connectionId = ConnectionId, AIToolConnectionAccessSettings access = null)
     {
         return new ToolRegistryEntry
         {
@@ -180,7 +231,7 @@ public sealed class RemoteToolNamingTests
             Name = name,
             Source = ToolRegistryEntrySource.A2AAgent,
             SourceId = connectionId,
-            AccessSubject = AIToolAccessSubject.ForA2AAgent(connectionId, name, OpenConnection()),
+            AccessSubject = AIToolAccessSubject.ForA2AAgent(connectionId, name, access ?? OpenConnection()),
         };
     }
 
@@ -188,6 +239,12 @@ public sealed class RemoteToolNamingTests
     private static AIToolConnectionAccessSettings OpenConnection()
     {
         return new AIToolConnectionAccessSettings { Callers = AIToolCallers.Anyone, Kind = AIToolKind.Read };
+    }
+
+    // A connection only signed-in users may use, so its tools are not offered to the visitor of these tests.
+    private static AIToolConnectionAccessSettings GuardedConnection()
+    {
+        return new AIToolConnectionAccessSettings { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.Read };
     }
 
     private sealed class StaticProvider : IToolRegistryProvider
