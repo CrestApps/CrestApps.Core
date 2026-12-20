@@ -84,12 +84,12 @@ public sealed class DefaultToolMaterializerTests
         using var provider = BuildToolServices(_ => { }, role is null ? null : User(role));
         using var scope = provider.CreateScope();
 
-#pragma warning disable CS0618 // The obsolete switches must not turn the check off.
         var result = await scope.ServiceProvider.GetRequiredService<IToolMaterializer>().MaterializeAsync(
             [guarded, CreateEntry("open", "open", ToolRegistryEntrySource.Local, new TestAIFunction("open"))],
-            new ToolMaterializationOptions { EnforceListableAccess = false, User = User("Editor") },
+            new ToolMaterializationOptions { SupportsToolApproval = true },
             TestContext.Current.CancellationToken);
 
+#pragma warning disable CS0618 // The obsolete list stays empty: a denied tool leaves no trace.
         Assert.Empty(result.DeniedToolNames);
 #pragma warning restore CS0618
         Assert.Equal(offered, result.Tools.Any(tool => tool.Name == "guarded"));

@@ -54,6 +54,32 @@ public static class AIServiceIdentity
     }
 
     /// <summary>
+    /// Gets the name of a service identity: the value of the <see cref="ClaimType"/> claim of the identity that marks the
+    /// principal as one (see <see cref="IsServicePrincipal"/>).
+    /// </summary>
+    /// <param name="principal">The principal.</param>
+    /// <returns>The name, or <see langword="null"/> when the principal is not a service identity.</returns>
+    public static string GetServiceName(ClaimsPrincipal principal)
+    {
+        if (principal is null)
+        {
+            return null;
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (identity.IsAuthenticated &&
+                string.Equals(identity.AuthenticationType, AuthenticationType, StringComparison.Ordinal) &&
+                identity.FindFirst(ClaimType)?.Value is { Length: > 0 } name)
+            {
+                return name;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Creates a service principal: an authenticated identity of the <see cref="AuthenticationType"/> authentication
     /// type, with a <see cref="ClaimType"/> claim and a name claim that carry <paramref name="name"/>, and the given
     /// claims, such as the roles it acts as.

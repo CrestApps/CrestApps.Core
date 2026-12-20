@@ -111,6 +111,36 @@ public static class AIToolAuditor
         await RecordAsync(sink, record, logger, cancellationToken);
     }
 
+    /// <summary>
+    /// Gets the name a record shows for a caller: none for a visitor, the service identity's name for a service, with the
+    /// name of the person or client it acts for when it marks another principal, and the identity name of a user.
+    /// </summary>
+    private static string GetCallerName(AIToolCaller caller)
+    {
+        if (caller.IsVisitor)
+        {
+            return null;
+        }
+
+        if (caller.Trust != AIToolCallerTrust.Service)
+        {
+            return caller.Principal?.Identity?.Name;
+        }
+
+        var serviceName = AIServiceIdentity.GetServiceName(caller.Principal);
+        var actingFor = caller.Principal?.Identities
+            .Where(identity => identity.IsAuthenticated && !string.Equals(identity.AuthenticationType, AIServiceIdentity.AuthenticationType, StringComparison.Ordinal))
+            .Select(identity => identity.Name)
+            .FirstOrDefault(name => !string.IsNullOrEmpty(name));
+
+        if (string.IsNullOrEmpty(actingFor) || string.Equals(actingFor, serviceName, StringComparison.Ordinal))
+        {
+            return serviceName;
+        }
+
+        return string.IsNullOrEmpty(serviceName) ? actingFor : $"{serviceName} for {actingFor}";
+    }
+
     private static AIToolAuditRecord CreateRecord(AIToolCaller caller, AIToolAuditOutcome outcome, string path)
     {
         caller ??= AIToolCaller.Visitor;
@@ -119,7 +149,7 @@ public static class AIToolAuditor
         {
             Outcome = outcome,
             CallerTrust = caller.Trust,
-            CallerName = caller.IsVisitor ? null : caller.Principal?.Identity?.Name,
+            CallerName = GetCallerName(caller),
             Path = path,
         };
 

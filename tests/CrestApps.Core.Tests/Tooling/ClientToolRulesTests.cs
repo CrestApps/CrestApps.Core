@@ -54,6 +54,23 @@ public sealed class ClientToolRulesTests
         Assert.DoesNotContain(request.ClientTools, tool => tool.Name is "bad name!" or "verbose" or "huge" or "GET_WEATHER" || tool.Name.Length > 64);
     }
 
+    /// <summary>
+    /// Verifies the function names a client tool may declare: 1 to 64 ASCII letters, digits, underscores or hyphens, with
+    /// nothing after them, not even a line break.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <param name="expected">Whether the name is valid.</param>
+    [Theory]
+    [InlineData("highlight_field", true)]
+    [InlineData("highlight-field", true)]
+    [InlineData("highlight_field\n", false)]
+    [InlineData("highlight field", false)]
+    [InlineData("", false)]
+    public void ClientToolNames_AreOnlyLettersDigitsUnderscoresAndHyphens(string name, bool expected)
+    {
+        Assert.Equal(expected, AIClientToolLimits.IsValidFunctionName(name));
+    }
+
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, true)]

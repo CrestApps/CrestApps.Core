@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling;
 
@@ -164,6 +166,62 @@ public static class AIToolPickerSelection
         }
 
         return Apply(savedAgentNames, postedAgentNames, pickable.Contains, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Gets the names of the tool instances a user may pick: those the access gate would offer to the caller of the
+    /// request, by the rules of each instance and of its source.
+    /// </summary>
+    /// <param name="services">The services of the request, whose caller is the user.</param>
+    /// <param name="instances">The tool instances.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The names of the pickable instances.</returns>
+    public static async Task<HashSet<string>> GetPickableToolInstanceNamesAsync(
+        IServiceProvider services,
+        IEnumerable<AIToolInstance> instances,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        var options = services.GetService<IOptions<AIOptions>>()?.Value ?? new AIOptions();
+        var pickable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var instance in instances ?? [])
+        {
+            if (instance is null || string.IsNullOrWhiteSpace(instance.Name) || pickable.Contains(instance.Name))
+            {
+                continue;
+            }
+
+            if (await services.IsAIToolOfferedAsync(options.CreateToolInstanceSubject(instance), cancellationToken))
+            {
+                pickable.Add(instance.Name);
+            }
+        }
+
+        return pickable;
+    }
+
+    /// <summary>
+    /// Applies a posted selection of tool instances to a saved one. An instance is pickable when the access gate would
+    /// offer it to the caller of the request (see <see cref="GetPickableToolInstanceNamesAsync"/>).
+    /// </summary>
+    /// <param name="services">The services of the request, whose caller is the user.</param>
+    /// <param name="instances">The tool instances.</param>
+    /// <param name="savedNames">The instances saved before the post, or <see langword="null"/> for none.</param>
+    /// <param name="postedNames">The instances the user posted, or <see langword="null"/> for none.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The instance names to save.</returns>
+    public static async Task<string[]> ApplyToolInstanceNamesAsync(
+        IServiceProvider services,
+        IEnumerable<AIToolInstance> instances,
+        IEnumerable<string> savedNames,
+        IEnumerable<string> postedNames,
+        CancellationToken cancellationToken = default)
+    {
+        var pickable = await GetPickableToolInstanceNamesAsync(services, instances, cancellationToken);
+
+        return Apply(savedNames, postedNames, pickable.Contains, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>

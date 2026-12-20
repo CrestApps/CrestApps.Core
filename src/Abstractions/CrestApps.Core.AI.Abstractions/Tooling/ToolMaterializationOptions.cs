@@ -1,5 +1,3 @@
-using System.Security.Claims;
-
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
@@ -13,20 +11,6 @@ public sealed class ToolMaterializationOptions
     /// options.
     /// </summary>
     public static ToolMaterializationOptions Default { get; } = new();
-
-    /// <summary>
-    /// Gets a value that is no longer read. Every entry is offered only when <see cref="IAIToolAccessGate"/> offers it to
-    /// the caller of the request, for every kind of request.
-    /// </summary>
-    [Obsolete("Every request is checked: the materializer offers an entry only when IAIToolAccessGate offers it to the caller. This value is ignored.")]
-    public bool EnforceListableAccess { get; init; }
-
-    /// <summary>
-    /// Gets a value that is no longer read. The caller of the request comes from <see cref="CrestApps.Core.Security.IUserAccessor"/>,
-    /// and a <see langword="null"/> principal is a visitor.
-    /// </summary>
-    [Obsolete("The caller comes from IUserAccessor; background work sets it with IUserAccessor.BeginScope. This value is ignored.")]
-    public ClaimsPrincipal User { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether the caller can ask a person to approve a tool call. When it is

@@ -142,6 +142,40 @@ public sealed class ToolApprovalAccessCheckTests
         Assert.True(answers["send_receipt"].Approved);
     }
 
+    /// <summary>
+    /// Verifies that a round with a refused call and a call whose tool needs no approval is answered without asking a
+    /// person: nothing is left for a person to decide, so the refused call is answered with the reason and the other runs.
+    /// </summary>
+    /// <param name="streaming">Whether the response is streamed.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARefusedCall_BesideACallThatNeedsNoApproval_AsksNobody(bool streaming)
+    {
+        var (services, _) = CreateServices(new StubGate(name => name != ToolName));
+        var refundRan = 0;
+        var lookupRan = 0;
+        var provider = new ScriptedChatClient(
+            CallResponse(("call-1", ToolName), ("call-2", "look_up_order")),
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "Order 42 was found; the refund was not done.")));
+
+        var contents = await CompleteAsync(
+            services,
+            provider,
+            [CreateApprovalTool(ToolName, () => refundRan++), CreateTool("look_up_order", () => lookupRan++)],
+            streaming);
+
+        Assert.DoesNotContain(contents, content => content is ToolApprovalRequestContent);
+        Assert.Contains(contents, content => content is TextContent { Text: "Order 42 was found; the refund was not done." });
+        Assert.Equal(0, refundRan);
+        Assert.Equal(1, lookupRan);
+
+        var results = provider.Histories[^1].SelectMany(message => message.Contents).OfType<FunctionResultContent>().ToDictionary(result => result.CallId);
+
+        Assert.Contains(ToolApprovalRequests.RefusedReason, results["call-1"].Result?.ToString(), StringComparison.Ordinal);
+        Assert.Equal("done", results["call-2"].Result?.ToString());
+    }
+
     private static async Task<List<AIContent>> CompleteAsync(IServiceProvider services, ScriptedChatClient provider, IList<AITool> tools, bool streaming)
     {
         var client = new ChatClientBuilder(provider)
@@ -198,6 +232,21 @@ public sealed class ToolApprovalAccessCheckTests
             name);
 
         return new ApprovalRequiredAIFunction(function).WithAccessCheck(subject);
+    }
+
+    private static AIFunction CreateTool(string name, Action onRun)
+    {
+        var subject = AIToolAccessSubject.Create(AIToolAccessSubjectType.ToolInstance, name, null, AIToolAccessRule.SignedInUser, AIToolKind.Read, requiresApproval: false);
+        var function = AIFunctionFactory.Create(
+            (string orderId) =>
+            {
+                onRun();
+
+                return "done";
+            },
+            name);
+
+        return function.WithAccessCheck(subject);
     }
 
     private static (ServiceProvider Services, RecordingAIToolAuditSink Sink) CreateServices(IAIToolAccessGate gate)

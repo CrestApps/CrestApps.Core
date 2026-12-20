@@ -91,29 +91,8 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                     continue;
                 }
 
-                // Skills whose names are the same once they are made valid (compared ignoring case, as tool names are
-                // matched) are all left out: which one the model would get must not depend on the order the remote
-                // agent lists them in.
-                var named = agentCard.Skills
-                    .Select(skill => (Skill: skill, Name: SanitizeToolName(skill?.Id ?? skill?.Name ?? connection.DisplayText)))
-                    .Where(pair => pair.Skill is not null && pair.Name is not null)
-                    .ToList();
-                var nameCounts = named
-                    .GroupBy(pair => pair.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-
-                foreach (var (skill, skillName) in named)
+                foreach (var (skill, skillName) in A2AOfferedSkills.Get(agentCard, connection, _logger))
                 {
-                    if (nameCounts[skillName] > 1)
-                    {
-                        _logger.LogWarning(
-                            "The skill '{SkillName}' of A2A connection '{ConnectionId}' is not offered because another skill of the agent has the same name.",
-                            skillName,
-                            connectionId);
-
-                        continue;
-                    }
-
                     var capturedConnectionId = connectionId;
 
                     // The remote agent wrote the description: it is cut to a length so it cannot crowd out the prompt.
@@ -134,7 +113,7 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
                         ApprovalFloor = subject.ApprovalFloor,
                         AccessSubject = subject,
                         CreateAsync = _ => ValueTask.FromResult<AITool>(
-                            new A2AAgentProxyTool(skillName, description, connection.Endpoint, capturedConnectionId)),
+                            new A2AAgentProxyTool(skillName, description, connection.Endpoint, capturedConnectionId, skill.Id ?? skill.Name)),
                     });
                 }
             }
@@ -145,50 +124,5 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
         }
 
         return entries;
-    }
-
-    /// <summary>
-    /// Replaces each character that is not an ASCII letter, an ASCII digit or an underscore with an underscore. Letters
-    /// and digits of other alphabets are replaced too, so a skill cannot take a name that only looks like another tool's.
-    /// </summary>
-    /// <param name="name">The tool name.</param>
-    /// <returns>
-    /// The original name when valid; otherwise, a sanitized name, or <see langword="null"/> when there is no name.
-    /// </returns>
-    private static string SanitizeToolName(string name)
-    {
-        if (string.IsNullOrEmpty(name))
-        {
-            return null;
-        }
-
-        for (var i = 0; i < name.Length; i++)
-        {
-            var c = name[i];
-
-            if (char.IsAsciiLetterOrDigit(c) || c == '_')
-            {
-                continue;
-            }
-
-            return string.Create(name.Length, name, static (sanitized, value) =>
-            {
-                for (var j = 0; j < value.Length; j++)
-                {
-                    var character = value[j];
-
-                    if (char.IsAsciiLetterOrDigit(character) || character == '_')
-                    {
-                        sanitized[j] = character;
-                    }
-                    else
-                    {
-                        sanitized[j] = '_';
-                    }
-                }
-            });
-        }
-
-        return name;
     }
 }

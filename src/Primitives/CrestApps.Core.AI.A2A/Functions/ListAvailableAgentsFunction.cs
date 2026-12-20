@@ -102,9 +102,9 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
                 : [];
             foreach (var connection in connections)
             {
-                // A connection whose agent the caller may not call leaves no trace in the list.
+                // A connection the caller may use none of leaves no trace in the list, and its card is not fetched.
                 if (string.IsNullOrWhiteSpace(connection.Endpoint) ||
-                    !await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(connection.DisplayText ?? connection.ItemId), cancellationToken))
+                    !await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(string.IsNullOrEmpty(connection.DisplayText) ? connection.ItemId : connection.DisplayText), cancellationToken))
                 {
                     continue;
                 }
@@ -117,9 +117,24 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
                         continue;
                     }
 
-                    foreach (var skill in agentCard.Skills)
+                    // The skills the tool registry offers, under the names it offers them, each checked as the registry checks
+                    // it. What the remote agent wrote is cleaned and marked as untrusted.
+                    foreach (var (skill, skillName) in A2AOfferedSkills.Get(agentCard, connection, logger: null))
                     {
-                        agents.Add(new { name = skill.Name ?? skill.Id, id = skill.Id, description = RemoteToolText.Limit(skill.Description ?? agentCard.Description), source = "remote", host = connection.DisplayText, tags = skill.Tags, });
+                        if (!await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(skillName), cancellationToken))
+                        {
+                            continue;
+                        }
+
+                        agents.Add(new
+                        {
+                            name = RemoteToolText.LimitName(skill.Name ?? skillName),
+                            id = skillName,
+                            description = RemoteToolText.MarkUntrusted(skill.Description ?? agentCard.Description),
+                            source = "remote",
+                            host = RemoteToolText.LimitName(connection.DisplayText),
+                            tags = A2AOfferedSkills.LimitTags(skill.Tags),
+                        });
                     }
                 }
                 catch (Exception ex)

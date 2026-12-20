@@ -17,6 +17,43 @@ namespace CrestApps.Core.Tests.Core.Mcp;
 public sealed class DefaultMcpCapabilityResolverTests
 {
     /// <summary>
+    /// Verifies that only the tools an administrator accepted are resolved: a tool nobody accepted, or one that changed
+    /// since it was accepted, is left out, and the server's prompts are still resolved.
+    /// </summary>
+    [Fact]
+    public async Task ResolveAsync_LeavesOutToolsNobodyAccepted()
+    {
+        var server = CreateServer(
+            "server-a",
+            tools:
+            [
+                CreateCapability("accepted-tool"),
+                CreateCapability("new-tool"),
+            ],
+            prompts:
+            [
+                CreateCapability("prompt-a"),
+            ]);
+        var harness = CreateHarness(
+            [CreateConnection("server-a")],
+            [server],
+            unacceptedTools: new HashSet<string>(StringComparer.Ordinal) { "new-tool" });
+
+        var result = await harness.Resolver.ResolveAsync(
+            "anything",
+            null,
+            ["server-a"],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                ("server-a", "accepted-tool", McpCapabilityType.Tool),
+                ("server-a", "prompt-a", McpCapabilityType.Prompt),
+            ],
+            result.Candidates.Select(candidate => (candidate.ConnectionId, candidate.CapabilityName, candidate.CapabilityType)).ToArray());
+    }
+
+    /// <summary>
     /// Verifies that the include-all path preserves connection, capability-type, and source-list order.
     /// </summary>
     [Fact]
@@ -943,7 +980,8 @@ public sealed class DefaultMcpCapabilityResolverTests
         Func<
             AIDeployment,
             ValueTask<IEmbeddingGenerator<string, Embedding<float>>>> factoryResolver = null,
-        CrestApps.Core.AI.Tooling.IAIToolAccessGate gate = null)
+        CrestApps.Core.AI.Tooling.IAIToolAccessGate gate = null,
+        ISet<string> unacceptedTools = null)
     {
         var capabilitiesByConnection = capabilities.ToDictionary(
             capability => capability.ConnectionId,
@@ -1026,7 +1064,9 @@ public sealed class DefaultMcpCapabilityResolverTests
                 IncludeAllThreshold = 20,
             }),
             logger,
-            gate ?? CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
+            gate ?? CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true),
+            userAccessor: null,
+            pinService: CreatePinService(unacceptedTools));
 
         return new ResolverHarness(
             resolver,
@@ -1036,6 +1076,22 @@ public sealed class DefaultMcpCapabilityResolverTests
             clientFactory,
             deploymentManager,
             logger);
+    }
+
+    /// <summary>
+    /// Creates a pin service that accepts every listed tool except the named ones.
+    /// </summary>
+    /// <param name="unacceptedTools">The tools nobody accepted.</param>
+    /// <returns>The pin service.</returns>
+    private static IMcpToolPinService CreatePinService(ISet<string> unacceptedTools)
+    {
+        var pins = new Mock<IMcpToolPinService>();
+        pins
+            .Setup(instance => instance.GetAcceptedToolsAsync(It.IsAny<McpConnection>(), It.IsAny<McpServerCapabilities>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((McpConnection _, McpServerCapabilities capabilities, CancellationToken _) =>
+                capabilities.Tools.Where(tool => unacceptedTools is null || !unacceptedTools.Contains(tool.Name)).ToList());
+
+        return pins.Object;
     }
 
     /// <summary>

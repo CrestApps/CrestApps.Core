@@ -273,6 +273,35 @@ public sealed class McpToolRegistryProviderTests
             McpToolPinning.ComputeHash(new McpServerCapability { Name = "a", InputSchema = JsonElement.Parse("""{ "properties": { "y": { "type": "number" }, "x": { "type": "string" } }, "type": "object" }""") }));
     }
 
+    /// <summary>
+    /// Verifies that a tool rule naming no kind of its own is checked with its connection's kind, as the editor and the
+    /// gate read it: a tool of a destructive connection open to anyone is refused on every save path, recipes included,
+    /// while a tool that names a read kind of its own may be open to anyone.
+    /// </summary>
+    [Fact]
+    public async Task AToolRuleWithoutAKind_IsCheckedWithItsConnectionsKind()
+    {
+        var connection = new McpConnection { ItemId = ConnectionId };
+        connection.Put(new McpConnectionAccessMetadata
+        {
+            Kind = AIToolKind.Destructive,
+            Callers = AIToolCallers.SignedInUsers,
+            Tools = new Dictionary<string, AIToolConnectionAccessSettings>
+            {
+                ["issue_refund"] = new() { Callers = AIToolCallers.Anyone },
+                ["list_orders"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.Anyone },
+            },
+        });
+
+        var context = new ValidatingContext<McpConnection>(connection);
+
+        await new McpConnectionAccessCatalogHandler(new KeyLocalizer())
+            .ValidatingAsync(context, TestContext.Current.CancellationToken);
+
+        var error = Assert.Single(context.Result.Errors);
+        Assert.Contains("Tools[issue_refund]", Assert.Single(error.MemberNames), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task AConnectionRule_ThatNoVersionDefines_OrThatOpensADestructiveToolToAnyone_IsRefusedOnSave()
     {

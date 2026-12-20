@@ -394,7 +394,8 @@ public sealed class ChatInteractionController : Controller
         await PopulateCopilotStatusAsync(model, copilotOptions);
 
         // A2A Connections
-        var connections = await _a2aConnectionCatalog.GetAllAsync();
+        // Only the connections, tool instances and agents the user may pick are listed, by the same rules the save applies.
+        var connections = await PickableAIToolSources.GetConnectionsAsync(HttpContext.RequestServices, await _a2aConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.A2A, HttpContext.RequestAborted);
         var selectedConnectionIds = new HashSet<string>(model.SelectedA2AConnectionIds ?? [], StringComparer.Ordinal);
         model.AvailableA2AConnections = connections
             .OrderBy(connection => connection.DisplayText, StringComparer.OrdinalIgnoreCase)
@@ -408,7 +409,7 @@ public sealed class ChatInteractionController : Controller
         .ToList();
 
         // MCP Connections
-        var mcpConnections = await _mcpConnectionCatalog.GetAllAsync();
+        var mcpConnections = await PickableAIToolSources.GetConnectionsAsync(HttpContext.RequestServices, await _mcpConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.Mcp, HttpContext.RequestAborted);
         var selectedMcpIds = new HashSet<string>(model.SelectedMcpConnectionIds ?? [], StringComparer.Ordinal);
         model.AvailableMcpConnections = mcpConnections
             .OrderBy(c => c.DisplayText, StringComparer.OrdinalIgnoreCase)
@@ -441,7 +442,7 @@ public sealed class ChatInteractionController : Controller
         .ToList();
 
         // AI Tool Instances
-        var toolInstances = await _toolInstanceCatalog.GetAllAsync();
+        var toolInstances = await PickableAIToolSources.GetToolInstancesAsync(HttpContext.RequestServices, await _toolInstanceCatalog.GetAllAsync(), HttpContext.RequestAborted);
         var selectedToolInstanceNames = new HashSet<string>(model.SelectedToolInstanceNames ?? [], StringComparer.OrdinalIgnoreCase);
         model.AvailableToolInstances = toolInstances
             .OrderBy(instance => instance.Name, StringComparer.OrdinalIgnoreCase)
@@ -456,10 +457,9 @@ public sealed class ChatInteractionController : Controller
             .ToList();
 
         // AI Agents
-        var agentProfiles = await _profileManager.GetAsync(AIProfileType.Agent);
+        var agentProfiles = await PickableAIToolSources.GetAgentsAsync(HttpContext.RequestServices, await _profileManager.GetAsync(AIProfileType.Agent), HttpContext.RequestAborted);
         var selectedAgentNames = new HashSet<string>(model.SelectedAgentNames ?? [], StringComparer.OrdinalIgnoreCase);
         model.AvailableAgents = agentProfiles
-            .Where(p => p.IsUserSelectableAgent())
             .OrderBy(p => p.DisplayText ?? p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(p => new AgentSelectionItem
             {
@@ -560,7 +560,8 @@ public sealed class ChatInteractionController : Controller
         await PopulateCopilotChatStatusAsync(model, copilotOptions);
 
         // A2A Connections
-        var connections = await _a2aConnectionCatalog.GetAllAsync();
+        // Only the connections, tool instances and agents the user may pick are listed, by the same rules the save applies.
+        var connections = await PickableAIToolSources.GetConnectionsAsync(HttpContext.RequestServices, await _a2aConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.A2A, HttpContext.RequestAborted);
         var selectedConnectionIds = new HashSet<string>(model.SelectedA2AConnectionIds ?? [], StringComparer.Ordinal);
         model.AvailableA2AConnections = connections
             .OrderBy(connection => connection.DisplayText, StringComparer.OrdinalIgnoreCase)
@@ -574,7 +575,7 @@ public sealed class ChatInteractionController : Controller
         .ToList();
 
         // MCP Connections
-        var mcpConnections = await _mcpConnectionCatalog.GetAllAsync();
+        var mcpConnections = await PickableAIToolSources.GetConnectionsAsync(HttpContext.RequestServices, await _mcpConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.Mcp, HttpContext.RequestAborted);
         var selectedMcpIds = new HashSet<string>(model.SelectedMcpConnectionIds ?? [], StringComparer.Ordinal);
         model.AvailableMcpConnections = mcpConnections
             .OrderBy(c => c.DisplayText, StringComparer.OrdinalIgnoreCase)
@@ -607,7 +608,7 @@ public sealed class ChatInteractionController : Controller
         .ToList();
 
         // AI Tool Instances
-        var toolInstances = await _toolInstanceCatalog.GetAllAsync();
+        var toolInstances = await PickableAIToolSources.GetToolInstancesAsync(HttpContext.RequestServices, await _toolInstanceCatalog.GetAllAsync(), HttpContext.RequestAborted);
         var selectedToolInstanceNames = new HashSet<string>(model.SelectedToolInstanceNames ?? [], StringComparer.OrdinalIgnoreCase);
         model.AvailableToolInstances = toolInstances
             .OrderBy(instance => instance.Name, StringComparer.OrdinalIgnoreCase)
@@ -622,10 +623,9 @@ public sealed class ChatInteractionController : Controller
             .ToList();
 
         // AI Agents
-        var agentProfiles = await _profileManager.GetAsync(AIProfileType.Agent);
+        var agentProfiles = await PickableAIToolSources.GetAgentsAsync(HttpContext.RequestServices, await _profileManager.GetAsync(AIProfileType.Agent), HttpContext.RequestAborted);
         var selectedAgentNames = new HashSet<string>(model.SelectedAgentNames ?? [], StringComparer.OrdinalIgnoreCase);
         model.AvailableAgents = agentProfiles
-            .Where(p => p.IsUserSelectableAgent())
             .OrderBy(p => p.DisplayText ?? p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(p => new AgentSelectionItem
             {
@@ -850,15 +850,12 @@ public sealed class ChatInteractionController : Controller
 
     private async Task<List<string>> GetValidToolInstanceNamesAsync(IEnumerable<string> selectedNames)
     {
-        var validToolInstanceNames = (await _toolInstanceCatalog.GetAllAsync())
-            .Select(instance => instance.Name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return (selectedNames ?? [])
-            .Where(name => !string.IsNullOrWhiteSpace(name) && validToolInstanceNames.Contains(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return [.. await AIToolPickerSelection.ApplyToolInstanceNamesAsync(
+            HttpContext.RequestServices,
+            await _toolInstanceCatalog.GetAllAsync(),
+            savedNames: null,
+            selectedNames,
+            HttpContext.RequestAborted)];
     }
 
     private async Task<List<string>> GetValidAgentNamesAsync(IEnumerable<string> selectedNames)

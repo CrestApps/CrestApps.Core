@@ -47,6 +47,18 @@ public static class AIToolAccessValidation
     /// <param name="settings">The rule.</param>
     /// <returns>The problems: the member each one is about, and a message in English for the localizer.</returns>
     public static IReadOnlyList<(string Member, string Message)> Validate(AIToolConnectionAccessSettings settings)
+        => ValidateConnectionRule(settings, AIToolKind.External);
+
+    /// <summary>
+    /// Checks the rule of one tool of a connection, whose kind, when the tool names none, is the connection's.
+    /// </summary>
+    /// <param name="settings">The rule of the tool.</param>
+    /// <param name="connection">The rule of the connection the tool belongs to.</param>
+    /// <returns>The problems: the member each one is about, and a message in English for the localizer.</returns>
+    public static IReadOnlyList<(string Member, string Message)> ValidateTool(AIToolConnectionAccessSettings settings, AIToolConnectionAccessSettings connection)
+        => ValidateConnectionRule(settings, GetKind(connection, AIToolKind.External));
+
+    private static IReadOnlyList<(string Member, string Message)> ValidateConnectionRule(AIToolConnectionAccessSettings settings, AIToolKind inheritedKind)
     {
         if (settings is null)
         {
@@ -58,6 +70,11 @@ public static class AIToolAccessValidation
             return [(nameof(AIToolConnectionAccessSettings.Kind), "Choose what the tool does.")];
         }
 
-        return Validate(settings, settings.Kind == AIToolKind.Unspecified ? AIToolKind.External : settings.Kind);
+        return Validate((AIToolCallerSettings)settings, GetKind(settings, inheritedKind));
     }
+
+    private static AIToolKind GetKind(AIToolConnectionAccessSettings settings, AIToolKind inheritedKind)
+        => settings is null || settings.Kind == AIToolKind.Unspecified || !Enum.IsDefined(settings.Kind)
+            ? inheritedKind
+            : settings.Kind;
 }

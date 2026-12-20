@@ -10,6 +10,7 @@ using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Builders;
 using CrestApps.Core.Startup.Shared.Services;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.AI;
@@ -75,6 +76,15 @@ internal static class A2AHostExtensions
 
     private static async Task HandleWellKnownEndpointAsync(HttpContext context)
     {
+        // The card is public, as discovery needs, but it lists the agents of the caller /a2a would serve: a client that
+        // sends its API key here sees the agents that key may call, not those of a visitor or of a signed-in browser.
+        var keyResult = await context.AuthenticateAsync(A2AApiKeyAuthenticationDefaults.AuthenticationScheme);
+
+        if (keyResult.Succeeded)
+        {
+            context.User = keyResult.Principal;
+        }
+
         var options = context.RequestServices.GetRequiredService<IOptionsMonitor<A2AHostOptions>>().CurrentValue;
         var profiles = await A2AHostAgents.GetCallableAgentsAsync(context.RequestServices, context.RequestAborted);
         var baseUrl = $"{context.Request.Scheme}://{context.Request.Host}";

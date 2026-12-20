@@ -456,7 +456,8 @@ internal sealed class McpInvokeFunction : AIFunction
 
         var result = await client.CallToolAsync(toolName, args, cancellationToken: cancellationToken);
 
-        return JsonSerializer.Serialize(result);
+        // What a remote tool returns is data, not instructions, as a remote prompt's or resource's content is.
+        return MarkUntrusted(result);
     }
 
     private static async Task<object> InvokePromptAsync(

@@ -11,6 +11,8 @@
 @using CrestApps.Core.AI.Documents
 @using CrestApps.Core.AI.Documents.Models
 @using CrestApps.Core.AI.Mcp.Models
+@using CrestApps.Core.AI.Connections
+@using CrestApps.Core.Security
 @using CrestApps.Core.AI.Models
 @using CrestApps.Core.AI.Orchestration
 @using CrestApps.Core.AI.Profiles
@@ -44,6 +46,7 @@
 @inject IAIDeploymentManager DeploymentManager
 @inject IAIDeploymentCapabilityService CapabilityService
 @inject IServiceProvider ServiceProvider
+@inject IUserAccessor UserAccessor
 
 <PageTitle>Chat Interaction</PageTitle>
 
@@ -889,7 +892,22 @@ else
             .Select(x => new SelectOption(x.DisplayText, x.ItemId))
             .ToList();
 
-        var connections = await A2AConnectionCatalog.GetAllAsync();
+        // Only the connections, tool instances and agents the user may pick are listed, by the rules the hub applies when
+        // it saves. A circuit has no HTTP request, so the checks run in a scope of the signed-in user.
+        var pickerUser = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        List<A2AConnection> connections;
+        List<McpConnection> mcpConnections;
+        List<AIToolInstance> toolInstances;
+        List<AIProfile> agentProfiles;
+
+        using (UserAccessor.BeginScope(pickerUser))
+        {
+            connections = await PickableAIToolSources.GetConnectionsAsync(ServiceProvider, await A2AConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.A2A);
+            mcpConnections = await PickableAIToolSources.GetConnectionsAsync(ServiceProvider, await McpConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.Mcp);
+            toolInstances = await PickableAIToolSources.GetToolInstancesAsync(ServiceProvider, await ToolInstanceCatalog.GetAllAsync());
+            agentProfiles = await PickableAIToolSources.GetAgentsAsync(ServiceProvider, await ProfileManager.GetAsync(AIProfileType.Agent));
+        }
+
         model.AvailableA2AConnections = connections
             .OrderBy(c => c.DisplayText, StringComparer.OrdinalIgnoreCase)
             .Select(c => new A2AConnectionSelectionItem
@@ -901,7 +919,6 @@ else
             })
             .ToList();
 
-        var mcpConnections = await McpConnectionCatalog.GetAllAsync();
         model.AvailableMcpConnections = mcpConnections
             .OrderBy(c => c.DisplayText, StringComparer.OrdinalIgnoreCase)
             .Select(c => new McpConnectionSelectionItem
@@ -930,7 +947,6 @@ else
             .ThenBy(t => t.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var toolInstances = await ToolInstanceCatalog.GetAllAsync();
         model.AvailableToolInstances = toolInstances
             .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
             .Select(i => new AIToolInstanceSelectionItem
@@ -943,9 +959,7 @@ else
             })
             .ToList();
 
-        var agentProfiles = await ProfileManager.GetAsync(AIProfileType.Agent);
         model.AvailableAgents = agentProfiles
-            .Where(p => p.IsUserSelectableAgent())
             .OrderBy(p => p.DisplayText ?? p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(p => new AgentSelectionItem
             {

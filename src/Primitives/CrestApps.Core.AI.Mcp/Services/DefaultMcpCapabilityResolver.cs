@@ -26,6 +26,7 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
     private readonly ILogger<DefaultMcpCapabilityResolver> _logger;
     private readonly IAIToolAccessGate _accessGate;
     private readonly IUserAccessor _userAccessor;
+    private readonly IMcpToolPinService _pinService;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultMcpCapabilityResolver"/> class.
@@ -43,6 +44,10 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
     /// capabilities, or <see langword="null"/> when none is registered: then no connection is asked.
     /// </param>
     /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
+    /// <param name="pinService">
+    /// The service of the tools an administrator accepted, which gives the only tools of a connection that are resolved, or
+    /// <see langword="null"/> when none is registered: then no tool is resolved, only prompts and resources.
+    /// </param>
     public DefaultMcpCapabilityResolver(
         ISourceCatalog<McpConnection> store,
         IMcpServerMetadataCacheProvider metadataProvider,
@@ -53,7 +58,8 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         IOptions<McpCapabilityResolverOptions> resolverOptions,
         ILogger<DefaultMcpCapabilityResolver> logger,
         IAIToolAccessGate accessGate = null,
-        IUserAccessor userAccessor = null)
+        IUserAccessor userAccessor = null,
+        IMcpToolPinService pinService = null)
     {
         _store = store;
         _metadataProvider = metadataProvider;
@@ -65,6 +71,7 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         _logger = logger;
         _accessGate = accessGate;
         _userAccessor = userAccessor;
+        _pinService = pinService;
     }
 
     /// <summary>
@@ -115,7 +122,7 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
 
                     if (capabilities is not null)
                     {
-                        capabilitiesList.Add(capabilities);
+                        capabilitiesList.Add(await WithAcceptedToolsAsync(connection, capabilities, cancellationToken));
                     }
                 }
                 catch (Exception ex)
@@ -424,6 +431,32 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         }
 
         return await _aiClientFactory.CreateEmbeddingGeneratorAsync(deployment);
+    }
+
+    /// <summary>
+    /// Gets a copy of a server's capabilities with only the tools an administrator accepted, as the tool registry offers
+    /// them: a tool nobody accepted, or one that changed since it was accepted, is neither resolved nor embedded.
+    /// </summary>
+    private async Task<McpServerCapabilities> WithAcceptedToolsAsync(McpConnection connection, McpServerCapabilities capabilities, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<McpServerCapability> tools = [];
+
+        if (_pinService is not null && capabilities.Tools is { Count: > 0 })
+        {
+            tools = await _pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+        }
+
+        return new McpServerCapabilities
+        {
+            ConnectionId = capabilities.ConnectionId,
+            ConnectionDisplayText = capabilities.ConnectionDisplayText,
+            Tools = tools,
+            Prompts = capabilities.Prompts,
+            Resources = capabilities.Resources,
+            ResourceTemplates = capabilities.ResourceTemplates,
+            FetchedUtc = capabilities.FetchedUtc,
+            IsHealthy = capabilities.IsHealthy,
+        };
     }
 
     private static List<CapabilityEntry> BuildCapabilityEntries(List<McpServerCapabilities> capabilitiesList)

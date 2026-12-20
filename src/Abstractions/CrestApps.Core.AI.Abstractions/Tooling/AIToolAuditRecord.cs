@@ -40,7 +40,9 @@ public sealed class AIToolAuditRecord
     public AIToolCallerTrust CallerTrust { get; set; }
 
     /// <summary>
-    /// Gets or sets the identity name of the caller, or <see langword="null"/> for a visitor.
+    /// Gets or sets the identity name of the caller, or <see langword="null"/> for a visitor. A service identity shows its
+    /// own name (see <see cref="AIServiceIdentity.GetServiceName"/>), followed by "for" and the name of the person or
+    /// client it acts for when it marks another principal.
     /// </summary>
     public string CallerName { get; set; }
 

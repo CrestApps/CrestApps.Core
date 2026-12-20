@@ -39,6 +39,6 @@ public static partial class AIClientToolLimits
         return !string.IsNullOrEmpty(name) && FunctionNameRegex().IsMatch(name);
     }
 
-    [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
+    [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,64}\z")]
     private static partial Regex FunctionNameRegex();
 }

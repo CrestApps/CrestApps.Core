@@ -110,7 +110,8 @@ internal sealed class McpToolProxyFunction : AIFunction
 
             McpLog.ToolCompleted(logger, Name);
 
-            return JsonSerializer.Serialize(result);
+            // What a remote tool returns is data, not instructions, as a remote prompt's or resource's content is.
+            return McpInvokeFunction.MarkUntrusted(result);
         }
         catch (Exception ex)
         {

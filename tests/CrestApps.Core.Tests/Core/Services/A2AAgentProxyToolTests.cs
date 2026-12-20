@@ -1,4 +1,5 @@
 using A2A;
+using Microsoft.Extensions.DependencyInjection;
 using CrestApps.Core.AI.A2A.Services;
 
 namespace CrestApps.Core.Tests.Core.Services;
@@ -8,6 +9,44 @@ namespace CrestApps.Core.Tests.Core.Services;
 /// </summary>
 public sealed class A2AAgentProxyToolTests
 {
+    /// <summary>
+    /// Verifies that the remote host is sent the skill's id as it wrote it, not the cleaned tool name the model calls.
+    /// </summary>
+    [Fact]
+    public async Task TheRemoteHost_IsSentTheSkillIdAsItWroteIt()
+    {
+        var handler = new CapturingHandler();
+        var factory = new Moq.Mock<IHttpClientFactory>();
+        factory.Setup(instance => instance.CreateClient(Moq.It.IsAny<string>())).Returns(() => new HttpClient(handler));
+
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(factory.Object)
+            .BuildServiceProvider();
+
+        var tool = new A2AAgentProxyTool("my_agent", "Description", "https://agent.example", "connection", "my-agent");
+
+        await tool.InvokeAsync(
+            new Microsoft.Extensions.AI.AIFunctionArguments { Services = services, ["message"] = "Hello." },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("my_agent", tool.Name);
+        Assert.NotNull(handler.Body);
+        Assert.Contains("\"agentName\":\"my-agent\"", handler.Body, StringComparison.Ordinal);
+    }
+
+    private sealed class CapturingHandler : HttpMessageHandler
+    {
+        public string Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Body ??= request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError);
+        }
+    }
+
     /// <summary>
     /// Verifies that proxy instances expose the same schema while retaining isolated mutable properties.
     /// </summary>

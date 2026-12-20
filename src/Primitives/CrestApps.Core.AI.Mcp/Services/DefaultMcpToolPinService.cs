@@ -204,13 +204,11 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
         var accepted = new List<McpServerCapability>(tools.Count);
 
-        foreach (var tool in tools)
+        // Names are made distinct before the pins are compared, as the review does, so the tool the review shows for a
+        // name is the one that may be offered: a tool that differs from an accepted one only by case is not offered in its
+        // place, and the accepted one is not offered beside it.
+        foreach (var tool in DistinctByName(tools, connection.ItemId, _logger))
         {
-            if (string.IsNullOrEmpty(tool?.Name))
-            {
-                continue;
-            }
-
             if (!TryGetPin(pins.Tools, tool.Name, out var hash))
             {
                 // A tool nobody accepted yet is the ordinary state of a partly accepted connection: it waits on the
@@ -249,7 +247,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             accepted.Add(tool);
         }
 
-        return DistinctByName(accepted, connection.ItemId, _logger);
+        return accepted;
     }
 
     /// <summary>

@@ -24,6 +24,8 @@ public sealed class RemoteToolTextTests
     [InlineData("Looks\u00AD up\u180E an\u034F account.")]
     [InlineData("Looks\u115F up\u1160 an\u3164 acc\uFFA0ount.")]
     [InlineData("Looks\uFFF9 up\uFFFA an\uFFFB account.")]
+    [InlineData("Looks\u061C up\u180B an\u180C acc\u180D\u180Fount.")]
+    [InlineData("Looks\u2800 up\U0001D173 an\U0001D17A account.")]
     public void HiddenCharacters_AreRemoved_FromDescriptionsAndNames(string text)
     {
         const string expected = "Looks up an account.";

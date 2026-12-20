@@ -20,6 +20,13 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
 {
     private static readonly AsyncLocal<bool> _insideCallAuthorizer = new();
 
+    /// <summary>
+    /// The most offer decisions kept. A scope that lives long, such as a Blazor circuit or a realtime voice session, would
+    /// otherwise keep one for every tool, caller and rule it ever saw; past this many the decisions are dropped and made
+    /// again.
+    /// </summary>
+    internal const int MaxRememberedOffers = 2048;
+
     private readonly Dictionary<(string Key, ClaimsPrincipal Principal, AIToolAccessRule Rule), bool> _offers = [];
     private readonly IServiceProvider _services;
     private readonly ILogger _logger;
@@ -86,6 +93,11 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
 
         lock (_offers)
         {
+            if (_offers.Count >= MaxRememberedOffers)
+            {
+                _offers.Clear();
+            }
+
             _offers[key] = offered;
         }
 

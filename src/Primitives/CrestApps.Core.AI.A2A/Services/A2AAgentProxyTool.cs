@@ -37,6 +37,7 @@ internal sealed class A2AAgentProxyTool : AIFunction
         """);
 
     private readonly string _agentName;
+    private readonly string _remoteAgentName;
     private readonly string _description;
     private readonly string _endpoint;
     private readonly string _connectionId;
@@ -44,17 +45,24 @@ internal sealed class A2AAgentProxyTool : AIFunction
     /// <summary>
     /// Initializes a new instance of the <see cref="A2AAgentProxyTool"/> class.
     /// </summary>
-    /// <param name="agentName">The agent name.</param>
+    /// <param name="agentName">The name of the tool the model calls.</param>
     /// <param name="description">The description.</param>
     /// <param name="endpoint">The endpoint.</param>
     /// <param name="connectionId">The connection id.</param>
+    /// <param name="remoteAgentName">
+    /// The name the remote host knows the agent by, sent with each message, or <see langword="null"/> to send
+    /// <paramref name="agentName"/>. A skill's id can hold characters a tool name cannot, such as <c>-</c>, so the tool
+    /// is named after a cleaned id while the remote host is sent the id as it wrote it.
+    /// </param>
     public A2AAgentProxyTool(
         string agentName,
         string description,
         string endpoint,
-        string connectionId)
+        string connectionId,
+        string remoteAgentName = null)
     {
         _agentName = agentName;
+        _remoteAgentName = string.IsNullOrEmpty(remoteAgentName) ? agentName : remoteAgentName;
         _description = description;
         _endpoint = endpoint;
         _connectionId = connectionId;
@@ -121,7 +129,7 @@ internal sealed class A2AAgentProxyTool : AIFunction
                 Parts = [Part.FromText(message)],
                 Metadata = new Dictionary<string, JsonElement>
                 {
-                    ["agentName"] = JsonSerializer.SerializeToElement(_agentName),
+                    ["agentName"] = JsonSerializer.SerializeToElement(_remoteAgentName),
                 },
             };
 

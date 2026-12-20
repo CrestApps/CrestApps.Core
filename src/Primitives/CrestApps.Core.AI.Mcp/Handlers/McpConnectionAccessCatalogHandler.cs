@@ -33,7 +33,8 @@ internal sealed class McpConnectionAccessCatalogHandler : CatalogEntryHandlerBas
 
         foreach (var (toolName, tool) in access.Tools ?? [])
         {
-            foreach (var (member, message) in AIToolAccessValidation.Validate(tool))
+            // A tool that names no kind of its own has the connection's, as the editor and the gate read it.
+            foreach (var (member, message) in AIToolAccessValidation.ValidateTool(tool, access))
             {
                 context.Result.Fail(new ValidationResult(S[message], [$"{nameof(McpConnectionAccessMetadata)}.{nameof(McpConnectionAccessMetadata.Tools)}[{toolName}].{member}"]));
             }

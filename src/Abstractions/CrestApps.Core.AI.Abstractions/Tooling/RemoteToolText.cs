@@ -13,8 +13,10 @@ namespace CrestApps.Core.AI.Tooling;
 /// The characters removed are those that can carry an instruction a person reviewing the text does not see: Unicode tag
 /// characters (U+E0000 to U+E007F), zero-width characters (U+200B to U+200F, U+2060 to U+2064 and U+FEFF), bidirectional
 /// controls (U+202A to U+202E and U+2066 to U+2069), variation selectors (U+FE00 to U+FE0F and U+E0100 to U+E01EF), the
-/// soft hyphen (U+00AD), the Mongolian vowel separator (U+180E), the combining grapheme joiner (U+034F), the Hangul
-/// fillers (U+115F, U+1160, U+3164 and U+FFA0) and the interlinear annotation characters (U+FFF9 to U+FFFB).
+/// soft hyphen (U+00AD), the Arabic letter mark (U+061C), the Mongolian free variation selectors and vowel separator
+/// (U+180B to U+180F), the combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164 and U+FFA0),
+/// the Braille blank (U+2800), the interlinear annotation characters (U+FFF9 to U+FFFB) and the musical symbol
+/// formatting characters (U+1D173 to U+1D17A).
 /// </remarks>
 public static class RemoteToolText
 {
@@ -616,8 +618,8 @@ public static class RemoteToolText
 
     /// <summary>
     /// Gets how many UTF-16 code units of a hidden character start at an index: 1 for a hidden character of the Basic
-    /// Multilingual Plane, 2 for a tag character or a supplementary variation selector (a surrogate pair), and 0 for
-    /// anything else.
+    /// Multilingual Plane, 2 for a tag character, a supplementary variation selector or a musical symbol formatting
+    /// character (a surrogate pair), and 0 for anything else.
     /// </summary>
     private static int HiddenLengthAt(string text, int index)
     {
@@ -634,7 +636,9 @@ public static class RemoteToolText
             '\u034F' or
             '\u115F' or
             '\u1160' or
-            '\u180E' or
+            (>= '\u180B' and <= '\u180F') or
+            '\u061C' or
+            '\u2800' or
             '\u3164' or
             '\uFFA0')
         {
@@ -646,6 +650,14 @@ public static class RemoteToolText
         if (c == '\uDB40' &&
             index + 1 < text.Length &&
             text[index + 1] is (>= '\uDC00' and <= '\uDC7F') or (>= '\uDD00' and <= '\uDDEF'))
+        {
+            return 2;
+        }
+
+        // The musical symbol formatting characters U+1D173 to U+1D17A are U+D834 followed by U+DD73 to U+DD7A.
+        if (c == '\uD834' &&
+            index + 1 < text.Length &&
+            text[index + 1] is >= '\uDD73' and <= '\uDD7A')
         {
             return 2;
         }

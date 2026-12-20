@@ -202,6 +202,11 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
             return default;
         }
 
+        // The calls of a round go out as approval requests when any of them needs an approval; the ones whose tools need
+        // none are marked only after this client, so they are marked here too: a round whose other calls need no
+        // approval is answered here rather than shown to a person with nothing to decide.
+        ToolApprovalRequests.MarkCallsThatNeedNoApproval(requests, tools);
+
         var waitsForAPerson = requests.Any(request => !refused.Contains(request) && !ToolApprovalRequests.NeedsNoApproval(request));
 
         if (waitsForAPerson)

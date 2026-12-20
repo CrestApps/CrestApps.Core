@@ -131,6 +131,31 @@ public sealed class AIToolAuditTests
         Assert.Equal(["query"], record.Arguments.Keys);
     }
 
+    /// <summary>
+    /// Verifies that a call made by a service identity is recorded under the service's name, and under the name of the
+    /// client it acts for when it marks another principal, never as that client alone.
+    /// </summary>
+    /// <param name="marksAClient">Whether the service identity marks a client's own principal.</param>
+    /// <param name="expected">The caller name recorded.</param>
+    [Theory]
+    [InlineData(false, "AI service (Workflow) as Editor")]
+    [InlineData(true, "Settings key for client-1")]
+    public async Task ACallOfAServiceIdentity_IsRecordedUnderTheServiceName(bool marksAClient, string expected)
+    {
+        var (sink, services) = CreateServices(signedIn: true);
+        services.GetRequiredService<IUserAccessor>().User = marksAClient
+            ? AIServiceIdentity.EnsureServicePrincipal(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "client-1")], "test")), "Settings key")
+            : AIServiceIdentity.CreatePrincipal("AI service (Workflow) as Editor");
+
+        var function = CreateFunction(AIToolKind.Write, AIToolAccessRule.AnonymousSafe);
+
+        await function.InvokeAsync(new AIFunctionArguments(new Dictionary<string, object> { ["query"] = "cats" }) { Services = services }, TestContext.Current.CancellationToken);
+
+        var record = Assert.Single(sink.Records);
+        Assert.Equal(AIToolCallerTrust.Service, record.CallerTrust);
+        Assert.Equal(expected, record.CallerName);
+    }
+
     [Fact]
     public async Task ARefusedCall_IsAuditedWhateverTheKind()
     {

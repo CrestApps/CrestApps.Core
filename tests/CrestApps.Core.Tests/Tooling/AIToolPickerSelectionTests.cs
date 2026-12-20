@@ -198,6 +198,34 @@ public sealed class AIToolPickerSelectionTests
         Assert.Equal(["a2a-admin"], a2a);
     }
 
+    /// <summary>
+    /// Verifies that a tool instance the access gate does not offer to the caller is neither listed as pickable nor added
+    /// when posted, that an unknown name is never added, and that a saved one the caller may not pick is kept.
+    /// </summary>
+    [Fact]
+    public async Task ApplyToolInstanceNamesAsync_NeverAddsAnInstanceTheCallerMayNotAccess_AndKeepsASavedOne()
+    {
+        AIToolInstance[] instances =
+        [
+            new() { ItemId = "instance-1", Name = "docs" },
+            new() { ItemId = "instance-2", Name = "payroll" },
+            new() { ItemId = "instance-3", Name = "billing" },
+        ];
+
+        using var services = CreateAgentServices(new AgentGate(instances[1].GetFunctionName(), instances[2].GetFunctionName()));
+
+        var pickable = await AIToolPickerSelection.GetPickableToolInstanceNamesAsync(services, instances, TestContext.Current.CancellationToken);
+        var result = await AIToolPickerSelection.ApplyToolInstanceNamesAsync(
+            services,
+            instances,
+            savedNames: ["billing"],
+            postedNames: ["docs", "payroll", "made-up"],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["docs"], pickable);
+        Assert.Equal(["billing", "docs"], result);
+    }
+
     private static AIToolDefinitionOptions CreateTools()
     {
         var tools = new AIToolDefinitionOptions();
