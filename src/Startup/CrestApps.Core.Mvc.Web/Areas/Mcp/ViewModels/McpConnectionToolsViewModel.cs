@@ -11,9 +11,5 @@ public sealed class McpConnectionToolsViewModel
 
     public string DisplayText { get; set; }
 
-    public bool IsHealthy { get; set; }
-
-    public IReadOnlyList<McpToolPinChange> Changes { get; set; } = [];
-
-    public int PendingCount => Changes.Count(change => change.State != McpToolPinState.Accepted);
+    public McpToolReview Review { get; set; } = new();
 }

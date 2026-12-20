@@ -133,15 +133,15 @@ public sealed class McpConnectionController : Controller
             return NotFound();
         }
 
-        var changes = await McpToolReview.GetChangesAsync(_metadataProvider, _pinService, connection);
+        // The administrator reviews what the server lists now, not what was cached before.
+        await _metadataProvider.InvalidateAsync(connection.ItemId);
         var capabilities = await _metadataProvider.GetCapabilitiesAsync(connection);
 
         return View(new McpConnectionToolsViewModel
         {
             ItemId = connection.ItemId,
             DisplayText = connection.DisplayText,
-            IsHealthy = capabilities?.IsHealthy ?? false,
-            Changes = changes,
+            Review = _pinService.GetReview(connection, capabilities),
         });
     }
 
@@ -159,21 +159,16 @@ public sealed class McpConnectionController : Controller
             return NotFound();
         }
 
-        var count = string.Equals(decision, "revoke", StringComparison.Ordinal)
-            ? await McpToolReview.RevokeAsync(_pinService, connection, selected, HttpContext.RequestAborted)
-            : await McpToolReview.AcceptAsync(_metadataProvider, _pinService, connection, selected, HttpContext.RequestAborted);
+        // The pin service saves the connection when anything changed.
+        var (message, isError) = string.Equals(decision, "revoke", StringComparison.Ordinal)
+            ? McpToolReviewMessages.Revoked(await _pinService.RevokeReviewedAsync(connection, selected, HttpContext.RequestAborted))
+            : McpToolReviewMessages.Accepted(await _pinService.AcceptReviewedAsync(
+                connection,
+                await _metadataProvider.GetCapabilitiesAsync(connection),
+                selected,
+                HttpContext.RequestAborted));
 
-        if (count == 0)
-        {
-            TempData["ErrorMessage"] = "Select the tools first.";
-        }
-        else
-        {
-            // The pin service saved the connection.
-            TempData["SuccessMessage"] = string.Equals(decision, "revoke", StringComparison.Ordinal)
-                ? $"{count} tool(s) revoked."
-                : $"{count} tool(s) accepted.";
-        }
+        TempData[isError ? "ErrorMessage" : "SuccessMessage"] = message;
 
         return RedirectToAction(nameof(Tools), new { id });
     }

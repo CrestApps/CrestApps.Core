@@ -693,7 +693,7 @@ public sealed class McpToolRegistryProviderTests
     }
 
     [Fact]
-    public async Task OnAPartlyAcceptedConnection_ANewToolIsLoggedAtDebug_AndAChangedToolOnceForEachVersion()
+    public async Task OnAPartlyAcceptedConnection_ANewToolIsLoggedAtDebug_AndAChangedToolOnceForEachVersionItChangesTo()
     {
         var logger = new RecordingLogger<DefaultMcpToolPinService>();
         var services = new ServiceCollection().AddSingleton(new McpToolPinWarnings()).BuildServiceProvider();
@@ -719,8 +719,76 @@ public sealed class McpToolRegistryProviderTests
         await ListAsync(changedAgain);
 
         Assert.All(logger.Entries.Where(entry => entry.Message.Contains("'list_orders'", StringComparison.Ordinal)), entry => Assert.Equal(LogLevel.Debug, entry.Level));
-        Assert.Equal(2, logger.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.Message.Contains("changed its description", StringComparison.Ordinal)));
+        Assert.Equal(2, CountChangedWarnings(logger));
+
+        // A return to a version warned about before is a change too, and so is changing again after the accepted
+        // version came back.
+        await ListAsync(changed);
+        await ListAsync(accepted);
+        await ListAsync(changed);
+
+        Assert.Equal(4, CountChangedWarnings(logger));
     }
+
+    [Fact]
+    public async Task AToolThatChangesOnEveryListing_KeepsOneRecordedWarning_SoOtherConnectionsAreStillLoggedOnce()
+    {
+        var logger = new RecordingLogger<DefaultMcpToolPinService>();
+        var warnings = new McpToolPinWarnings(maxEntries: 8);
+        var services = new ServiceCollection().AddSingleton(warnings).BuildServiceProvider();
+        var accepted = new McpServerCapability { Name = "lookup_account", Description = "Looks up an account." };
+        var connection = new McpConnection { ItemId = ConnectionId };
+        connection.Put(new McpConnectionToolPins { Tools = new Dictionary<string, string> { [accepted.Name] = McpToolPinning.ComputeHash(accepted) } });
+
+        // Far more versions than the record holds: each is logged once, and they share the tool's one entry.
+        for (var i = 0; i < 50; i++)
+        {
+            var version = new McpServerCapabilities { IsHealthy = true, Tools = [new McpServerCapability { Name = accepted.Name, Description = "Version " + i }] };
+
+            await new DefaultMcpToolPinService(services, TimeProvider.System, logger).GetAcceptedToolsAsync(connection, version, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(50, CountChangedWarnings(logger));
+
+        var waiting = new McpConnection { ItemId = "conn-waiting" };
+        var listing = new McpServerCapabilities { IsHealthy = true, Tools = [accepted] };
+
+        for (var i = 0; i < 3; i++)
+        {
+            await new DefaultMcpToolPinService(services, TimeProvider.System, logger).GetAcceptedToolsAsync(waiting, listing, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(1, logger.Messages.Count(message => message.Contains("has no accepted tools", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AcceptingTools_ForgetsWhatWasLoggedAboutTheConnection_AndOnlyThatConnection()
+    {
+        var logger = new RecordingLogger<DefaultMcpToolPinService>();
+        var warnings = new McpToolPinWarnings();
+        var services = new ServiceCollection().AddSingleton(warnings).BuildServiceProvider();
+        var tool = new McpServerCapability { Name = "lookup_account", Description = "Looks up an account." };
+        var listing = new McpServerCapabilities { IsHealthy = true, Tools = [tool] };
+        var connection = new McpConnection { ItemId = ConnectionId };
+        var other = new McpConnection { ItemId = ConnectionId + "-other" };
+        var pinService = new DefaultMcpToolPinService(services, TimeProvider.System, logger);
+
+        await pinService.GetAcceptedToolsAsync(connection, listing, TestContext.Current.CancellationToken);
+        await pinService.GetAcceptedToolsAsync(other, listing, TestContext.Current.CancellationToken);
+
+        await pinService.AcceptToolsAsync(connection, [tool], TestContext.Current.CancellationToken);
+        await pinService.RevokeToolsAsync(connection, [tool.Name], TestContext.Current.CancellationToken);
+
+        await pinService.GetAcceptedToolsAsync(connection, listing, TestContext.Current.CancellationToken);
+        await pinService.GetAcceptedToolsAsync(other, listing, TestContext.Current.CancellationToken);
+
+        // The connection whose tools were revoked waits for review again and is logged again; the other is not.
+        Assert.Equal(2, logger.Messages.Count(message => message.Contains($"'{ConnectionId}' has no accepted tools", StringComparison.Ordinal)));
+        Assert.Equal(1, logger.Messages.Count(message => message.Contains($"'{ConnectionId}-other' has no accepted tools", StringComparison.Ordinal)));
+    }
+
+    private static int CountChangedWarnings(RecordingLogger<DefaultMcpToolPinService> logger)
+        => logger.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.Message.Contains("changed its description", StringComparison.Ordinal));
 
     /// <summary>
     /// Offers the subjects with the given names and nothing else.

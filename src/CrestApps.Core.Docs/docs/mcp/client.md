@@ -430,12 +430,27 @@ Accepting merges: the stored pins of tools a call does not name are kept. A tool
 
 A connection offers no tool until an administrator accepts its tools. That holds for a connection created since pinning (it starts with no accepted tools) and for one stored before pinning existed (it has no pins at all): neither trusts its first listing. Such a connection is logged at Warning once per connection, and `GetChanges` shows every tool it lists as `New`, so a review page counts them all as pending.
 
-The framework has no review page of its own: a host shows one (`GetChanges`, then `AcceptChangesAsync` or `RevokeToolsAsync`), or seeds `McpConnectionToolPins` through an import or deployment. Without either, its MCP connections offer no tools. The MVC and Blazor sample hosts have a **Tools** page for each MCP host, opened from the list and after a connection is created; its logic is in `McpToolReview` (`CrestApps.Core.Startup.Shared`), and Orchard Core's MCP connection **Tools** page works the same way.
+The framework has no review page of its own: a host shows one, or seeds `McpConnectionToolPins` through an import or deployment. Without either, its MCP connections offer no tools. A review page builds on `McpToolReviewExtensions` instead of comparing names and hashes itself:
+
+| Method | Purpose |
+| --- | --- |
+| `GetReview(connection, capabilities)` | The rows to show (`McpToolReview`): each tool with its state, its checkbox value (`Selection`), whether it is `IsUnknown` and why it would not be offered (`NotOffered`), tools waiting for review first; plus `IsHealthy`, `TooManyTools` and `PendingCount` |
+| `AcceptReviewedAsync(connection, capabilities, selections)` | Accept the posted checkboxes; returns how many tools were accepted, forgotten and skipped (`McpToolReviewOutcome`) |
+| `RevokeReviewedAsync(connection, selections)` | Revoke the posted checkboxes that name pinned tools |
+
+Each checkbox holds the hash of the tool as the page showed it, then `:`, then its name (`McpToolReviewSelection`); a removed tool has no hash. Values a page did not write are ignored: a hash that is not a lowercase hexadecimal SHA-256, a name longer than 256 characters, a second value for a name, and anything past the first 500 values. Names are compared exactly as the page wrote them. Accepting follows what the server says when the administrator posts, not only what the page showed:
+
+- a tool posted with a hash is pinned by that hash, so a tool that changed since the page was shown stays hidden; it is skipped when the server answers and no longer lists it
+- a removed tool's pin is forgotten only when the server answers and still does not list it. When the server does not answer, or nothing is cached, nothing is forgotten: a server that does not answer lists nothing, so every accepted tool looks removed
+- when the server does not answer, `GetReview` shows the accepted tools as `IsUnknown` rather than removed, and does not count them as waiting; revoking them still works
+- a tool whose input schema hides characters a person cannot see (`RemoteToolText.HasHiddenContractText`) is never offered, and when a listing has more than `DefaultMcpToolPinService.MaxToolsPerListing` tools none is: `NotOffered` says so, so an administrator who accepts such a tool can see why it is not offered
+
+The MVC and Blazor sample hosts have a **Tools** page for each MCP host, opened from the list and after a connection is created, and Orchard Core's MCP connection **Tools** page uses the same methods.
 
 - a request never writes pins: neither the tool registry nor `mcp_invoke` saves the connection
 - accepting tools (`AcceptChangesAsync` or `AcceptToolsAsync`) stores only the tools the administrator accepted; the others wait for review
-- a tool that changes after it was accepted is held back until an administrator accepts it again, logged at Warning once for each version of it; a tool that appears after the others were accepted is held back too, logged at Debug
-- what was already logged is remembered by the `McpToolPinWarnings` singleton that `AddCoreAIMcpClient()` registers, one for each service container (so each tenant of a multi-tenant host has its own); a container without it logs these every time
+- a tool that changes after it was accepted is held back until an administrator accepts it again, logged at Warning once for each version it changes to, a return to an earlier version included; a tool that appears after the others were accepted is held back too, logged at Debug
+- what was already logged is remembered by the `McpToolPinWarnings` singleton that `AddCoreAIMcpClient()` registers, one for each service container (so each tenant of a multi-tenant host has its own). It keeps one entry for each connection and each tool, holding the last version warned about, so it does not grow when a server keeps changing a tool; accepting or revoking a connection's tools forgets what was logged about it. A container without it logs these every time
 - a listing with more than 1,000 tools (`DefaultMcpToolPinService.MaxToolsPerListing`) offers none of that connection's tools, with a warning in the log
 - pins carried by an imported connection (`McpConnectionToolPins` in a recipe or deployment) are trusted as stored
 

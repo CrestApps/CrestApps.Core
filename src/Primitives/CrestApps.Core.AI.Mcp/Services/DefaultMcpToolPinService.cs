@@ -15,10 +15,12 @@ namespace CrestApps.Core.AI.Mcp.Services;
 /// created since tools were pinned and for one stored before (it has no pins at all): neither is trusted on its first
 /// listing. Such a connection is logged at Warning once, and <see cref="GetChanges"/> shows every tool it lists as
 /// <see cref="McpToolPinState.New"/>. A tool that changes after it was accepted is not offered until it is accepted again,
-/// logged at Warning once for each version of it; a tool that appears after the others were accepted is not offered
-/// either, logged at Debug. What was already logged is remembered by the <see cref="McpToolPinWarnings"/> singleton that
-/// <c>AddCoreAIMcpClient()</c> registers, one for each service container; a container without it logs these every time.
-/// A server listing with more than <see cref="MaxToolsPerListing"/> tools offers none of them.
+/// logged at Warning once for each version it changes to, a return to an earlier version included; a tool that appears
+/// after the others were accepted is not offered either, logged at Debug. What was already logged is remembered by the
+/// <see cref="McpToolPinWarnings"/> singleton that <c>AddCoreAIMcpClient()</c> registers, one for each service container
+/// and bounded by the number of tools; a container without it logs these every time. Accepting or revoking tools forgets
+/// what was logged about the connection. A server listing with more than <see cref="MaxToolsPerListing"/> tools offers
+/// none of them.
 /// </para>
 /// <para>
 /// A request never writes the connection: what it writes may never be committed (a minimal endpoint has no unit of work),
@@ -226,9 +228,11 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
             var currentHash = McpToolPinning.ComputeHash(tool);
 
+            var toolKey = McpToolPinWarnings.GetKey(connection.ItemId, tool.Name);
+
             if (!string.Equals(hash, currentHash, StringComparison.Ordinal))
             {
-                if (ShouldLog($"changed|{connection.ItemId}|{tool.Name}|{currentHash}"))
+                if (ShouldLog(toolKey, currentHash))
                 {
                     _logger.LogWarning(
                         "The tool '{ToolName}' of MCP connection '{ConnectionId}' changed its description or input schema since it was accepted, so it is not offered until it is accepted again.",
@@ -238,6 +242,9 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
                 continue;
             }
+
+            // Should the tool change again, even back to a version warned about before, it is logged again.
+            _warnings?.Forget(toolKey);
 
             accepted.Add(tool);
         }
@@ -252,7 +259,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     /// <param name="count">How many tools its server lists.</param>
     private void WarnWaitingForReview(McpConnection connection, int count)
     {
-        if (!ShouldLog(GetReviewKey(connection)))
+        if (!ShouldLog(McpToolPinWarnings.GetKey(connection.ItemId)))
         {
             return;
         }
@@ -263,11 +270,8 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             count);
     }
 
-    private static string GetReviewKey(McpConnection connection)
-        => $"review|{connection.ItemId}";
-
-    private bool ShouldLog(string key)
-        => _warnings?.ShouldLog(key) ?? true;
+    private bool ShouldLog(string key, string version = "")
+        => _warnings?.ShouldLog(key, version) ?? true;
 
     /// <summary>
     /// Keeps one tool of each name, comparing names the way the tool registry does (ignoring case): of tools whose names
@@ -376,8 +380,9 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
         connection.Put(pins);
 
-        // Should every pin be revoked later, the connection is logged again as waiting for review.
-        _warnings?.Forget(GetReviewKey(connection));
+        // What was logged about the connection is logged again when it applies again: that it waits for review, should
+        // every pin be revoked later, and each tool that changes after this review.
+        _warnings?.ForgetConnection(connection.ItemId);
 
         var catalog = _services.GetService<ISourceCatalog<McpConnection>>();
 
