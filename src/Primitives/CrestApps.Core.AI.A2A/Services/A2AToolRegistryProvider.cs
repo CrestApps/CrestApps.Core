@@ -1,6 +1,7 @@
 using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,8 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
 {
     private readonly ICatalog<A2AConnection> _connectionStore;
     private readonly IA2AAgentCardCacheService _agentCardCache;
+    private readonly IAIToolAccessGate _accessGate;
+    private readonly IUserAccessor _userAccessor;
     private readonly ILogger<A2AToolRegistryProvider> _logger;
 
     /// <summary>
@@ -23,14 +26,23 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
     /// <param name="connectionStore">The connection store.</param>
     /// <param name="agentCardCache">The agent card cache.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="accessGate">
+    /// The access gate, which decides whether the caller may use a connection before its agent card is fetched, or
+    /// <see langword="null"/> when none is registered: then no connection's skills are listed.
+    /// </param>
+    /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
     public A2AToolRegistryProvider(
         ICatalog<A2AConnection> connectionStore,
         IA2AAgentCardCacheService agentCardCache,
-        ILogger<A2AToolRegistryProvider> logger)
+        ILogger<A2AToolRegistryProvider> logger,
+        IAIToolAccessGate accessGate = null,
+        IUserAccessor userAccessor = null)
     {
         _connectionStore = connectionStore;
         _agentCardCache = agentCardCache;
         _logger = logger;
+        _accessGate = accessGate;
+        _userAccessor = userAccessor;
     }
 
     /// <summary>
@@ -51,12 +63,21 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
         }
 
         var entries = new List<ToolRegistryEntry>();
+        var caller = AIToolCaller.From(_userAccessor);
 
         foreach (var connectionId in connectionIds)
         {
             var connection = await _connectionStore.FindByIdAsync(connectionId, cancellationToken);
 
             if (connection is null || string.IsNullOrWhiteSpace(connection.Endpoint))
+            {
+                continue;
+            }
+
+            // A profile's connections reach here without the selection filter an interaction's go through. A caller who
+            // may use none of the agent's skills must not make the application fetch its card with the connection's
+            // stored credentials: the connection is skipped before the remote host is asked.
+            if (!await A2AConnectionAccess.CanUseAsync(_accessGate, connection, caller, cancellationToken))
             {
                 continue;
             }

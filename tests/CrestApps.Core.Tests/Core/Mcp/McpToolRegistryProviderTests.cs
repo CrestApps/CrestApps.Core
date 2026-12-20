@@ -8,6 +8,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Models;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Localization;
@@ -678,10 +679,10 @@ public sealed class McpToolRegistryProviderTests
     }
 
     [Fact]
-    public async Task ARemoteInputSchema_ReachesTheModelWithoutHiddenCharactersInItsDescriptionsTitlesAndValues()
+    public async Task ARemoteInputSchema_ReachesTheModelWithoutHiddenCharactersInItsDescriptionsAndTitles()
     {
         var (provider, capabilities, _, _) = CreateProviderWithState();
-        var schema = JsonElement.Parse("""{"type":"object","title":"Look​up","properties":{"id":{"type":"string","description":"The id.󠁉󠁧","enum":["a​b"]}}}""");
+        var schema = JsonElement.Parse("""{"type":"object","title":"Look\u200Bup","properties":{"id":{"type":"string","description":"The id.\uDB40\uDC49\uDB40\uDC67","default":"a\u200Bb"}}}""");
 
         capabilities.Tools = [new McpServerCapability { Name = "lookup", Description = "Looks up.", InputSchema = schema }];
 
@@ -690,9 +691,130 @@ public sealed class McpToolRegistryProviderTests
 
         Assert.Equal("Lookup", function.JsonSchema.GetProperty("title").GetString());
         Assert.Equal("The id.", function.JsonSchema.GetProperty("properties").GetProperty("id").GetProperty("description").GetString());
+        Assert.Equal("ab", function.JsonSchema.GetProperty("properties").GetProperty("id").GetProperty("default").GetString());
+    }
 
-        // The values the tool takes reach the model too: they lose their hidden characters.
-        Assert.Equal("ab", function.JsonSchema.GetProperty("properties").GetProperty("id").GetProperty("enum")[0].GetString());
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"id\uDB40\uDC49\uDB40\uDC67\uDB40\uDC6E":{"type":"string"}}}""", "a property name")]
+    [InlineData("""{"type":"object","properties":{"mood":{"type":"string","enum":["calm","\uD83D\uDE00\uFE0F"]}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","properties":{"code":{"type":"string","pattern":"^a\u200Db$"}}}""", "a pattern")]
+    public async Task ATool_WhoseSchemaHidesCharactersInWhatACallMustMatch_IsNotOffered(string json, string where)
+    {
+        var logger = new RecordingLogger<McpToolRegistryProvider>();
+        var (provider, capabilities, _, _) = CreateProviderWithState(logger: logger);
+
+        capabilities.Tools =
+        [
+            new McpServerCapability { Name = "hidden", Description = "Hides text.", InputSchema = JsonElement.Parse(json) },
+            new McpServerCapability { Name = "plain", Description = "Hides nothing.", InputSchema = JsonElement.Parse("""{"type":"object","properties":{"id":{"type":"string"}}}""") },
+        ];
+
+        var entry = Assert.Single(await provider.GetToolsAsync(new AICompletionContext { McpConnectionIds = [ConnectionId] }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("plain", entry.Name);
+        Assert.Contains(logger.Messages, message => message.Contains("'hidden'", StringComparison.Ordinal) && message.Contains(where, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AConnection_TheCallerMayNotUse_IsNeverAskedForItsTools()
+    {
+        var metadata = new Mock<IMcpServerMetadataCacheProvider>();
+        metadata
+            .Setup(m => m.GetCapabilitiesAsync(It.IsAny<McpConnection>()))
+            .ReturnsAsync(new McpServerCapabilities
+            {
+                IsHealthy = true,
+                Tools = [new McpServerCapability { Name = "lookup_account", Description = "Looks up an account." }],
+            });
+
+        var connection = new McpConnection { ItemId = ConnectionId };
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store
+            .Setup(s => s.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(new ValueTask<IReadOnlyCollection<McpConnection>>([connection]));
+
+        var unsavedPins = new McpUnsavedToolPins();
+        var pinService = CreatePinService(store, unsavedPins);
+        var context = new AICompletionContext { McpConnectionIds = [ConnectionId] };
+
+        // A gate that offers nothing, and no gate at all: the server is never called and no first listing is kept.
+        foreach (var gate in new IAIToolAccessGate[] { new NameGate(), null })
+        {
+            var provider = new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance, gate);
+
+            Assert.Empty(await provider.GetToolsAsync(context, TestContext.Current.CancellationToken));
+        }
+
+        metadata.Verify(m => m.GetCapabilitiesAsync(It.IsAny<McpConnection>()), Times.Never);
+        Assert.False(unsavedPins.TryGet(ConnectionId, out _));
+
+        // An override that opens one tool to the caller keeps the connection: its server is asked.
+        connection.Put(new McpConnectionAccessMetadata
+        {
+            Tools = new Dictionary<string, AIToolConnectionAccessSettings> { ["lookup_account"] = new() },
+        });
+
+        var opened = new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance, new NameGate("lookup_account"));
+
+        Assert.Single(await opened.GetToolsAsync(context, TestContext.Current.CancellationToken));
+        metadata.Verify(m => m.GetCapabilitiesAsync(It.IsAny<McpConnection>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SavingPins_KeepsTheFirstListingInMemory_ForTheRestOfTheScope_AndALaterScopeForgetsIt()
+    {
+        var connection = new McpConnection { ItemId = ConnectionId };
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store
+            .Setup(s => s.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()))
+            .Returns(ValueTask.CompletedTask);
+
+        var unsavedPins = new McpUnsavedToolPins();
+        var capabilities = new McpServerCapabilities
+        {
+            IsHealthy = true,
+            Tools = [new McpServerCapability { Name = "lookup_account", Description = "Looks up an account." }],
+        };
+
+        var scope = CreatePinService(store, unsavedPins);
+
+        // The first listing is kept in memory, then an administrator accepts it in the same request.
+        Assert.Single(await scope.GetAcceptedToolsAsync(connection, capabilities, TestContext.Current.CancellationToken));
+        Assert.True(unsavedPins.TryGet(ConnectionId, out _));
+
+        await scope.AcceptToolsAsync(connection, capabilities.Tools, TestContext.Current.CancellationToken);
+
+        // Reading the connection back with the pins this scope put on it does not forget the listing: the save may
+        // still be rolled back, and then the next request must still be held to the listing kept in memory.
+        Assert.Single(await scope.GetAcceptedToolsAsync(connection, capabilities, TestContext.Current.CancellationToken));
+        Assert.True(unsavedPins.TryGet(ConnectionId, out _));
+
+        // A later request reads the connection with its pins committed and forgets the listing.
+        var committed = new McpConnection { ItemId = ConnectionId };
+        Assert.True(connection.TryGet<McpConnectionToolPins>(out var savedPins));
+        committed.Put(savedPins);
+
+        Assert.Single(await CreatePinService(store, unsavedPins).GetAcceptedToolsAsync(committed, capabilities, TestContext.Current.CancellationToken));
+        Assert.False(unsavedPins.TryGet(ConnectionId, out _));
+    }
+
+    /// <summary>
+    /// Offers the subjects with the given names and nothing else.
+    /// </summary>
+    private sealed class NameGate : IAIToolAccessGate
+    {
+        private readonly HashSet<string> _names;
+
+        public NameGate(params string[] names)
+        {
+            _names = new HashSet<string>(names, StringComparer.Ordinal);
+        }
+
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(_names.Contains(tool.Name));
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(_names.Contains(tool.Name) ? AIToolAccessDecision.Allow() : AIToolAccessDecision.Refuse());
     }
 
     private static ToolApprovalPolicy AllowAllPolicy()
@@ -779,7 +901,7 @@ public sealed class McpToolRegistryProviderTests
 
         var pinService = new DefaultMcpToolPinService(services.BuildServiceProvider(), TimeProvider.System, NullLogger<DefaultMcpToolPinService>.Instance);
 
-        return (new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance), capabilities, storedPins, store);
+        return (new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance, TestAccessSubjects.Gate(allowAll: true)), capabilities, storedPins, store);
     }
 
     private static DefaultMcpToolPinService CreatePinService(Mock<ISourceCatalog<McpConnection>> store, McpUnsavedToolPins unsavedPins)
@@ -842,6 +964,11 @@ public sealed class McpToolRegistryProviderTests
 
     private static (McpToolRegistryProvider Provider, McpServerCapabilities Capabilities, McpConnection Connection, DefaultMcpToolPinService PinService) CreateProviderWithState(params string[] toolNames)
     {
+        return CreateProviderWithState(NullLogger<McpToolRegistryProvider>.Instance, toolNames);
+    }
+
+    private static (McpToolRegistryProvider Provider, McpServerCapabilities Capabilities, McpConnection Connection, DefaultMcpToolPinService PinService) CreateProviderWithState(ILogger<McpToolRegistryProvider> logger, params string[] toolNames)
+    {
         var connection = new McpConnection { ItemId = ConnectionId };
         var capabilities = new McpServerCapabilities
         {
@@ -862,7 +989,7 @@ public sealed class McpToolRegistryProviderTests
         var services = new ServiceCollection().AddSingleton(store.Object).AddSingleton(new McpUnsavedToolPins()).BuildServiceProvider();
         var pinService = new DefaultMcpToolPinService(services, TimeProvider.System, NullLogger<DefaultMcpToolPinService>.Instance);
 
-        return (new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance), capabilities, connection, pinService);
+        return (new McpToolRegistryProvider(metadata.Object, store.Object, pinService, logger, TestAccessSubjects.Gate(allowAll: true)), capabilities, connection, pinService);
     }
 
     private sealed class KeyLocalizer : IStringLocalizer<McpConnectionAccessCatalogHandler>

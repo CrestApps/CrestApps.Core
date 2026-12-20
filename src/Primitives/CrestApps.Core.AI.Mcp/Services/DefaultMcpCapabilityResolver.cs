@@ -5,6 +5,8 @@ using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Speech;
+using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -22,6 +24,8 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
     private readonly ITextTokenizer _tokenizer;
     private readonly McpCapabilityResolverOptions _resolverOptions;
     private readonly ILogger<DefaultMcpCapabilityResolver> _logger;
+    private readonly IAIToolAccessGate _accessGate;
+    private readonly IUserAccessor _userAccessor;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultMcpCapabilityResolver"/> class.
@@ -34,6 +38,11 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
     /// <param name="tokenizer">The tokenizer.</param>
     /// <param name="resolverOptions">The resolver options.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="accessGate">
+    /// The access gate, which decides whether the caller may use a connection before its server is asked for its
+    /// capabilities, or <see langword="null"/> when none is registered: then no connection is asked.
+    /// </param>
+    /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
     public DefaultMcpCapabilityResolver(
         ISourceCatalog<McpConnection> store,
         IMcpServerMetadataCacheProvider metadataProvider,
@@ -42,7 +51,9 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         IAIDeploymentManager deploymentManager,
         ITextTokenizer tokenizer,
         IOptions<McpCapabilityResolverOptions> resolverOptions,
-        ILogger<DefaultMcpCapabilityResolver> logger)
+        ILogger<DefaultMcpCapabilityResolver> logger,
+        IAIToolAccessGate accessGate = null,
+        IUserAccessor userAccessor = null)
     {
         _store = store;
         _metadataProvider = metadataProvider;
@@ -52,6 +63,8 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         _tokenizer = tokenizer;
         _resolverOptions = resolverOptions.Value;
         _logger = logger;
+        _accessGate = accessGate;
+        _userAccessor = userAccessor;
     }
 
     /// <summary>
@@ -85,9 +98,17 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
             }
 
             var capabilitiesList = new List<McpServerCapabilities>(connections.Count);
+            var caller = AIToolCaller.From(_userAccessor);
 
             foreach (var connection in connections)
             {
+                // A caller who may use none of a connection's tools must not make the application call its server with
+                // the connection's stored credentials, the same rule the tool registry applies before listing tools.
+                if (!await McpConnectionAccess.CanUseAsync(_accessGate, connection, caller, cancellationToken))
+                {
+                    continue;
+                }
+
                 try
                 {
                     var capabilities = await _metadataProvider.GetCapabilitiesAsync(connection);

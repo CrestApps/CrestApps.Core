@@ -60,18 +60,7 @@ internal sealed class A2AConnectionSelectionFilter : IAIConnectionSelectionFilte
 
         foreach (var connection in connections)
         {
-            if (connection is null || string.IsNullOrEmpty(connection.ItemId))
-            {
-                continue;
-            }
-
-            // Every skill of the agent takes the connection's rule (an A2A connection has no override per skill), so
-            // the subject the agent list checks, named after the connection, decides for all of them.
-            var subjectName = string.IsNullOrEmpty(connection.DisplayText)
-                ? connection.ItemId
-                : connection.DisplayText;
-
-            if (await gate.CanOfferAsync(connection.CreateAccessSubject(subjectName), caller, cancellationToken))
+            if (await A2AConnectionAccess.CanUseAsync(gate, connection, caller, cancellationToken))
             {
                 kept.Add(connection.ItemId);
             }

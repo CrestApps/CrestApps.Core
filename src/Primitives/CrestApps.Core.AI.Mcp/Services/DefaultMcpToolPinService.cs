@@ -55,6 +55,10 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     private readonly IServiceProvider _services;
     private readonly TimeProvider _timeProvider;
     private readonly McpUnsavedToolPins _unsavedPins;
+
+    // The connections whose pins this scope saved. Their saves may still be rolled back, so the first listing kept in
+    // memory for them is not forgotten in this scope, even when they are read back with the pins this scope put on them.
+    private readonly HashSet<string> _savedInScope = new(StringComparer.Ordinal);
     private readonly ILogger _logger;
 
     /// <summary>
@@ -383,7 +387,9 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     /// Gets the pins that decide for a connection: the ones stored on it, or, when it has none, a copy of the ones of its
     /// first listing kept in memory. The ones kept in memory are returned to the caller only, never put on the connection.
     /// When the connection has stored pins, the listing kept in memory for it is no longer needed and is forgotten here,
-    /// when the connection is read with stored pins, rather than inside a save that may still be rolled back.
+    /// when the connection is read with stored pins, rather than inside a save that may still be rolled back. A connection
+    /// whose pins this scope saved is not a sign the pins are stored: the save may still be rolled back, so its listing is
+    /// kept, and forgotten by a later request that reads the connection with its pins committed.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="fromMemory">Set when the pins returned are the ones of the first listing kept in memory.</param>
@@ -394,7 +400,10 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
         if (GetStoredPins(connection) is { } stored)
         {
-            _unsavedPins?.Remove(connection.ItemId);
+            if (!string.IsNullOrEmpty(connection.ItemId) && !_savedInScope.Contains(connection.ItemId))
+            {
+                _unsavedPins?.Remove(connection.ItemId);
+            }
 
             return stored;
         }
@@ -481,10 +490,16 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
         connection.Put(pins);
 
+        if (!string.IsNullOrEmpty(connection.ItemId))
+        {
+            _savedInScope.Add(connection.ItemId);
+        }
+
         var catalog = _services.GetService<ISourceCatalog<McpConnection>>();
 
-        // The first listing kept in memory is not forgotten here: the save may still be rolled back. It is forgotten when
-        // the connection is next read with its pins stored (see GetPins), and the stored pins win until then.
+        // The first listing kept in memory is not forgotten here, nor when this scope reads the connection back: the save
+        // may still be rolled back. A later request forgets it when it reads the connection with its pins stored (see
+        // GetPins), and the stored pins win until then.
         if (catalog is not null)
         {
             await catalog.UpdateAsync(connection, cancellationToken);

@@ -4,6 +4,7 @@ using CrestApps.Core.AI.Mcp.Functions;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,8 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
     private readonly IMcpServerMetadataCacheProvider _metadataProvider;
     private readonly ISourceCatalog<McpConnection> _store;
     private readonly IMcpToolPinService _pinService;
+    private readonly IAIToolAccessGate _accessGate;
+    private readonly IUserAccessor _userAccessor;
     private readonly ILogger<McpToolRegistryProvider> _logger;
 
     /// <summary>
@@ -27,16 +30,25 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
     /// <param name="store">The store.</param>
     /// <param name="pinService">The pins of the tools administrators accepted; only those tools are offered.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="accessGate">
+    /// The access gate, which decides whether the caller may use a connection before its server is asked for its tools,
+    /// or <see langword="null"/> when none is registered: then no connection's tools are listed.
+    /// </param>
+    /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
     public McpToolRegistryProvider(
         IMcpServerMetadataCacheProvider metadataProvider,
         ISourceCatalog<McpConnection> store,
         IMcpToolPinService pinService,
-        ILogger<McpToolRegistryProvider> logger)
+        ILogger<McpToolRegistryProvider> logger,
+        IAIToolAccessGate accessGate = null,
+        IUserAccessor userAccessor = null)
     {
         _metadataProvider = metadataProvider;
         _store = store;
         _pinService = pinService;
         _logger = logger;
+        _accessGate = accessGate;
+        _userAccessor = userAccessor;
     }
 
     /// <summary>
@@ -65,9 +77,19 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
         var entries = new List<ToolRegistryEntry>();
         var startTimestamp = Stopwatch.GetTimestamp();
         var outcome = CrestAppsTelemetry.OutcomeOk;
+        var caller = AIToolCaller.From(_userAccessor);
 
         foreach (var connection in connections)
         {
+            // A profile's connections reach here without the selection filter an interaction's go through. A caller who
+            // may use none of a connection's tools must not make the application call its server with the connection's
+            // stored credentials, nor keep its first listing in memory: the connection is skipped before its server is
+            // asked. Each tool is still offered only when the gate offers it.
+            if (!await McpConnectionAccess.CanUseAsync(_accessGate, connection, caller, cancellationToken))
+            {
+                continue;
+            }
+
             try
             {
                 var capabilities = await _metadataProvider.GetCapabilitiesAsync(connection);
@@ -109,6 +131,22 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
                     }
 
                     var toolName = tool.Name;
+
+                    // A name the schema defines, an enum or const value, or a pattern is sent to the model as the server
+                    // wrote it, because cleaning it would change what the tool accepts. Hidden characters there would
+                    // reach the model unseen, so the tool is not offered at all.
+                    if (tool.InputSchema is JsonElement contractSchema &&
+                        RemoteToolText.HasHiddenContractText(contractSchema, out var hiddenIn))
+                    {
+                        skipped++;
+                        _logger.LogWarning(
+                            "The tool '{ToolName}' of MCP connection '{ConnectionId}' is not offered because {HiddenIn} of its input schema has characters a person cannot see.",
+                            RemoteToolText.LimitName(toolName),
+                            connectionId,
+                            hiddenIn);
+
+                        continue;
+                    }
 
                     // The remote server wrote the description: it is cut to a length so it cannot crowd out the prompt.
                     var toolDescription = RemoteToolText.Limit(tool.Description) ?? toolName;

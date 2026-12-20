@@ -88,6 +88,24 @@ public sealed class DefaultMcpCapabilityResolverTests
     }
 
     /// <summary>
+    /// A connection the caller may not use is never asked for its capabilities, so a visitor on a public profile cannot
+    /// make the application call its server with the connection's stored credentials.
+    /// </summary>
+    [Fact]
+    public async Task ResolveAsync_AConnectionTheCallerMayNotUse_IsNeverAskedForItsCapabilities()
+    {
+        var harness = CreateHarness(
+            [CreateConnection("server-a")],
+            [CreateServer("server-a", tools: [CreateCapability("tool-a")])],
+            gate: CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: false));
+
+        var result = await harness.Resolver.ResolveAsync("anything", null, ["server-a"], TestContext.Current.CancellationToken);
+
+        Assert.Empty(result.Candidates);
+        harness.Metadata.Verify(instance => instance.GetCapabilitiesAsync(It.IsAny<McpConnection>()), Times.Never);
+    }
+
+    /// <summary>
     /// Verifies that invalid names are skipped while descriptions retain their established normalization.
     /// </summary>
     [Fact]
@@ -924,7 +942,8 @@ public sealed class DefaultMcpCapabilityResolverTests
             Task<IReadOnlyList<McpCapabilityEmbeddingEntry>>> embeddingResolver = null,
         Func<
             AIDeployment,
-            ValueTask<IEmbeddingGenerator<string, Embedding<float>>>> factoryResolver = null)
+            ValueTask<IEmbeddingGenerator<string, Embedding<float>>>> factoryResolver = null,
+        CrestApps.Core.AI.Tooling.IAIToolAccessGate gate = null)
     {
         var capabilitiesByConnection = capabilities.ToDictionary(
             capability => capability.ConnectionId,
@@ -1006,7 +1025,8 @@ public sealed class DefaultMcpCapabilityResolverTests
             {
                 IncludeAllThreshold = 20,
             }),
-            logger);
+            logger,
+            gate ?? CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
 
         return new ResolverHarness(
             resolver,

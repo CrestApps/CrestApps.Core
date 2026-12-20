@@ -9,7 +9,8 @@ namespace CrestApps.Core.AI.Mcp.Services;
 
 /// <summary>
 /// Keeps the selected MCP connection ids of connections that exist and that the caller of the request may use: the
-/// <see cref="IAIToolAccessGate"/> offers the caller the connection's own rule, or the override of one of its tools. It
+/// <see cref="IAIToolAccessGate"/> offers the caller the connection's own rule, or the override of one of its tools (see
+/// <see cref="McpConnectionAccess"/>). It
 /// runs before anything reaches the remote server, so a made-up selection never makes the application call a server with
 /// the connection's stored credentials on behalf of a caller who may not use it.
 /// </summary>
@@ -60,56 +61,12 @@ internal sealed class McpConnectionSelectionFilter : IAIConnectionSelectionFilte
 
         foreach (var connection in connections)
         {
-            if (connection is not null && await CanUseAsync(gate, connection, caller, cancellationToken))
+            if (connection is not null && await McpConnectionAccess.CanUseAsync(gate, connection, caller, cancellationToken))
             {
                 kept.Add(connection.ItemId);
             }
         }
 
         return kept;
-    }
-
-    /// <summary>
-    /// Determines whether the caller may use a connection: whether the gate offers the caller the connection's own rule
-    /// or the override of any of its tools. An override may open one tool wider than its connection, so a caller offered
-    /// only that tool keeps the connection; the tool registry then offers that caller that tool alone. Nothing is asked of
-    /// the remote server.
-    /// </summary>
-    /// <param name="gate">The access gate.</param>
-    /// <param name="connection">The connection.</param>
-    /// <param name="caller">The caller.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns><see langword="true"/> when the caller may use the connection.</returns>
-    private static async ValueTask<bool> CanUseAsync(
-        IAIToolAccessGate gate,
-        McpConnection connection,
-        AIToolCaller caller,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(connection.ItemId))
-        {
-            return false;
-        }
-
-        if (await gate.CanOfferAsync(connection.CreateConnectionAccessSubject(), caller, cancellationToken))
-        {
-            return true;
-        }
-
-        if (!connection.TryGet<McpConnectionAccessMetadata>(out var access) || access.Tools is null)
-        {
-            return false;
-        }
-
-        foreach (var toolName in access.Tools.Keys)
-        {
-            if (!string.IsNullOrEmpty(toolName) &&
-                await gate.CanOfferAsync(connection.CreateToolAccessSubject(toolName), caller, cancellationToken))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

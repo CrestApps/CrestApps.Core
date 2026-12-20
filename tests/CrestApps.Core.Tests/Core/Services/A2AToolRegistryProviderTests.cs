@@ -5,6 +5,8 @@ using CrestApps.Core.AI.A2A.Services;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -44,6 +46,45 @@ public sealed class A2AToolRegistryProviderTests
                 It.IsAny<A2AConnection>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    /// <summary>
+    /// A connection the caller may not use never has its agent card fetched, so a visitor on a public profile cannot make
+    /// the application call the remote host with the connection's stored credentials.
+    /// </summary>
+    [Fact]
+    public async Task GetToolsAsync_AConnectionTheCallerMayNotUse_IsNeverAskedForItsCard()
+    {
+        var connection = CreateConnection("connection", "Agent");
+        var connectionStore = new Mock<ICatalog<A2AConnection>>();
+        connectionStore
+            .Setup(store => store.FindByIdAsync("connection", It.IsAny<CancellationToken>()))
+            .Returns((string _, CancellationToken _) => ValueTask.FromResult(connection));
+        var agentCardCache = new Mock<IA2AAgentCardCacheService>();
+
+        Assert.Empty(await CreateProvider(connectionStore, agentCardCache, gate: new RefusingGate()).GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["connection"] },
+            TestContext.Current.CancellationToken));
+
+        // Without a gate nobody may be shown to use a connection, so none is asked either.
+        var withoutGate = new A2AToolRegistryProvider(connectionStore.Object, agentCardCache.Object, NullLogger<A2AToolRegistryProvider>.Instance);
+
+        Assert.Empty(await withoutGate.GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["connection"] },
+            TestContext.Current.CancellationToken));
+
+        agentCardCache.Verify(
+            cache => cache.GetAgentCardAsync(It.IsAny<string>(), It.IsAny<A2AConnection>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    private sealed class RefusingGate : IAIToolAccessGate
+    {
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(false);
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(AIToolAccessDecision.Refuse());
     }
 
     /// <summary>
@@ -414,12 +455,14 @@ public sealed class A2AToolRegistryProviderTests
     private static A2AToolRegistryProvider CreateProvider(
         Mock<ICatalog<A2AConnection>> connectionStore,
         Mock<IA2AAgentCardCacheService> agentCardCache,
-        ILogger<A2AToolRegistryProvider> logger = null)
+        ILogger<A2AToolRegistryProvider> logger = null,
+        IAIToolAccessGate gate = null)
     {
         return new A2AToolRegistryProvider(
             connectionStore.Object,
             agentCardCache.Object,
-            logger ?? NullLogger<A2AToolRegistryProvider>.Instance);
+            logger ?? NullLogger<A2AToolRegistryProvider>.Instance,
+            gate ?? TestAccessSubjects.Gate(allowAll: true));
     }
 
     /// <summary>
