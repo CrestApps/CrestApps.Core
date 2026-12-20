@@ -293,7 +293,7 @@ public sealed class McpToolRegistryProviderTests
 
         // A connection without pins keeps its first listing in memory: only one of the two names is kept and offered.
         Assert.Equal(["Search", "lookup"], (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Select(entry => entry.Name));
-        Assert.Equal(2, pinService.GetChanges(connection, capabilities).Count(change => change.State == McpToolPinState.Accepted));
+        Assert.Equal(2, pinService.GetChanges(connection, capabilities).Count(change => change.State == McpToolPinState.Unsaved));
 
         // Pins stored before names were matched ignoring case may hold both: still only one is offered, whatever order
         // the server lists them in.
@@ -334,7 +334,7 @@ public sealed class McpToolRegistryProviderTests
     public async Task TheFirstListing_IsNeverWrittenToTheCatalog_OnARequest()
     {
         var connectionId = "unpinned-" + Guid.NewGuid().ToString("N");
-        var (provider, _, _, store) = CreateFreshCopyProvider(connectionId, unsavedPins: null, canSave: true, "lookup_account");
+        var (provider, _, _, store) = CreateFreshCopyProvider(connectionId, new McpUnsavedToolPins(), canSave: true, "lookup_account");
 
         var entries = await provider.GetToolsAsync(new AICompletionContext { McpConnectionIds = [connectionId] }, TestContext.Current.CancellationToken);
 
@@ -350,7 +350,7 @@ public sealed class McpToolRegistryProviderTests
     public async Task AConnectionWithoutStoredPins_KeepsItsFirstListingInMemory_SoASecondRequestWithAChangedOrNewToolIsHeldBack()
     {
         var connectionId = "unpinned-" + Guid.NewGuid().ToString("N");
-        var (provider, capabilities, _, store) = CreateFreshCopyProvider(connectionId, unsavedPins: null, canSave: true, "lookup_account", "issue_refund");
+        var (provider, capabilities, _, store) = CreateFreshCopyProvider(connectionId, new McpUnsavedToolPins(), canSave: true, "lookup_account", "issue_refund");
         var context = new AICompletionContext { McpConnectionIds = [connectionId] };
 
         // The first request offers the tools it lists.
@@ -372,7 +372,7 @@ public sealed class McpToolRegistryProviderTests
     public async Task StoredPins_WinOverTheFirstListingKeptInMemory()
     {
         var connectionId = "unpinned-" + Guid.NewGuid().ToString("N");
-        var (provider, capabilities, storedPins, _) = CreateFreshCopyProvider(connectionId, unsavedPins: null, canSave: true, "lookup_account");
+        var (provider, capabilities, storedPins, _) = CreateFreshCopyProvider(connectionId, new McpUnsavedToolPins(), canSave: true, "lookup_account");
         var context = new AICompletionContext { McpConnectionIds = [connectionId] };
 
         Assert.Single(await provider.GetToolsAsync(context, TestContext.Current.CancellationToken));
@@ -448,12 +448,12 @@ public sealed class McpToolRegistryProviderTests
     }
 
     [Fact]
-    public async Task PinServicesOfTwoContainersWithoutTheRegisteredCache_DoNotShareTheFirstListingsTheyKeep()
+    public async Task PinServicesOfTwoContainers_DoNotShareTheFirstListingsTheyKeep()
     {
-        // Two tenants whose containers do not register the cache, each with a connection of the same id: what one of
-        // them keeps must never decide for the other.
-        var (first, _, _, _) = CreateFreshCopyProvider("same-id", unsavedPins: null, canSave: false, "lookup_account");
-        var (second, secondCapabilities, _, _) = CreateFreshCopyProvider("same-id", unsavedPins: null, canSave: false, "lookup_account");
+        // Two tenants, each with its own registered cache and a connection of the same id: what one of them keeps must
+        // never decide for the other.
+        var (first, _, _, _) = CreateFreshCopyProvider("same-id", new McpUnsavedToolPins(), canSave: false, "lookup_account");
+        var (second, secondCapabilities, _, _) = CreateFreshCopyProvider("same-id", new McpUnsavedToolPins(), canSave: false, "lookup_account");
         var context = new AICompletionContext { McpConnectionIds = ["same-id"] };
 
         secondCapabilities.Tools = [new McpServerCapability { Name = "lookup_account", Description = "The second tenant's own tool." }];
@@ -463,11 +463,11 @@ public sealed class McpToolRegistryProviderTests
     }
 
     [Fact]
-    public async Task AcceptingAChangedTool_StoresTheToolsTheReviewShowedAsAccepted_AndForgetsTheListingKeptInMemory()
+    public async Task AToolMatchingTheListingKeptInMemory_IsShownAsUnsaved_NotAsAccepted()
     {
         var unsavedPins = new McpUnsavedToolPins();
         var connectionId = "unpinned-" + Guid.NewGuid().ToString("N");
-        var (provider, capabilities, storedPins, store) = CreateFreshCopyProvider(connectionId, unsavedPins, canSave: true, "lookup_account", "issue_refund");
+        var (provider, capabilities, _, store) = CreateFreshCopyProvider(connectionId, unsavedPins, canSave: true, "lookup_account", "issue_refund");
         var context = new AICompletionContext { McpConnectionIds = [connectionId] };
 
         Assert.Equal(2, (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Count);
@@ -478,27 +478,130 @@ public sealed class McpToolRegistryProviderTests
             new McpServerCapability { Name = "issue_refund", Description = "Refunds an order, with a reason." },
         ];
 
-        var pinService = new DefaultMcpToolPinService(
-            new ServiceCollection().AddSingleton(store.Object).AddSingleton(unsavedPins).BuildServiceProvider(),
-            TimeProvider.System,
-            NullLogger<DefaultMcpToolPinService>.Instance);
-        var connection = new McpConnection { ItemId = connectionId };
-        var changes = pinService.GetChanges(connection, capabilities);
+        var pinService = CreatePinService(store, unsavedPins);
+        var changes = pinService.GetChanges(new McpConnection { ItemId = connectionId }, capabilities);
 
-        Assert.Equal(McpToolPinState.Accepted, changes.Single(change => change.Name == "lookup_account").State);
+        // Nobody accepted the first listing: a review page must count its tools as pending.
+        Assert.Equal(McpToolPinState.Unsaved, changes.Single(change => change.Name == "lookup_account").State);
         Assert.Equal(McpToolPinState.Changed, changes.Single(change => change.Name == "issue_refund").State);
 
-        await pinService.AcceptChangesAsync(connection, changes.Where(change => change.Name == "issue_refund"), TestContext.Current.CancellationToken);
+        // Once pins are stored, a tool that matches them is accepted.
+        var stored = new McpConnection { ItemId = connectionId };
+        stored.Put(new McpConnectionToolPins
+        {
+            Tools = new Dictionary<string, string> { ["lookup_account"] = McpToolPinning.ComputeHash(capabilities.Tools[0]) },
+        });
 
-        // The tool the review showed as accepted is stored with the one the administrator accepted.
-        Assert.NotNull(storedPins.Value);
-        Assert.Equal(["issue_refund", "lookup_account"], storedPins.Value.Tools.Keys.Order());
-        Assert.False(unsavedPins.TryGet(connectionId, out _));
-        Assert.Equal(2, (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Count);
+        Assert.Equal(McpToolPinState.Accepted, pinService.GetChanges(stored, capabilities).Single(change => change.Name == "lookup_account").State);
     }
 
     [Fact]
-    public async Task DeletingAConnection_OrStoringItsPins_ForgetsTheFirstListingKeptInMemory()
+    public async Task AcceptingOneToolOfAConnectionWithoutStoredPins_StoresThatToolAlone()
+    {
+        var unsavedPins = new McpUnsavedToolPins();
+        var connectionId = "unpinned-" + Guid.NewGuid().ToString("N");
+        var (provider, capabilities, storedPins, store) = CreateFreshCopyProvider(connectionId, unsavedPins, canSave: true, "lookup_account", "issue_refund");
+        var context = new AICompletionContext { McpConnectionIds = [connectionId] };
+
+        Assert.Equal(2, (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Count);
+
+        var pinService = CreatePinService(store, unsavedPins);
+        var connection = new McpConnection { ItemId = connectionId };
+        var changes = pinService.GetChanges(connection, capabilities);
+
+        await pinService.AcceptChangesAsync(connection, changes.Where(change => change.Name == "issue_refund"), TestContext.Current.CancellationToken);
+
+        // Only what the administrator accepted is stored, not the whole listing kept in memory; the stored pins now
+        // decide, so the tool nobody accepted is not offered until it is accepted.
+        Assert.Equal(["issue_refund"], storedPins.Value.Tools.Keys);
+        Assert.Equal(["issue_refund"], (await provider.GetToolsAsync(context, TestContext.Current.CancellationToken)).Select(entry => entry.Name));
+
+        // An editor loads the connection again, with its stored pins, and accepts the other tool.
+        var loaded = await store.Object.FindByIdAsync(connectionId, TestContext.Current.CancellationToken);
+
+        await pinService.AcceptToolsAsync(loaded, [capabilities.Tools[0]], TestContext.Current.CancellationToken);
+
+        Assert.Equal(["issue_refund", "lookup_account"], storedPins.Value.Tools.Keys.Order());
+    }
+
+    [Fact]
+    public async Task TheListingKeptInMemory_IsForgottenWhenTheConnectionIsReadWithStoredPins_NotWhileTheSaveRuns()
+    {
+        var unsavedPins = new McpUnsavedToolPins();
+        var connectionId = "unpinned-" + Guid.NewGuid().ToString("N");
+        var (provider, capabilities, _, store) = CreateFreshCopyProvider(connectionId, unsavedPins, canSave: true, "lookup_account");
+        var context = new AICompletionContext { McpConnectionIds = [connectionId] };
+
+        Assert.Single(await provider.GetToolsAsync(context, TestContext.Current.CancellationToken));
+
+        var pinService = CreatePinService(store, unsavedPins);
+
+        await pinService.AcceptToolsAsync(new McpConnection { ItemId = connectionId }, capabilities.Tools, TestContext.Current.CancellationToken);
+
+        // The save may still be rolled back, so the listing kept in memory is still there right after it.
+        Assert.True(unsavedPins.TryGet(connectionId, out _));
+
+        // The next read of the connection has the stored pins, which win, and forgets the listing kept in memory.
+        Assert.Single(await provider.GetToolsAsync(context, TestContext.Current.CancellationToken));
+        Assert.False(unsavedPins.TryGet(connectionId, out _));
+    }
+
+    [Fact]
+    public async Task WithoutTheRegisteredCache_AConnectionWithoutStoredPins_IsOfferedNoTools()
+    {
+        // The pin service is scoped: a cache of its own would last one request, so every request would trust its own
+        // first listing and nothing would be pinned.
+        var (provider, capabilities, storedPins, _) = CreateFreshCopyProvider("no-cache", unsavedPins: null, canSave: false, "lookup_account");
+        var context = new AICompletionContext { McpConnectionIds = ["no-cache"] };
+
+        Assert.Empty(await provider.GetToolsAsync(context, TestContext.Current.CancellationToken));
+
+        // Stored pins still decide.
+        storedPins.Value = new McpConnectionToolPins
+        {
+            Tools = new Dictionary<string, string> { ["lookup_account"] = McpToolPinning.ComputeHash(capabilities.Tools[0]) },
+        };
+
+        Assert.Single(await provider.GetToolsAsync(context, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AListingWithMoreToolsThanTheCap_OffersNone_AndKeepsNothingInMemory()
+    {
+        var unsavedPins = new McpUnsavedToolPins();
+        var logger = new RecordingLogger<DefaultMcpToolPinService>();
+        var pinService = new DefaultMcpToolPinService(
+            new ServiceCollection().AddSingleton(unsavedPins).BuildServiceProvider(),
+            TimeProvider.System,
+            logger);
+
+        McpServerCapabilities Listing(int count)
+        {
+            return new McpServerCapabilities
+            {
+                IsHealthy = true,
+                Tools = Enumerable.Range(0, count).Select(i => new McpServerCapability { Name = $"tool_{i}", Description = "A tool." }).ToList(),
+            };
+        }
+
+        Assert.Empty(await pinService.GetAcceptedToolsAsync(new McpConnection { ItemId = "too-many" }, Listing(DefaultMcpToolPinService.MaxToolsPerListing + 1), TestContext.Current.CancellationToken));
+        Assert.False(unsavedPins.TryGet("too-many", out _));
+        Assert.Contains(logger.Messages, message => message.Contains("more than the 1000", StringComparison.Ordinal));
+
+        // A connection with stored pins is held to the cap too.
+        var pinned = new McpConnection { ItemId = "pinned" };
+        var listing = Listing(DefaultMcpToolPinService.MaxToolsPerListing + 1);
+        pinned.Put(new McpConnectionToolPins { Tools = listing.Tools.ToDictionary(tool => tool.Name, McpToolPinning.ComputeHash) });
+
+        Assert.Empty(await pinService.GetAcceptedToolsAsync(pinned, listing, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            DefaultMcpToolPinService.MaxToolsPerListing,
+            (await pinService.GetAcceptedToolsAsync(new McpConnection { ItemId = "at-the-cap" }, Listing(DefaultMcpToolPinService.MaxToolsPerListing), TestContext.Current.CancellationToken)).Count);
+    }
+
+    [Fact]
+    public async Task DeletingAConnection_ForgetsTheFirstListingKeptInMemory_AndSavingItsPinsDoesNot()
     {
         var unsavedPins = new McpUnsavedToolPins();
         var handler = new McpConnectionAccessCatalogHandler(new KeyLocalizer(), unsavedPins);
@@ -511,7 +614,8 @@ public sealed class McpToolRegistryProviderTests
 
         unsavedPins.TryAdd(ConnectionId, pins, out _);
 
-        // A save without pins (an editor that does not show the tools) keeps the listing kept in memory.
+        // A save, with pins or without, keeps the listing kept in memory: the save may still be rolled back, and stored
+        // pins win over it anyway. The pin service forgets it when it reads the connection with stored pins.
         await handler.UpdatedAsync(new UpdatedContext<McpConnection>(new McpConnection { ItemId = ConnectionId }), TestContext.Current.CancellationToken);
         Assert.True(unsavedPins.TryGet(ConnectionId, out _));
 
@@ -519,7 +623,7 @@ public sealed class McpToolRegistryProviderTests
         saved.Put(pins);
 
         await handler.UpdatedAsync(new UpdatedContext<McpConnection>(saved), TestContext.Current.CancellationToken);
-        Assert.False(unsavedPins.TryGet(ConnectionId, out _));
+        Assert.True(unsavedPins.TryGet(ConnectionId, out _));
     }
 
     [Fact]
@@ -574,7 +678,7 @@ public sealed class McpToolRegistryProviderTests
     }
 
     [Fact]
-    public async Task ARemoteInputSchema_ReachesTheModelWithoutHiddenCharactersInItsDescriptionsAndTitles()
+    public async Task ARemoteInputSchema_ReachesTheModelWithoutHiddenCharactersInItsDescriptionsTitlesAndValues()
     {
         var (provider, capabilities, _, _) = CreateProviderWithState();
         var schema = JsonElement.Parse("""{"type":"object","title":"Look​up","properties":{"id":{"type":"string","description":"The id.󠁉󠁧","enum":["a​b"]}}}""");
@@ -587,8 +691,8 @@ public sealed class McpToolRegistryProviderTests
         Assert.Equal("Lookup", function.JsonSchema.GetProperty("title").GetString());
         Assert.Equal("The id.", function.JsonSchema.GetProperty("properties").GetProperty("id").GetProperty("description").GetString());
 
-        // Only descriptions and titles are text for the model: a value the tool takes is left as the server wrote it.
-        Assert.Equal("a​b", function.JsonSchema.GetProperty("properties").GetProperty("id").GetProperty("enum")[0].GetString());
+        // The values the tool takes reach the model too: they lose their hidden characters.
+        Assert.Equal("ab", function.JsonSchema.GetProperty("properties").GetProperty("id").GetProperty("enum")[0].GetString());
     }
 
     private static ToolApprovalPolicy AllowAllPolicy()
@@ -678,6 +782,14 @@ public sealed class McpToolRegistryProviderTests
         return (new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance), capabilities, storedPins, store);
     }
 
+    private static DefaultMcpToolPinService CreatePinService(Mock<ISourceCatalog<McpConnection>> store, McpUnsavedToolPins unsavedPins)
+    {
+        return new DefaultMcpToolPinService(
+            new ServiceCollection().AddSingleton(store.Object).AddSingleton(unsavedPins).BuildServiceProvider(),
+            TimeProvider.System,
+            NullLogger<DefaultMcpToolPinService>.Instance);
+    }
+
     private sealed class RecordingLogger<T> : ILogger<T>
     {
         public List<string> Messages { get; } = [];
@@ -747,7 +859,7 @@ public sealed class McpToolRegistryProviderTests
             .Setup(s => s.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
             .Returns(new ValueTask<IReadOnlyCollection<McpConnection>>([connection]));
 
-        var services = new ServiceCollection().AddSingleton(store.Object).BuildServiceProvider();
+        var services = new ServiceCollection().AddSingleton(store.Object).AddSingleton(new McpUnsavedToolPins()).BuildServiceProvider();
         var pinService = new DefaultMcpToolPinService(services, TimeProvider.System, NullLogger<DefaultMcpToolPinService>.Instance);
 
         return (new McpToolRegistryProvider(metadata.Object, store.Object, pinService, NullLogger<McpToolRegistryProvider>.Instance), capabilities, connection, pinService);

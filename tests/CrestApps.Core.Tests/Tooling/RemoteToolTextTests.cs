@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CrestApps.Core.AI.Tooling;
 
 namespace CrestApps.Core.Tests.Tooling;
@@ -77,5 +78,78 @@ public sealed class RemoteToolTextTests
     {
         Assert.True(RemoteToolText.IsValidMcpToolName(new string('a', RemoteToolText.MaxMcpToolNameLength)));
         Assert.False(RemoteToolText.IsValidMcpToolName(new string('a', RemoteToolText.MaxMcpToolNameLength + 1)));
+    }
+
+    [Fact]
+    public void SanitizeSchema_CleansTheStringsOfEnumConstDefaultAndExamples_WithoutCuttingThem()
+    {
+        var longValue = new string('v', RemoteToolText.MaxDescriptionLength + 10);
+        var schema = JsonElement.Parse($$"""
+            {
+              "type": "object",
+              "properties": {
+                "status": { "type": "string", "enum": ["open\u200B", "clo\u202Esed", 3, null], "default": "open\u2060" },
+                "mode": { "const": "fast\uFEFF" },
+                "filter": {
+                  "type": "object",
+                  "examples": [ { "field": "na\u200Dme", "values": ["a\u00ADb", ["c\u180Ed"]] }, "{{longValue}}\u200B" ],
+                  "default": { "nested": { "deeper": "x\u2066y" } }
+                }
+              }
+            }
+            """);
+
+        var clean = RemoteToolText.SanitizeSchema(schema);
+        var properties = clean.GetProperty("properties");
+
+        Assert.Equal(["open", "closed"], properties.GetProperty("status").GetProperty("enum").EnumerateArray().Take(2).Select(value => value.GetString()));
+        Assert.Equal(3, properties.GetProperty("status").GetProperty("enum")[2].GetInt32());
+        Assert.Equal(JsonValueKind.Null, properties.GetProperty("status").GetProperty("enum")[3].ValueKind);
+        Assert.Equal("open", properties.GetProperty("status").GetProperty("default").GetString());
+        Assert.Equal("fast", properties.GetProperty("mode").GetProperty("const").GetString());
+
+        var examples = properties.GetProperty("filter").GetProperty("examples");
+
+        Assert.Equal("name", examples[0].GetProperty("field").GetString());
+        Assert.Equal("ab", examples[0].GetProperty("values")[0].GetString());
+        Assert.Equal("cd", examples[0].GetProperty("values")[1][0].GetString());
+
+        // A value the tool takes is not cut like a description.
+        Assert.Equal(longValue, examples[1].GetString());
+        Assert.Equal("xy", properties.GetProperty("filter").GetProperty("default").GetProperty("nested").GetProperty("deeper").GetString());
+    }
+
+    [Fact]
+    public void SanitizeSchema_LeavesPropertyNamesAsTheServerWroteThem()
+    {
+        // A property named like a keyword is still a property, and property names (keys and the names in "required")
+        // are what a call sends: renaming them would break the call.
+        var schema = JsonElement.Parse("""
+            {
+              "type": "object",
+              "properties": {
+                "na\u200Bme": { "type": "string", "pattern": "^a\u200Bb$" },
+                "default": { "type": "string", "description": "The default\u200B." },
+                "enum": { "type": "string" }
+              },
+              "required": ["na\u200Bme"]
+            }
+            """);
+
+        var clean = RemoteToolText.SanitizeSchema(schema);
+        var properties = clean.GetProperty("properties");
+
+        Assert.Equal(["na\u200Bme", "default", "enum"], properties.EnumerateObject().Select(property => property.Name));
+        Assert.Equal("na\u200Bme", clean.GetProperty("required")[0].GetString());
+        Assert.Equal("^a\u200Bb$", properties.GetProperty("na\u200Bme").GetProperty("pattern").GetString());
+        Assert.Equal("The default.", properties.GetProperty("default").GetProperty("description").GetString());
+    }
+
+    [Fact]
+    public void SanitizeSchema_WithNothingToClean_ReturnsTheSchemaAsItIs()
+    {
+        var schema = JsonElement.Parse("""{"type":"object","properties":{"status":{"type":"string","enum":["open","closed"],"default":"open"}}}""");
+
+        Assert.Equal(schema.GetRawText(), RemoteToolText.SanitizeSchema(schema).GetRawText());
     }
 }

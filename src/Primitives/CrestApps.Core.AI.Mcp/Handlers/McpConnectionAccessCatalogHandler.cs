@@ -11,7 +11,8 @@ namespace CrestApps.Core.AI.Mcp.Handlers;
 /// <summary>
 /// Checks the access rules of an MCP connection on every save, marks a connection created from now on as one whose tools
 /// an administrator accepts before they are offered, and forgets the first listing kept in memory for a connection once
-/// its accepted tools are stored or it is deleted.
+/// it is deleted. A save that stores accepted tools does not forget it: the save may still be rolled back, and the stored
+/// pins win over it anyway. The pin service forgets it the first time it reads the connection with stored pins.
 /// </summary>
 internal sealed class McpConnectionAccessCatalogHandler : CatalogEntryHandlerBase<McpConnection>
 {
@@ -35,18 +36,6 @@ internal sealed class McpConnectionAccessCatalogHandler : CatalogEntryHandlerBas
         if (!context.Model.TryGet<McpConnectionToolPins>(out _))
         {
             context.Model.Put(new McpConnectionToolPins());
-        }
-
-        return Task.CompletedTask;
-    }
-
-    public override Task UpdatedAsync(UpdatedContext<McpConnection> context, CancellationToken cancellationToken = default)
-    {
-        // Accepted tools stored on the connection decide from now on. A save without them (an editor that does not show
-        // the tools) keeps the first listing kept in memory.
-        if (context.Model.TryGet<McpConnectionToolPins>(out var pins) && pins.Tools is not null)
-        {
-            _unsavedPins?.Remove(context.Model.ItemId);
         }
 
         return Task.CompletedTask;

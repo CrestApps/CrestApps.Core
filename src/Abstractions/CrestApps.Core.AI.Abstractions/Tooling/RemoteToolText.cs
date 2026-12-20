@@ -173,8 +173,12 @@ public static class RemoteToolText
     /// <summary>
     /// Cleans the text of a remote tool's input schema that a model reads: every <c>description</c> is cleaned and cut
     /// (see <see cref="Limit"/>) and every <c>title</c> is cleaned and cut like a name (see <see cref="LimitName"/>),
-    /// wherever they are in the schema, when their value is a string. Other strings, such as <c>enum</c> values, are left
-    /// as the server wrote them: they are values the tool takes. A schema with nothing to clean is returned as it is.
+    /// wherever they are in the schema, when their value is a string. The values of <c>enum</c>, <c>const</c>,
+    /// <c>default</c> and <c>examples</c> reach the model too, so every string in them, however deep in arrays and
+    /// objects, loses its hidden characters (see <see cref="Sanitize"/>) but is not cut, since it is a value the tool
+    /// takes. Property names, such as the keys of <c>properties</c> and the names in <c>required</c>, are left as the
+    /// server wrote them, so a call still names the properties the tool expects. A schema with nothing to clean is
+    /// returned as it is.
     /// </summary>
     /// <param name="schema">The input schema.</param>
     /// <returns>The cleaned schema.</returns>
@@ -227,24 +231,26 @@ public static class RemoteToolText
             .Replace('\u2029', ' ');
     }
 
-    private static bool NeedsSchemaCleaning(JsonElement element)
+    private static bool NeedsSchemaCleaning(JsonElement element, bool inValue = false, bool holdsNames = false)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
                 {
-                    if (property.Value.ValueKind == JsonValueKind.String && IsSchemaText(property.Name))
+                    // The keys of an object that holds names (such as "properties") are names, not keywords.
+                    var keyword = holdsNames ? null : property.Name;
+
+                    if (property.Value.ValueKind == JsonValueKind.String)
                     {
                         var text = property.Value.GetString();
-                        var clean = property.Name == "title" ? LimitName(text) : Limit(text);
 
-                        if (!string.Equals(clean, text, StringComparison.Ordinal))
+                        if (!string.Equals(CleanSchemaString(keyword, text, inValue), text, StringComparison.Ordinal))
                         {
                             return true;
                         }
                     }
-                    else if (NeedsSchemaCleaning(property.Value))
+                    else if (NeedsSchemaCleaning(property.Value, inValue || IsSchemaValue(keyword), !inValue && HoldsNames(keyword)))
                     {
                         return true;
                     }
@@ -255,7 +261,16 @@ public static class RemoteToolText
             case JsonValueKind.Array:
                 foreach (var item in element.EnumerateArray())
                 {
-                    if (NeedsSchemaCleaning(item))
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        var text = item.GetString();
+
+                        if (inValue && !string.Equals(Sanitize(text), text, StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+                    }
+                    else if (NeedsSchemaCleaning(item, inValue))
                     {
                         return true;
                     }
@@ -268,16 +283,19 @@ public static class RemoteToolText
         }
     }
 
-    private static void CleanSchemaNode(JsonNode node)
+    private static void CleanSchemaNode(JsonNode node, bool inValue = false, bool holdsNames = false)
     {
         switch (node)
         {
             case JsonObject jsonObject:
                 foreach (var (name, value) in jsonObject.ToList())
                 {
-                    if (value is JsonValue jsonValue && IsSchemaText(name) && jsonValue.TryGetValue<string>(out var text))
+                    // The keys of an object that holds names (such as "properties") are names, not keywords.
+                    var keyword = holdsNames ? null : name;
+
+                    if (value is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var text))
                     {
-                        var clean = name == "title" ? LimitName(text) : Limit(text);
+                        var clean = CleanSchemaString(keyword, text, inValue);
 
                         if (!string.Equals(clean, text, StringComparison.Ordinal))
                         {
@@ -286,25 +304,75 @@ public static class RemoteToolText
                     }
                     else
                     {
-                        CleanSchemaNode(value);
+                        CleanSchemaNode(value, inValue || IsSchemaValue(keyword), !inValue && HoldsNames(keyword));
                     }
                 }
 
                 break;
 
             case JsonArray jsonArray:
-                foreach (var item in jsonArray)
+                for (var i = 0; i < jsonArray.Count; i++)
                 {
-                    CleanSchemaNode(item);
+                    if (jsonArray[i] is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var text))
+                    {
+                        if (inValue)
+                        {
+                            var clean = Sanitize(text);
+
+                            if (!string.Equals(clean, text, StringComparison.Ordinal))
+                            {
+                                jsonArray[i] = clean;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        CleanSchemaNode(jsonArray[i], inValue);
+                    }
                 }
 
                 break;
         }
     }
 
-    private static bool IsSchemaText(string name)
+    /// <summary>
+    /// Cleans one string of an input schema: as the value of <c>enum</c>, <c>const</c>, <c>default</c> or
+    /// <c>examples</c>, or anywhere inside one, it loses its hidden characters; as a <c>description</c> or <c>title</c>
+    /// it is also cut. Any other string is left as it is.
+    /// </summary>
+    /// <param name="keyword">The keyword the string is the value of, or <see langword="null"/> when it is not a keyword's value.</param>
+    /// <param name="text">The string.</param>
+    /// <param name="inValue">Whether the string is inside the value of <c>enum</c>, <c>const</c>, <c>default</c> or <c>examples</c>.</param>
+    /// <returns>The cleaned string.</returns>
+    private static string CleanSchemaString(string keyword, string text, bool inValue)
     {
-        return name is "description" or "title";
+        if (inValue || IsSchemaValue(keyword))
+        {
+            return Sanitize(text);
+        }
+
+        return keyword switch
+        {
+            "title" => LimitName(text),
+            "description" => Limit(text),
+            _ => text,
+        };
+    }
+
+    /// <summary>
+    /// Whether a keyword's value holds values the tool takes, which the model reads.
+    /// </summary>
+    private static bool IsSchemaValue(string keyword)
+    {
+        return keyword is "enum" or "const" or "default" or "examples";
+    }
+
+    /// <summary>
+    /// Whether a keyword's value is an object whose keys are names (of properties or of definitions), not keywords.
+    /// </summary>
+    private static bool HoldsNames(string keyword)
+    {
+        return keyword is "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas";
     }
 
     private static int IndexOfHidden(string text)

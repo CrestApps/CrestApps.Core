@@ -15,8 +15,18 @@ namespace CrestApps.Core.AI.Mcp.Services;
 /// listing that has tools seen by this process is kept in memory (never stored) and used as the connection's accepted
 /// tools, with a warning in the log. A tool that changes or appears after that is not offered and is logged at Warning
 /// until an administrator accepts the connection's tools (<see cref="AcceptToolsAsync"/> or
-/// <see cref="AcceptChangesAsync"/>), which stores them. Pins stored on the connection always win over the ones kept in
-/// memory. After a restart, the first listing is kept again.
+/// <see cref="AcceptChangesAsync"/>), which stores only the tools the administrator accepted. Until then
+/// <see cref="GetChanges"/> shows a tool that matches the listing kept in memory as <see cref="McpToolPinState.Unsaved"/>,
+/// not as accepted, so a review page counts it as pending. Pins stored on the connection always win over the ones kept in
+/// memory, and the first time a connection is read with stored pins, the listing kept in memory for it is forgotten.
+/// After a restart, the first listing is kept again.
+/// </para>
+/// <para>
+/// The first listings are kept in the <see cref="McpUnsavedToolPins"/> singleton that
+/// <c>AddCoreAIMcpClient()</c> registers, shared by every request of the container. A container that does not register it
+/// (a host that builds this service itself) has nowhere to keep a first listing between requests, so a connection without
+/// stored pins is offered no tools there, and that is logged once. A server listing with more than
+/// <see cref="MaxToolsPerListing"/> tools offers none of them and keeps nothing in memory.
 /// </para>
 /// <para>
 /// A request never writes the connection: what it writes may never be committed (a minimal endpoint has no unit of work),
@@ -33,6 +43,15 @@ namespace CrestApps.Core.AI.Mcp.Services;
 /// </remarks>
 public sealed class DefaultMcpToolPinService : IMcpToolPinService
 {
+    /// <summary>
+    /// The most tools one listing of a remote server may have. A listing with more offers none of its tools and keeps
+    /// nothing in memory, with a warning in the log: a server that lists that many tools would crowd the model's tool
+    /// list and the memory kept for first listings, and no administrator reviews that many tools.
+    /// </summary>
+    public const int MaxToolsPerListing = 1000;
+
+    private static int _noSharedCacheLogged;
+
     private readonly IServiceProvider _services;
     private readonly TimeProvider _timeProvider;
     private readonly McpUnsavedToolPins _unsavedPins;
@@ -42,9 +61,9 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     /// Initializes a new instance of the <see cref="DefaultMcpToolPinService"/> class.
     /// </summary>
     /// <param name="services">
-    /// The services the connection catalog and the first listings kept in memory are read from. A container that does
-    /// not register those listings (a host that builds this service itself) gets a cache of this instance's own, never one
-    /// shared by the process.
+    /// The services the connection catalog and the first listings kept in memory are read from. In a container that does
+    /// not register those listings (a host that builds this service itself), a connection without stored pins is offered
+    /// no tools.
     /// </param>
     /// <param name="timeProvider">The time provider.</param>
     /// <param name="logger">The logger.</param>
@@ -55,7 +74,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     {
         _services = services;
         _timeProvider = timeProvider;
-        _unsavedPins = services.GetService<McpUnsavedToolPins>() ?? new McpUnsavedToolPins();
+        _unsavedPins = services.GetService<McpUnsavedToolPins>();
         _logger = logger;
     }
 
@@ -72,7 +91,14 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     {
         ArgumentNullException.ThrowIfNull(connection);
 
-        var pinned = GetPins(connection)?.Tools ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pins = GetPins(connection, out var fromMemory);
+        var pinned = pins?.Tools ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // A tool that matches the first listing kept in memory was never accepted by anyone: it is shown as unsaved, so
+        // a review page counts it as pending rather than accepted.
+        var matchState = fromMemory
+            ? McpToolPinState.Unsaved
+            : McpToolPinState.Accepted;
         var changes = new List<McpToolPinChange>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -85,7 +111,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             var state = !TryGetPin(pinned, tool.Name, out var pinnedHash)
                 ? McpToolPinState.New
                 : string.Equals(pinnedHash, hash, StringComparison.Ordinal)
-                    ? McpToolPinState.Accepted
+                    ? matchState
                     : McpToolPinState.Changed;
 
             changes.Add(new McpToolPinChange(tool.Name, state, tool, hash));
@@ -175,9 +201,20 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             return [];
         }
 
+        if (tools.Count > MaxToolsPerListing)
+        {
+            _logger.LogWarning(
+                "The tools of MCP connection '{ConnectionId}' are not offered because its server lists {Count} tools, more than the {Max} one listing may have.",
+                connection.ItemId,
+                tools.Count,
+                MaxToolsPerListing);
+
+            return [];
+        }
+
         // A copy: neither the stored pins nor the ones kept in memory are changed here, and the ones kept in memory are
         // never put on the connection.
-        var pins = GetPins(connection);
+        var pins = GetPins(connection, out _);
 
         if (pins is null)
         {
@@ -251,6 +288,20 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
         if (string.IsNullOrEmpty(connection.ItemId))
         {
             _logger.LogWarning("The tools of an MCP connection without an id are not offered until they are accepted.");
+
+            return null;
+        }
+
+        if (_unsavedPins is null)
+        {
+            // A cache of this instance's own would last one request (the service is scoped), so every request would keep
+            // its own first listing and nothing would be pinned: the tools are not offered instead.
+            if (Interlocked.Exchange(ref _noSharedCacheLogged, 1) == 0)
+            {
+                _logger.LogWarning(
+                    "The tools of MCP connection '{ConnectionId}' are not offered: it has no accepted tools stored, and no shared McpUnsavedToolPins is registered to keep its first listing between requests. Register the MCP client with AddCoreAIMcpClient(), or accept the tools of such connections on their tools page.",
+                    connection.ItemId);
+            }
 
             return null;
         }
@@ -331,17 +382,41 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     /// <summary>
     /// Gets the pins that decide for a connection: the ones stored on it, or, when it has none, a copy of the ones of its
     /// first listing kept in memory. The ones kept in memory are returned to the caller only, never put on the connection.
+    /// When the connection has stored pins, the listing kept in memory for it is no longer needed and is forgotten here,
+    /// when the connection is read with stored pins, rather than inside a save that may still be rolled back.
     /// </summary>
     /// <param name="connection">The connection.</param>
+    /// <param name="fromMemory">Set when the pins returned are the ones of the first listing kept in memory.</param>
     /// <returns>The pins, or <see langword="null"/> when the connection has none.</returns>
-    private McpConnectionToolPins GetPins(McpConnection connection)
+    private McpConnectionToolPins GetPins(McpConnection connection, out bool fromMemory)
     {
-        if (connection.TryGet<McpConnectionToolPins>(out var pins) && pins.Tools is not null)
+        fromMemory = false;
+
+        if (GetStoredPins(connection) is { } stored)
         {
+            _unsavedPins?.Remove(connection.ItemId);
+
+            return stored;
+        }
+
+        if (_unsavedPins is not null && _unsavedPins.TryGet(connection.ItemId, out var pins) && pins.Tools is not null)
+        {
+            fromMemory = true;
+
             return pins;
         }
 
-        return _unsavedPins.TryGet(connection.ItemId, out pins) && pins.Tools is not null
+        return null;
+    }
+
+    /// <summary>
+    /// Gets the pins stored on a connection.
+    /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <returns>The stored pins, or <see langword="null"/> when the connection has none.</returns>
+    private static McpConnectionToolPins GetStoredPins(McpConnection connection)
+    {
+        return connection.TryGet<McpConnectionToolPins>(out var pins) && pins.Tools is not null
             ? pins
             : null;
     }
@@ -391,9 +466,10 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
     private async Task UpdatePinsAsync(McpConnection connection, Action<Dictionary<string, string>> update, CancellationToken cancellationToken)
     {
-        // The pins of tools a change does not name are kept: accepting one tool never unpins another. A connection
-        // without stored pins starts from its first listing kept in memory, which the review showed as accepted.
-        var existing = GetPins(connection);
+        // The pins of tools a change does not name are kept: accepting one tool never unpins another. Only the stored
+        // pins are kept, never the first listing kept in memory: nobody accepted that listing, so accepting one tool of a
+        // connection without stored pins stores that tool alone, and the others are pending review until accepted.
+        var existing = GetStoredPins(connection);
 
         var pins = new McpConnectionToolPins
         {
@@ -407,12 +483,11 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
         var catalog = _services.GetService<ISourceCatalog<McpConnection>>();
 
+        // The first listing kept in memory is not forgotten here: the save may still be rolled back. It is forgotten when
+        // the connection is next read with its pins stored (see GetPins), and the stored pins win until then.
         if (catalog is not null)
         {
             await catalog.UpdateAsync(connection, cancellationToken);
-
-            // The pins are stored now and decide; the first listing kept in memory is no longer needed.
-            _unsavedPins.Remove(connection.ItemId);
         }
     }
 }

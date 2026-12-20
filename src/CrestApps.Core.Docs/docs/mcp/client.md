@@ -421,23 +421,25 @@ Only the remote tools an administrator accepted, exactly as they were accepted, 
 | Method | Purpose |
 | --- | --- |
 | `GetAcceptedToolsAsync(connection, capabilities)` | The tools that may be offered |
-| `GetChanges(connection, capabilities)` | Each tool as `Accepted`, `New`, `Changed` or `Removed`, with its hash, for an editor |
+| `GetChanges(connection, capabilities)` | Each tool as `Accepted`, `Unsaved`, `New`, `Changed` or `Removed`, with its hash, for an editor |
 | `AcceptChangesAsync(connection, changes)` | Accept the changes the administrator reviewed, by the hashes they were shown; a `Removed` change unpins its tool |
 | `AcceptToolsAsync(connection, tools)` | Accept the given tools as they are now (for an editor that pins what it showed when the connection is saved) |
 | `RevokeToolsAsync(connection, names)` | Unpin tools |
 
-Accepting merges: the pins of tools a call does not name are kept. A tool that changed between the review and the acceptance stays hidden, because the reviewed hash no longer matches.
+Accepting merges: the stored pins of tools a call does not name are kept. A tool that changed between the review and the acceptance stays hidden, because the reviewed hash no longer matches.
 
 A connection created from now on starts with an empty set of pins (the MCP connection catalog handler adds it when the connection is created), so it offers no tool until an administrator accepts its tools. The marker comes from the catalog manager's handlers: a host that writes connections straight to `ICatalog<McpConnection>` (as the sample hosts do) puts an empty `McpConnectionToolPins` on a new connection itself, or the connection is treated as one stored before pinning. Only a connection stored before pinning existed, or saved without accepting its tools, has no pins at all. Refusing every tool of every existing connection would break every site on upgrade, so such a connection uses the first successful listing this process sees as its accepted tools, logged at Warning for an administrator to review.
 
 A request never writes pins: neither the tool registry nor `mcp_invoke` saves the connection. The first listing is kept in memory only (`McpUnsavedToolPins`), never put on the connection, so an editor that saves the connection cannot store pins nobody reviewed:
 
 - each later request checks the tools against that listing, so a tool that changes or appears later is held back and logged at Warning, like any changed tool, until an administrator accepts the connection's tools
-- accepting tools (`AcceptChangesAsync` or `AcceptToolsAsync`) starts from the listing kept in memory, which the review showed as accepted, and stores the pins on the connection. Pins stored on the connection always win over the ones kept in memory
-- the entry kept in memory is dropped when the connection's pins are accepted, when the connection is saved with pins, or when it is deleted
+- `GetChanges` shows a tool that matches the listing kept in memory as `Unsaved`, not `Accepted`: it is offered, but nobody accepted it, so a review page counts it as pending
+- accepting tools (`AcceptChangesAsync` or `AcceptToolsAsync`) starts from the pins stored on the connection only, never from the listing kept in memory, so it stores only the tools the administrator accepted. Once a connection has stored pins they decide, so its other tools are not offered until they are accepted too. Pins stored on the connection always win over the ones kept in memory
+- the entry kept in memory is dropped when the connection is deleted, and the first time the pin service reads the connection with stored pins, not while the save that stores them runs, since that save may still be rolled back
 - nothing kept in memory is stored anywhere: after a restart, the first listing is trusted again
-- each host's service container keeps its own (so each tenant of a multi-tenant host does), for up to 1,024 connections. Past that, a new connection without pins offers no tools, and that is logged once
+- the listings are kept in the `McpUnsavedToolPins` singleton that `AddCoreAIMcpClient()` registers. Each host's service container keeps its own (so each tenant of a multi-tenant host does), for up to 1,024 connections. Past that, a new connection without pins offers no tools, and that is logged once. A container that builds `DefaultMcpToolPinService` without that singleton has nowhere to keep a listing between requests, so a connection without stored pins offers no tools there, and that is logged once
 - a connection without an id offers no tools until its tools are accepted
+- a listing with more than 1,000 tools (`DefaultMcpToolPinService.MaxToolsPerListing`) offers none of that connection's tools and keeps nothing in memory, with a warning in the log
 
 `IMcpMetadataPromptGenerator` describes only what it is given: filter each connection's capabilities with `IMcpToolPinService.GetOfferedCapabilitiesAsync` first.
 
@@ -447,7 +449,7 @@ Remote descriptions are cut to 1,024 characters (`RemoteToolText.MaxDescriptionL
 
 A remote server writes the names, descriptions and input schemas the model reads, so `RemoteToolText` removes the characters a person reviewing them cannot see: Unicode tag characters (U+E0000 to U+E007F), zero-width characters (U+200B to U+200F, U+2060 to U+2064, U+FEFF), bidirectional controls (U+202A to U+202E, U+2066 to U+2069), variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF), the soft hyphen (U+00AD), the Mongolian vowel separator (U+180E), the combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the interlinear annotation characters (U+FFF9 to U+FFFB).
 
-- Every `description` and `title` string inside a remote tool's input schema is cleaned the same way, and cut like a description or a name (`RemoteToolText.SanitizeSchema`). Other strings, such as `enum` values, are values the tool takes and are left as the server wrote them.
+- Every `description` and `title` string inside a remote tool's input schema is cleaned the same way, and cut like a description or a name (`RemoteToolText.SanitizeSchema`). Every string in the values of `enum`, `const`, `default` and `examples`, however deep in arrays and objects, is cleaned too but not cut, since it is a value the tool takes. Property names (the keys of `properties` and the names in `required`) are left as the server wrote them, so a call still names the properties the tool expects.
 - A pin hashes the cleaned description. A description that contained one of these characters gets a new hash, so its tool shows as changed, and is not offered, until an administrator accepts it again. Descriptions without them keep their pins.
 - A remote tool is offered only when its name matches `^[a-zA-Z0-9_-]{1,64}$`, a name every model provider accepts; one bad name does not break the request. A remote tool whose name matches, ignoring case, a tool of the application (a registered tool or alias, a tool instance or an agent) is not offered.
 - Remote tools that share a name, ignoring case, are compared among the tools the caller is offered only, so a tool the caller may not use never knocks out one the caller may. Tools of two MCP connections that share a name are all left out with a warning: neither server is trusted over the other. Of an MCP tool and an A2A skill that share a name, the MCP tool is kept, because an administrator accepted it as it is pinned, and the skill is left out with a warning. The outcome never depends on the order the tools are listed in. Within one connection, of two tools whose names differ only by case, the first in ordinal order is offered and the other is logged.

@@ -329,6 +329,9 @@ public sealed class McpInvokeFunctionTests
         services.AddSingleton(metadata.Object);
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
+
+        // The cache AddCoreAIMcpClient() registers, which keeps the first listing of a connection without stored pins.
+        services.AddSingleton<CrestApps.Core.AI.Mcp.Services.McpUnsavedToolPins>();
         services.AddSingleton<McpService>();
         services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
 
