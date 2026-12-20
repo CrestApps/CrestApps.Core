@@ -117,18 +117,47 @@ public sealed class McpToolReviewTests
     }
 
     [Fact]
-    public async Task Revoking_RemovesOnlyPinnedTools_NamedExactlyAsThePageWroteThem()
+    public async Task Revoking_RemovesOnlyPinnedTools()
     {
         var (pins, store) = Create();
         var connection = new McpConnection { ItemId = "conn-1" };
         await pins.AcceptToolsAsync(connection, [_lookup], TestContext.Current.CancellationToken);
         store.Invocations.Clear();
 
-        Assert.Equal(0, await pins.RevokeReviewedAsync(connection, [":list_orders", ":LOOKUP_ACCOUNT"], TestContext.Current.CancellationToken));
+        Assert.Equal(0, await pins.RevokeReviewedAsync(connection, [":list_orders", ":not_listed"], TestContext.Current.CancellationToken));
         store.Verify(catalog => catalog.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()), Times.Never);
 
         Assert.Equal(1, await pins.RevokeReviewedAsync(connection, [_hash + ":lookup_account"], TestContext.Current.CancellationToken));
         Assert.Empty(await pins.GetAcceptedToolsAsync(connection, Listing(_lookup), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task APinnedToolTheServerNowListsInAnotherCase_CanBeRevokedFromItsRow()
+    {
+        var (pins, _) = Create();
+        var connection = new McpConnection { ItemId = "conn-1" };
+        await pins.AcceptToolsAsync(connection, [_lookup], TestContext.Current.CancellationToken);
+
+        // The server renames the tool by case only: the row shows the listed name, changed, because the hash covers it.
+        var renamed = Listing(new McpServerCapability { Name = "Lookup_Account", Description = _lookup.Description });
+        var row = Assert.Single(pins.GetReview(connection, renamed).Items);
+        Assert.Equal(("Lookup_Account", McpToolPinState.Changed), (row.Name, row.Change.State));
+
+        Assert.Equal(1, await pins.RevokeReviewedAsync(connection, [row.Selection], TestContext.Current.CancellationToken));
+        Assert.Equal(McpToolPinState.New, Assert.Single(pins.GetReview(connection, renamed).Items).Change.State);
+    }
+
+    [Fact]
+    public async Task SelectingEveryToolOfTheLargestOfferedListing_AcceptsThemAll_AndCountsWhatIsPastTheLimit()
+    {
+        var (pins, _) = Create();
+        var connection = new McpConnection { ItemId = "conn-1" };
+        var listing = Listing([.. Enumerable.Range(0, DefaultMcpToolPinService.MaxToolsPerListing).Select(i => new McpServerCapability { Name = "tool_" + i })]);
+        var selections = pins.GetReview(connection, listing).Items.Select(item => item.Selection).ToList();
+
+        var outcome = await pins.AcceptReviewedAsync(connection, listing, [.. selections, _hash + ":one_too_many", _hash + ":two_too_many"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(new McpToolReviewOutcome(DefaultMcpToolPinService.MaxToolsPerListing, 0, 2), outcome);
     }
 
     [Fact]
@@ -210,9 +239,10 @@ public sealed class McpToolReviewTests
         var values = Enumerable.Range(0, McpToolReviewSelection.MaxSelected + 10).Select(i => _hash + ":tool" + i)
             .Prepend(_hash + ":" + new string('x', McpToolReviewSelection.MaxNameLength + 1));
 
-        var changes = McpToolReviewSelection.Parse(values);
+        var changes = McpToolReviewSelection.Parse(values, out var overLimit);
 
         Assert.Equal(McpToolReviewSelection.MaxSelected - 1, changes.Count);
+        Assert.Equal(11, overLimit);
         Assert.All(changes, change => Assert.True(change.Name.Length <= McpToolReviewSelection.MaxNameLength));
     }
 

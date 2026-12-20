@@ -52,8 +52,8 @@ public static class McpToolReviewExtensions
     /// A tool posted with a hash is pinned by that hash, the version the page showed, so a tool the server changed since
     /// stays hidden; it is skipped when the server answered and no longer lists it. A tool posted as removed has its pin
     /// forgotten only when the server answered and no longer lists it: when the server did not answer, nothing is
-    /// forgotten. A posted name the connection neither lists nor pinned is skipped. Names are compared exactly, as the
-    /// page wrote them.
+    /// forgotten. A posted name the connection neither lists nor pinned is skipped, and so is every value past
+    /// <see cref="McpToolReviewSelection.MaxSelected"/>. Names are compared exactly, as the page wrote them.
     /// </summary>
     /// <param name="pinService">The pin service.</param>
     /// <param name="connection">The connection.</param>
@@ -76,9 +76,9 @@ public static class McpToolReviewExtensions
         var accepted = new List<McpToolPinChange>();
         var acceptedCount = 0;
         var forgottenCount = 0;
-        var skipped = 0;
+        var parsed = McpToolReviewSelection.Parse(selections, out var skipped);
 
-        foreach (var posted in McpToolReviewSelection.Parse(selections))
+        foreach (var posted in parsed)
         {
             if (!current.TryGetValue(posted.Name, out var change))
             {
@@ -127,7 +127,8 @@ public static class McpToolReviewExtensions
     /// <summary>
     /// Revokes the tools an administrator selected on the review page, so they are not offered until they are accepted
     /// again, and saves the connection when anything changed. Only pinned tools are revoked, whether or not the server
-    /// answers; names are compared exactly, as the page wrote them.
+    /// answers. Names are compared ignoring case, as the stored pins are: a pinned tool the server now lists with its
+    /// name in another case shows under the listed name, and revoking that row removes the stored pin.
     /// </summary>
     /// <param name="pinService">The pin service.</param>
     /// <param name="connection">The connection.</param>
@@ -143,12 +144,13 @@ public static class McpToolReviewExtensions
         ArgumentNullException.ThrowIfNull(pinService);
         ArgumentNullException.ThrowIfNull(connection);
 
-        // Compared with no listing, every pinned tool shows as removed and nothing else shows at all.
-        var pinned = ToDictionary(pinService.GetChanges(connection, null));
+        // Compared with no listing, every pinned tool shows as removed, under its stored name, and nothing else shows.
+        var pinned = ToDictionary(pinService.GetChanges(connection, null), StringComparer.OrdinalIgnoreCase);
 
         var names = McpToolReviewSelection.Parse(selections)
-            .Select(change => change.Name)
-            .Where(pinned.ContainsKey)
+            .Select(change => pinned.TryGetValue(change.Name, out var pin) ? pin.Name : null)
+            .Where(name => name is not null)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         if (names.Count > 0)
@@ -176,9 +178,9 @@ public static class McpToolReviewExtensions
             : McpToolNotOfferedReason.None;
     }
 
-    private static Dictionary<string, McpToolPinChange> ToDictionary(IReadOnlyList<McpToolPinChange> changes)
+    private static Dictionary<string, McpToolPinChange> ToDictionary(IReadOnlyList<McpToolPinChange> changes, StringComparer comparer = null)
     {
-        var dictionary = new Dictionary<string, McpToolPinChange>(StringComparer.Ordinal);
+        var dictionary = new Dictionary<string, McpToolPinChange>(comparer ?? StringComparer.Ordinal);
 
         foreach (var change in changes ?? [])
         {

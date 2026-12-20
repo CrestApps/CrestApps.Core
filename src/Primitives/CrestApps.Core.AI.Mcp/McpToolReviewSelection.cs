@@ -1,4 +1,5 @@
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Mcp.Services;
 
 namespace CrestApps.Core.AI.Mcp;
 
@@ -15,9 +16,11 @@ public static class McpToolReviewSelection
     public const char Separator = ':';
 
     /// <summary>
-    /// The most tools one post reviews; more are ignored.
+    /// The most tools one post reviews: as many as a listing that offers tools may have
+    /// (<see cref="DefaultMcpToolPinService.MaxToolsPerListing"/>), so selecting every tool of such a listing reviews
+    /// them all. More are ignored and counted by <see cref="Parse(IEnumerable{string}, out int)"/>.
     /// </summary>
-    public const int MaxSelected = 500;
+    public const int MaxSelected = DefaultMcpToolPinService.MaxToolsPerListing;
 
     /// <summary>
     /// The longest tool name a post may name; a longer one is ignored.
@@ -47,12 +50,32 @@ public static class McpToolReviewSelection
     /// <returns>The reviewed tools: <see cref="McpToolPinState.Accepted"/> with the hash shown, or
     /// <see cref="McpToolPinState.Removed"/> without one.</returns>
     public static IReadOnlyList<McpToolPinChange> Parse(IEnumerable<string> values)
+        => Parse(values, out _);
+
+    /// <summary>
+    /// Reads the tools an administrator selected, as <see cref="Parse(IEnumerable{string})"/> does, and counts the values
+    /// past the first <see cref="MaxSelected"/>, which are not read.
+    /// </summary>
+    /// <param name="values">The values of the selected checkboxes.</param>
+    /// <param name="overLimit">How many values were past <see cref="MaxSelected"/>.</param>
+    /// <returns>The reviewed tools.</returns>
+    public static IReadOnlyList<McpToolPinChange> Parse(IEnumerable<string> values, out int overLimit)
     {
         var changes = new List<McpToolPinChange>();
         var names = new HashSet<string>(StringComparer.Ordinal);
+        var read = 0;
 
-        foreach (var value in (values ?? []).Take(MaxSelected))
+        overLimit = 0;
+
+        foreach (var value in values ?? [])
         {
+            if (read++ >= MaxSelected)
+            {
+                overLimit++;
+
+                continue;
+            }
+
             var index = value?.IndexOf(Separator) ?? -1;
 
             if (index < 0 || index == value.Length - 1)
