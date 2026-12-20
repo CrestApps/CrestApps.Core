@@ -324,8 +324,8 @@ New messages, streamed or not, and the extended agent card go to the `A2AServer`
 
 Each request reaches only the agents its caller may call:
 
-- A request that names an agent gets that agent or none: a name the caller may not call, or that no agent has, is answered "The requested agent was not found.", never by another agent. A request naming an agent the caller is not offered is handed to the `IAIToolAuditSink` as a denied call of that agent, with the reason `not_offered`. A name no agent has is not audited.
-- The access gate checks the call again right before the agent runs. When it refuses, the A2A client gets the neutral answer `A2AHostAgents.AgentNotAvailableText`, "The requested agent is not available.", instead of the refusal the access check writes for a model, so the client does not learn why.
+- A request that names an agent gets that agent or none: a name the caller may not call, or that no agent has, is answered "The requested agent was not found." (`A2AHostAgents.AgentNotFoundText`), never by another agent. A request naming an agent the caller is not offered is handed to the `IAIToolAuditSink` as a denied call of that agent, with the reason `not_offered`. A name no agent has is not audited.
+- The access gate checks the call again right before the agent runs. When it refuses, the A2A client gets the same answer as for an agent that does not exist, "The requested agent was not found.", instead of the refusal the access check writes for a model, so the client learns neither why nor that the agent exists.
 
 ## Security Best Practices
 

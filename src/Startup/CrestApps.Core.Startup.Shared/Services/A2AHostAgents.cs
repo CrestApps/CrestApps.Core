@@ -14,10 +14,12 @@ namespace CrestApps.Core.Startup.Shared.Services;
 public static class A2AHostAgents
 {
     /// <summary>
-    /// The answer an A2A client gets when the agent it asked for is not run for it. The client is not a model, so it is
-    /// not given the refusal written for one, and it does not learn why.
+    /// The answer an A2A client gets when the agent it asked for is not run for it: an agent no agent has the name of, an
+    /// agent the caller is not offered, and an agent the access gate refuses right before it runs all get this one
+    /// answer, so the client cannot tell an agent it may not call from one that does not exist. The client is not a
+    /// model, so it is not given the refusal written for one, and it does not learn why.
     /// </summary>
-    public const string AgentNotAvailableText = "The requested agent is not available.";
+    public const string AgentNotFoundText = "The requested agent was not found.";
 
     /// <summary>
     /// Gets the agents the caller of the request may call: each agent's own access rule decides, so a client is never
@@ -127,7 +129,7 @@ public static class A2AHostAgents
     /// <param name="logger">The logger.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>
-    /// Whether the agent ran, and its answer, or <see cref="AgentNotAvailableText"/> when it did not run.
+    /// Whether the agent ran, and its answer, or <see cref="AgentNotFoundText"/> when it did not run.
     /// </returns>
     public static async Task<(bool Ran, string Text)> RunAsync(
         IServiceProvider services,
@@ -148,7 +150,7 @@ public static class A2AHostAgents
         // The refusal the access check returns is written for a model; the A2A client gets a neutral answer.
         return agentRun.Ran
             ? (true, result?.ToString())
-            : (false, AgentNotAvailableText);
+            : (false, AgentNotFoundText);
     }
 
     /// <summary>

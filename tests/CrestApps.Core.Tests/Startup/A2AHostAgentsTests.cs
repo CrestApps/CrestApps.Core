@@ -73,8 +73,10 @@ public sealed class A2AHostAgentsTests
         Assert.False(ran);
         Assert.False(agentRan);
 
-        // The A2A client is not a model: it gets a neutral answer, not the instructions written for one.
-        Assert.Equal(A2AHostAgents.AgentNotAvailableText, text);
+        // The A2A client is not a model: it gets a neutral answer, not the instructions written for one. It is the
+        // answer of an agent that does not exist, so the client cannot learn that this one does.
+        Assert.Equal(A2AHostAgents.AgentNotFoundText, text);
+        Assert.Equal("The requested agent was not found.", text);
         Assert.DoesNotContain("Tell the user", text, StringComparison.OrdinalIgnoreCase);
 
         var record = Assert.Single(services.GetRequiredService<RecordingAIToolAuditSink>().Records);

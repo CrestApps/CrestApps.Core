@@ -162,7 +162,7 @@ internal static class A2AHostExtensions
             await updater.FailAsync(
                 CreateAgentMessage(requestContext.ContextId, requestedName is null
                     ? "No agents are available to process this request."
-                    : "The requested agent was not found."),
+                    : A2AHostAgents.AgentNotFoundText),
                 cancellationToken: cancellationToken);
 
             return;
