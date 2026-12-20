@@ -81,7 +81,7 @@ public sealed class RemoteToolTextTests
     }
 
     [Fact]
-    public void SanitizeSchema_CleansTheStringsOfEnumConstDefaultAndExamples_WithoutCuttingThem()
+    public void SanitizeSchema_CleansDefaultAndExamples_AndLeavesEnumAndConstAsWritten()
     {
         var longValue = new string('v', RemoteToolText.MaxDescriptionLength + 10);
         var schema = JsonElement.Parse($$"""
@@ -102,11 +102,12 @@ public sealed class RemoteToolTextTests
         var clean = RemoteToolText.SanitizeSchema(schema);
         var properties = clean.GetProperty("properties");
 
-        Assert.Equal(["open", "closed"], properties.GetProperty("status").GetProperty("enum").EnumerateArray().Take(2).Select(value => value.GetString()));
+        // A value the tool accepts is sent back exactly: cleaning it would make the server refuse the call.
+        Assert.Equal(["open\u200B", "clo\u202Esed"], properties.GetProperty("status").GetProperty("enum").EnumerateArray().Take(2).Select(value => value.GetString()));
         Assert.Equal(3, properties.GetProperty("status").GetProperty("enum")[2].GetInt32());
         Assert.Equal(JsonValueKind.Null, properties.GetProperty("status").GetProperty("enum")[3].ValueKind);
         Assert.Equal("open", properties.GetProperty("status").GetProperty("default").GetString());
-        Assert.Equal("fast", properties.GetProperty("mode").GetProperty("const").GetString());
+        Assert.Equal("fast\uFEFF", properties.GetProperty("mode").GetProperty("const").GetString());
 
         var examples = properties.GetProperty("filter").GetProperty("examples");
 
@@ -150,8 +151,8 @@ public sealed class RemoteToolTextTests
         Assert.True(clean.GetProperty("$defs").TryGetProperty("co\u200Bde", out var definition));
         Assert.Equal("en\u200Bum", clean.GetProperty("dependentRequired").GetProperty("na\u200Bme")[0].GetString());
 
-        // What is not a name loses its hidden characters, a regular expression and a format included.
-        Assert.Equal("^ab$", properties.GetProperty("na\u200Bme").GetProperty("pattern").GetString());
+        // A regular expression decides what the tool accepts, so it is left as written too; a format is a hint and is cleaned.
+        Assert.Equal("^a\u200Bb$", properties.GetProperty("na\u200Bme").GetProperty("pattern").GetString());
         Assert.Equal("date", definition.GetProperty("format").GetString());
         Assert.Equal("The default.", properties.GetProperty("default").GetProperty("description").GetString());
     }
@@ -186,6 +187,74 @@ public sealed class RemoteToolTextTests
 
         Assert.Equal(["field", "nested"], example.EnumerateObject().Select(property => property.Name));
         Assert.Equal("v", example.GetProperty("nested").GetProperty("key").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"na\uDB40\uDC49me":{"type":"string"}}}""", "a property name")]
+    [InlineData("""{"type":"object","patternProperties":{"^x\u200B":{"type":"string"}}}""", "a property name")]
+    [InlineData("""{"type":"object","$defs":{"co\u200Bde":{"type":"string"}}}""", "a definition name")]
+    [InlineData("""{"type":"object","required":["na\u200Bme"]}""", "a required property name")]
+    [InlineData("""{"type":"object","dependentRequired":{"a":["b\u200Bc"]}}""", "a required property name")]
+    [InlineData("""{"type":"object","properties":{"code":{"$ref":"#/$defs/co\u200Bde"}}}""", "a reference or anchor")]
+    [InlineData("""{"type":"object","properties":{"code":{"type":"string","pattern":"^a\u200Db$"}}}""", "a pattern")]
+    [InlineData("""{"type":"object","properties":{"mood":{"enum":["happy","\uD83D\uDE00\uFE0F"]}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","properties":{"mode":{"const":{"le\u200Bvel":1}}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","properties":{"mode":{"const":"fast\uFEFF"}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","dependencies":{"na\u200Bme":["id"]}}""", "a property name")]
+    [InlineData("""{"type":"object","dependencies":{"name":["i\u200Bd"]}}""", "a required property name")]
+    [InlineData("""{"type":"object","$defs":{"code":{"$anchor":"co\u200Bde"}}}""", "a reference or anchor")]
+    [InlineData("""{"$id":"urn:to\u200Bol","type":"object"}""", "a reference or anchor")]
+    public void HasHiddenContractText_FindsHiddenCharacters_InWhatDecidesWhetherACallIsValid(string json, string expected)
+    {
+        Assert.True(RemoteToolText.HasHiddenContractText(JsonElement.Parse(json), out var where));
+        Assert.Equal(expected, where);
+    }
+
+    [Fact]
+    public void HasHiddenContractText_IgnoresHiddenCharacters_ThatCleaningRemoves()
+    {
+        // Descriptions, titles, comments, extensions, formats, defaults and examples are cleaned, so their hidden
+        // characters never reach the model and are no reason to refuse the tool. A property named like a keyword is
+        // still a property, and a keyword key with hidden characters is decided on its cleaned name.
+        var schema = JsonElement.Parse("""
+            {
+              "type": "object",
+              "$comment": "c\u200B",
+              "x-note": "n\uDB40\uDC49",
+              "properties": {
+                "default": { "type": "string", "description": "d\u200B", "title": "t\u2066", "format": "da\u200Bte", "default": "x\u200B" },
+                "pattern": { "type": "string", "examples": ["e\u200B", { "k\u200Bey": "v\u200B" }] }
+              },
+              "descr\u200Biption": "hidden key"
+            }
+            """);
+
+        Assert.False(RemoteToolText.HasHiddenContractText(schema, out var where));
+        Assert.Null(where);
+    }
+
+    [Fact]
+    public void AnObjectInAListOfNames_IsReadAsASchema_SoItsStringsAreCleaned()
+    {
+        // A malformed "required" written as an object, and the schema form of a draft-07 "dependencies" entry: their
+        // strings are not names, so they lose their hidden characters instead of reaching the model as written.
+        var schema = JsonElement.Parse("""
+            {
+              "type": "object",
+              "required": { "x": "a\uDB40\uDC49b" },
+              "dependencies": { "name": { "description": "Needs\u200B an id.", "required": ["i\u200Bd"] } }
+            }
+            """);
+
+        var clean = RemoteToolText.SanitizeSchema(schema);
+
+        Assert.Equal("ab", clean.GetProperty("required").GetProperty("x").GetString());
+        Assert.Equal("Needs an id.", clean.GetProperty("dependencies").GetProperty("name").GetProperty("description").GetString());
+
+        // The names inside it are still names.
+        Assert.Equal("i\u200Bd", clean.GetProperty("dependencies").GetProperty("name").GetProperty("required")[0].GetString());
+        Assert.True(RemoteToolText.HasHiddenContractText(schema, out var where));
+        Assert.Equal("a required property name", where);
     }
 
     [Fact]

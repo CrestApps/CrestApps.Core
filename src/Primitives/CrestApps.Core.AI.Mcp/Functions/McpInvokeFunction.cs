@@ -312,7 +312,12 @@ internal sealed class McpInvokeFunction : AIFunction
         var capabilities = await metadataProvider.GetCapabilitiesAsync(connection);
         var accepted = await pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
 
-        if (!accepted.Any(tool => string.Equals(tool.Name, id, StringComparison.Ordinal)))
+        var acceptedTool = accepted.FirstOrDefault(tool => string.Equals(tool.Name, id, StringComparison.Ordinal));
+
+        // A tool the tool registry would not offer, because its schema hides characters in what a call must match, is
+        // not called this way either.
+        if (acceptedTool is null ||
+            (acceptedTool.InputSchema is JsonElement inputSchema && RemoteToolText.HasHiddenContractText(inputSchema, out _)))
         {
             return McpInvokeAccess.NotAvailable;
         }

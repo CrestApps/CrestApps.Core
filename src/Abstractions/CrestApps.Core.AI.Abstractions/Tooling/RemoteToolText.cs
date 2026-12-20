@@ -173,15 +173,16 @@ public static class RemoteToolText
     /// <summary>
     /// Cleans a remote tool's input schema, all of which a model reads: every string value and every key loses the
     /// characters a person cannot see (see <see cref="Sanitize"/>), wherever it is in the schema, including
-    /// <c>$comment</c>, extension (<c>x-</c>) values, <c>pattern</c>, <c>format</c>, and the keys and strings of the values
-    /// in <c>enum</c>, <c>const</c>, <c>default</c> and <c>examples</c>. A <c>description</c> of the schema is also cut
-    /// (see <see cref="Limit"/>) and a <c>title</c> is cut like a name (see <see cref="LimitName"/>); nothing else is cut.
-    /// The names the schema defines and refers to are left exactly as the server wrote them, so a call still names the
-    /// properties the tool expects and every reference still resolves: the keys of <c>properties</c>,
-    /// <c>patternProperties</c>, <c>$defs</c>, <c>definitions</c>, <c>dependentSchemas</c> and
-    /// <c>dependentRequired</c>, the names listed in <c>required</c> and <c>dependentRequired</c>, and the value of
-    /// <c>$ref</c>. Two keys of one object that are the same once cleaned keep the first. A schema with nothing to clean
-    /// is returned as it is.
+    /// <c>$comment</c>, extension (<c>x-</c>) values, <c>format</c>, and the keys and strings of the values in
+    /// <c>default</c> and <c>examples</c>. A <c>description</c> of the schema is also cut (see <see cref="Limit"/>) and a
+    /// <c>title</c> is cut like a name (see <see cref="LimitName"/>); nothing else is cut. What decides whether a call is
+    /// valid is left exactly as the server wrote it, so cleaning never changes what the tool accepts: the names the schema
+    /// defines and refers to (the keys of <c>properties</c>, <c>patternProperties</c>, <c>$defs</c>, <c>definitions</c>,
+    /// <c>dependentSchemas</c>, <c>dependentRequired</c> and <c>dependencies</c>, the names listed in <c>required</c>,
+    /// <c>dependentRequired</c> and <c>dependencies</c>, and the values of <c>$ref</c>, <c>$dynamicRef</c>, <c>$id</c>,
+    /// <c>$anchor</c> and <c>$dynamicAnchor</c>), the values of <c>enum</c> and <c>const</c>, and <c>pattern</c>. A tool whose schema hides characters in any of those is not offered at all (see
+    /// <see cref="HasHiddenContractText"/>). Two keys of one object that are the same once cleaned keep the first. A
+    /// schema with nothing to clean is returned as it is.
     /// </summary>
     /// <param name="schema">The input schema.</param>
     /// <returns>The cleaned schema.</returns>
@@ -199,6 +200,26 @@ public static class RemoteToolText
         using var document = JsonDocument.Parse(node.ToJsonString());
 
         return document.RootElement.Clone();
+    }
+
+    /// <summary>
+    /// Determines whether a remote tool's input schema hides characters a person cannot see (see <see cref="Sanitize"/>)
+    /// in what decides whether a call is valid: a name the schema defines or refers to (a key of <c>properties</c>,
+    /// <c>patternProperties</c>, <c>$defs</c>, <c>definitions</c>, <c>dependentSchemas</c>, <c>dependentRequired</c> or
+    /// <c>dependencies</c>, a name listed in <c>required</c>, <c>dependentRequired</c> or <c>dependencies</c>, or the value
+    /// of <c>$ref</c>, <c>$dynamicRef</c>, <c>$id</c>, <c>$anchor</c> or <c>$dynamicAnchor</c>), a value of <c>enum</c>
+    /// or <c>const</c>, or a <c>pattern</c>. <see cref="SanitizeSchema"/> leaves those exactly as written, because cleaning
+    /// them would change what the tool accepts, so a tool whose schema hides text in them is not offered: the hidden text
+    /// would reach the model, and a property name spelled in tag characters can carry an instruction nobody sees.
+    /// </summary>
+    /// <param name="schema">The input schema.</param>
+    /// <param name="where">What holds the hidden characters, such as <c>a property name</c>, or <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> when the schema hides characters in what decides whether a call is valid.</returns>
+    public static bool HasHiddenContractText(JsonElement schema, out string where)
+    {
+        where = FindHiddenContractText(schema, SchemaPart.Schema, keyword: null);
+
+        return where is not null;
     }
 
     /// <summary>
@@ -290,6 +311,107 @@ public static class RemoteToolText
         }
     }
 
+    private static string FindHiddenContractText(JsonElement element, SchemaPart part, string keyword)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (part is SchemaPart.Names or SchemaPart.NamesOfNameLists && IndexOfHidden(property.Name) >= 0)
+                    {
+                        return keyword is "properties" or "patternProperties" or "dependentRequired" or "dependentSchemas" or "dependencies"
+                            ? "a property name"
+                            : "a definition name";
+                    }
+
+                    if (part == SchemaPart.Contract && IndexOfHidden(property.Name) >= 0)
+                    {
+                        return "an enum or const value";
+                    }
+
+                    // A key outside the names is cleaned like any text, so its hidden characters are no reason to refuse
+                    // the tool; what it is a keyword for is decided on the cleaned key, as cleaning decides it.
+                    var key = CleanSchemaKey(part, property.Name);
+
+                    if (property.Value.ValueKind == JsonValueKind.String)
+                    {
+                        if (IsContractString(part, key) && IndexOfHidden(property.Value.GetString()) >= 0)
+                        {
+                            return part == SchemaPart.Contract
+                                ? "an enum or const value"
+                                : key switch
+                                {
+                                    "pattern" => "a pattern",
+                                    "enum" or "const" => "an enum or const value",
+                                    _ => "a reference or anchor",
+                                };
+                        }
+                    }
+                    else if (FindHiddenContractText(property.Value, GetMemberPart(part, key), key) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                return null;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        if (part is SchemaPart.NameList or SchemaPart.Contract && IndexOfHidden(item.GetString()) >= 0)
+                        {
+                            return part == SchemaPart.Contract ? "an enum or const value" : "a required property name";
+                        }
+                    }
+                    else if (FindHiddenContractText(item, GetItemPart(part), keyword) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                return null;
+
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// Determines whether a string member of an input schema decides whether a call is valid, and so is left as written:
+    /// the value of <c>$ref</c>, <c>pattern</c> or <c>const</c> of a schema, or any string of an <c>enum</c> or
+    /// <c>const</c> value.
+    /// </summary>
+    private static bool IsContractString(SchemaPart part, string keyword)
+    {
+        return part == SchemaPart.Contract ||
+            (AsSchema(part, keyword) == SchemaPart.Schema && IsContractKeyword(keyword));
+    }
+
+    /// <summary>
+    /// Determines whether a keyword of a schema has a value a call or a reference must match exactly: a reference or an
+    /// anchor (<c>$ref</c>, <c>$dynamicRef</c>, <c>$id</c>, <c>$anchor</c>, <c>$dynamicAnchor</c>), a <c>pattern</c>, or
+    /// a value the tool accepts (<c>enum</c>, <c>const</c>).
+    /// </summary>
+    private static bool IsContractKeyword(string keyword)
+    {
+        return keyword is "$ref" or "$dynamicRef" or "$id" or "$anchor" or "$dynamicAnchor" or "pattern" or "enum" or "const";
+    }
+
+    /// <summary>
+    /// Gets what an object member of a part is read as: an object inside a list of property names is a schema (the
+    /// value of a draft-07 <c>dependencies</c> entry, or a malformed <c>required</c>), so its keys are keywords and its
+    /// strings are cleaned like a schema's. Only the items of a list are names.
+    /// </summary>
+    private static SchemaPart AsSchema(SchemaPart part, string keyword)
+    {
+        return part == SchemaPart.NameList && keyword is not null
+            ? SchemaPart.Schema
+            : part;
+    }
+
     private static void CleanSchemaNode(JsonNode node, SchemaPart part)
     {
         switch (node)
@@ -355,15 +477,16 @@ public static class RemoteToolText
     /// <returns>The cleaned key.</returns>
     private static string CleanSchemaKey(SchemaPart part, string key)
     {
-        return part is SchemaPart.Names or SchemaPart.NamesOfNameLists
+        return part is SchemaPart.Names or SchemaPart.NamesOfNameLists or SchemaPart.Contract
             ? key
             : Sanitize(key);
     }
 
     /// <summary>
     /// Cleans a string of an input schema: it loses its hidden characters, and a <c>description</c> or <c>title</c> of the
-    /// schema is also cut. A name the schema refers to is left exactly as written: an item of <c>required</c> or of a
-    /// <c>dependentRequired</c> list, and the value of <c>$ref</c>.
+    /// schema is also cut. What decides whether a call is valid is left exactly as written: an item of <c>required</c> or
+    /// of a <c>dependentRequired</c> list, the value of <c>$ref</c>, <c>pattern</c> or <c>const</c>, and every string of
+    /// an <c>enum</c> or <c>const</c> value.
     /// </summary>
     /// <param name="part">What the string is in.</param>
     /// <param name="keyword">The cleaned key the string is the value of, or <see langword="null"/> for an item of an array.</param>
@@ -371,17 +494,22 @@ public static class RemoteToolText
     /// <returns>The cleaned string.</returns>
     private static string CleanSchemaString(SchemaPart part, string keyword, string text)
     {
-        if (part == SchemaPart.NameList)
+        part = AsSchema(part, keyword);
+
+        if (part is SchemaPart.NameList or SchemaPart.Contract)
         {
             return text;
         }
 
         if (part == SchemaPart.Schema)
         {
+            if (IsContractKeyword(keyword))
+            {
+                return text;
+            }
+
             switch (keyword)
             {
-                case "$ref":
-                    return text;
 
                 case "title":
                     return LimitName(text);
@@ -402,18 +530,20 @@ public static class RemoteToolText
     /// <returns>What the member's value is.</returns>
     private static SchemaPart GetMemberPart(SchemaPart part, string key)
     {
-        return part switch
+        return AsSchema(part, key) switch
         {
             SchemaPart.Schema => key switch
             {
-                "enum" or "const" or "default" or "examples" => SchemaPart.Value,
+                "enum" or "const" => SchemaPart.Contract,
+                "default" or "examples" => SchemaPart.Value,
                 "required" => SchemaPart.NameList,
-                "dependentRequired" => SchemaPart.NamesOfNameLists,
+                "dependentRequired" or "dependencies" => SchemaPart.NamesOfNameLists,
                 "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas" => SchemaPart.Names,
                 _ => SchemaPart.Schema,
             },
             SchemaPart.Names => SchemaPart.Schema,
             SchemaPart.NamesOfNameLists => SchemaPart.NameList,
+            SchemaPart.Contract => SchemaPart.Contract,
             _ => SchemaPart.Value,
         };
     }
@@ -427,6 +557,7 @@ public static class RemoteToolText
     {
         return part switch
         {
+            SchemaPart.Contract => SchemaPart.Contract,
             SchemaPart.Value or SchemaPart.NameList => SchemaPart.Value,
             _ => SchemaPart.Schema,
         };
@@ -458,10 +589,16 @@ public static class RemoteToolText
         NameList,
 
         /// <summary>
-        /// A value the tool takes, inside <c>enum</c>, <c>const</c>, <c>default</c> or <c>examples</c>: every key and
-        /// string is cleaned, none is cut.
+        /// A hint of a value the tool takes, inside <c>default</c> or <c>examples</c>: every key and string is cleaned,
+        /// none is cut.
         /// </summary>
         Value,
+
+        /// <summary>
+        /// A value the tool accepts, inside <c>enum</c> or <c>const</c>: a call must send it exactly, so every key and
+        /// string is left as written.
+        /// </summary>
+        Contract,
     }
 
     private static int IndexOfHidden(string text)

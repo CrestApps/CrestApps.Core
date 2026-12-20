@@ -248,6 +248,30 @@ public sealed class McpInvokeFunctionTests
         Assert.StartsWith("Failed to connect", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"query\uDB40\uDC49\uDB40\uDC67":{"type":"string"}}}""", false)]
+    [InlineData("""{"type":"object","properties":{"query":{"type":"string"}}}""", true)]
+    public async Task ARemoteToolWhoseSchemaHidesCharactersInWhatACallMustMatch_IsNotAvailable(string schema, bool runs)
+    {
+        using var services = CreateInvocationServices(out _, out _, JsonElement.Parse(schema), "search");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        if (runs)
+        {
+            // The clean schema passes every check and goes on to connect, which fails with no transport registered.
+            using var document = JsonDocument.Parse(Assert.IsType<string>(result));
+
+            Assert.StartsWith("Failed to connect", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+        }
+        else
+        {
+            AssertNotAvailable(result);
+        }
+    }
+
     [Fact]
     public async Task ARemoteToolWithANameMcpDoesNotAllow_IsNotAvailable()
     {
@@ -305,6 +329,11 @@ public sealed class McpInvokeFunctionTests
 
     private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, params string[] toolNames)
     {
+        return CreateInvocationServices(out connection, out catalog, null, toolNames);
+    }
+
+    private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, JsonElement? inputSchema, params string[] toolNames)
+    {
         var storedConnection = new McpConnection { ItemId = SelectedConnection };
         connection = storedConnection;
 
@@ -319,7 +348,7 @@ public sealed class McpInvokeFunctionTests
             .ReturnsAsync(new McpServerCapabilities
             {
                 IsHealthy = true,
-                Tools = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches." }).ToList(),
+                Tools = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches.", InputSchema = inputSchema }).ToList(),
             });
 
         var services = new ServiceCollection();
