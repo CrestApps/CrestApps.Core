@@ -843,4 +843,30 @@ public sealed class CopilotOrchestratorSecurityTests
 
         Assert.Equal(expected, metadata.IsAllowAll);
     }
+
+    [Fact]
+    public void TheSessionTimeout_DefaultsToFifteenMinutes_AndFollowsTheOptions()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(15), new CopilotOptions().SessionTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(15), CopilotOrchestrator.GetSessionTimeout(null));
+        Assert.Equal(TimeSpan.FromHours(2), CopilotOrchestrator.GetSessionTimeout(new CopilotOptions { SessionTimeout = TimeSpan.FromHours(2) }));
+        Assert.Equal(TimeSpan.FromMinutes(3), CopilotOrchestrator.GetSessionTimeout(new CopilotOptions { SessionTimeout = TimeSpan.FromMinutes(3) }));
+
+        // A value out of range never leaves a session without a limit.
+        Assert.Equal(TimeSpan.FromMinutes(15), CopilotOrchestrator.GetSessionTimeout(new CopilotOptions { SessionTimeout = TimeSpan.Zero }));
+        Assert.Equal(TimeSpan.FromMinutes(15), CopilotOrchestrator.GetSessionTimeout(new CopilotOptions { SessionTimeout = TimeSpan.FromDays(2) }));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(1, true)]
+    [InlineData(24 * 60, true)]
+    [InlineData(24 * 60 + 1, false)]
+    public void TheOptionsValidator_RefusesASessionTimeoutOutOfRange(int minutes, bool valid)
+    {
+        var result = new CopilotOptionsValidator().Validate(null, new CopilotOptions { SessionTimeout = TimeSpan.FromMinutes(minutes) });
+
+        Assert.Equal(valid, result.Succeeded);
+    }
 }

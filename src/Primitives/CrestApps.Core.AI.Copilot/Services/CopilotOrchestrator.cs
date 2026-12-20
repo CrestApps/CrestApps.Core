@@ -56,7 +56,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// run fails with a <see cref="TimeoutException"/>, which is counted and answered like any other failure, and the
     /// runtime process and the session's folder are cleaned up.
     /// </summary>
-    internal static readonly TimeSpan SessionTimeout = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan DefaultSessionTimeout = CopilotOptionsDefaults.SessionTimeout;
 
     /// <summary>
     /// The environment variables the Copilot runtime process gets from the site's process, with their values. Every
@@ -888,8 +888,9 @@ public sealed class CopilotOrchestrator : IOrchestrator
     {
         // A runtime that never reports the session idle or failed must not hold the request, its runtime process and its
         // folder forever.
+        var sessionTimeout = GetSessionTimeout(_options.CurrentValue);
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutSource.CancelAfter(SessionTimeout);
+        timeoutSource.CancelAfter(sessionTimeout);
 
         try
         {
@@ -897,8 +898,23 @@ public sealed class CopilotOrchestrator : IOrchestrator
         }
         catch (OperationCanceledException ex) when (timeoutSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException($"The Copilot session did not finish within {SessionTimeout.TotalMinutes} minutes.", ex);
+            throw new TimeoutException($"The Copilot session did not finish within {sessionTimeout.TotalMinutes} minutes.", ex);
         }
+    }
+
+    /// <summary>
+    /// Gets how long a session may run: the configured <see cref="CopilotOptions.SessionTimeout"/>, or the default when it
+    /// is out of range (the options validator refuses such a value where validation runs).
+    /// </summary>
+    /// <param name="settings">The options.</param>
+    /// <returns>The session timeout.</returns>
+    internal static TimeSpan GetSessionTimeout(CopilotOptions settings)
+    {
+        var timeout = settings?.SessionTimeout ?? DefaultSessionTimeout;
+
+        return timeout > TimeSpan.Zero && timeout <= CopilotOptionsDefaults.MaxSessionTimeout
+            ? timeout
+            : DefaultSessionTimeout;
     }
 
     private async Task<string> RunIsolatedCopilotSessionCoreAsync(CopilotClientOptions clientOptions, SessionConfig sessionConfig, OrchestrationContext context, bool allowAll, CancellationToken cancellationToken)
