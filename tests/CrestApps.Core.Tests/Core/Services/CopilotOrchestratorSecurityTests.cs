@@ -606,6 +606,11 @@ public sealed class CopilotOrchestratorSecurityTests
 
             using var identity = WindowsIdentity.GetCurrent();
 
+            // The folder is created with its own access list in one step, under a name with 128 random bits.
+            var name = Path.GetFileName(directory);
+            Assert.StartsWith("crestapps-copilot-", name, StringComparison.Ordinal);
+            Assert.Matches("^[0-9a-f]{32}$", name["crestapps-copilot-".Length..]);
+
             // Nothing comes from the temporary folder's access list: only the account the site runs as may open it.
             Assert.True(security.AreAccessRulesProtected);
             var rule = Assert.Single(rules);

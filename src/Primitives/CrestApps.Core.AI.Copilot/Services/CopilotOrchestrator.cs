@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
@@ -45,6 +46,8 @@ public sealed class CopilotOrchestrator : IOrchestrator
     private const string TokenProtectorPurpose = "CrestApps.Core.AI.Copilot.GitHubTokens";
 
     private const string MissingGitHubTokenErrorType = "MissingGitHubToken";
+
+    private const string SessionDirectoryPrefix = "crestapps-copilot-";
 
     private const string MissingGitHubTokenMessage = "Copilot is not signed in to GitHub for this request, so it cannot run. Connect your GitHub account to Copilot, or ask an administrator to connect a GitHub account to this AI profile.";
 
@@ -460,54 +463,38 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The directory gets a random name directly under the temporary folder and is created in one step that fails if
-    /// the name exists. There is no shared parent folder another local account could create first, or read.
+    /// The directory gets a random name directly under the temporary folder. There is no shared parent folder another
+    /// local account could create first, or read.
     /// </para>
     /// <para>
-    /// On Unix it is created with mode 700, so only the account the site runs as can open it. On Windows a new folder
-    /// would inherit the permissions of the temporary folder, so it is given its own access list right after it is
-    /// created: inheritance is turned off and only the account the site runs as gets access (full control). When that
-    /// list cannot be set, the folder is deleted and the run fails.
+    /// On Linux and macOS it is created in one step that fails if the name exists, with mode 700, so only the account
+    /// the site runs as can open it. On Windows a folder created the usual way would inherit the permissions of the
+    /// temporary folder, so it is created in one step with an access list of its own: inheritance turned off and full
+    /// control for the account the site runs as only. Its name carries 128 random bits, a name that exists already is
+    /// refused, and the new folder is checked to be empty and to have that access list; otherwise it is deleted and the
+    /// run fails.
     /// </para>
     /// </remarks>
     /// <returns>The full path of the new, empty directory.</returns>
     internal static string CreateSessionDirectory()
     {
-        var directory = Directory.CreateTempSubdirectory("crestapps-copilot-");
-
         if (OperatingSystem.IsWindows())
         {
-            try
-            {
-                RestrictToCurrentWindowsUser(directory);
-            }
-            catch (Exception ex)
-            {
-                // The folder must not be used with the permissions it inherited. It is still empty, so nothing is lost
-                // by deleting it.
-                try
-                {
-                    directory.Delete(recursive: true);
-                }
-                catch (Exception deleteException) when (deleteException is IOException or UnauthorizedAccessException)
-                {
-                    // The failure to make it private is the one reported.
-                }
-
-                throw new IOException($"The directory of a Copilot session could not be made private to the account the site runs as: {directory.FullName}", ex);
-            }
+            return CreatePrivateWindowsDirectory(Path.GetTempPath());
         }
 
-        return directory.FullName;
+        return Directory.CreateTempSubdirectory(SessionDirectoryPrefix).FullName;
     }
 
     /// <summary>
-    /// Replaces the access list of a directory with one that does not inherit from its parent and gives full control to
-    /// the account the site runs as and to nobody else.
+    /// Creates a directory with a random name under <paramref name="parent"/>, with an access list that does not inherit
+    /// from the parent and gives full control to the account the site runs as and to nobody else. The access list is set
+    /// when the directory is created, so the directory never has the parent's permissions.
     /// </summary>
-    /// <param name="directory">The directory.</param>
+    /// <param name="parent">The folder to create the directory in.</param>
+    /// <returns>The full path of the new, empty directory.</returns>
     [SupportedOSPlatform("windows")]
-    private static void RestrictToCurrentWindowsUser(DirectoryInfo directory)
+    private static string CreatePrivateWindowsDirectory(string parent)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User
@@ -524,7 +511,54 @@ public sealed class CopilotOrchestrator : IOrchestrator
             PropagationFlags.None,
             AccessControlType.Allow));
 
-        directory.SetAccessControl(security);
+        var path = Path.Combine(
+            Path.GetFullPath(parent),
+            SessionDirectoryPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)));
+        var directory = new DirectoryInfo(path);
+
+        // FileSystemAclExtensions.Create succeeds on a directory that exists, so a name in use is refused first. With
+        // 128 random bits, nobody can create the folder first on purpose.
+        if (directory.Exists || File.Exists(path))
+        {
+            throw new IOException($"The directory of a Copilot session already exists: {path}");
+        }
+
+        FileSystemAclExtensions.Create(directory, security);
+
+        try
+        {
+            directory.Refresh();
+
+            if (!directory.Exists)
+            {
+                throw new IOException($"The directory of a Copilot session was not created: {path}");
+            }
+
+            if (directory.EnumerateFileSystemInfos().Any())
+            {
+                throw new IOException($"The new directory of a Copilot session is not empty: {path}");
+            }
+
+            var created = directory.GetAccessControl();
+            var rules = created
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .ToList();
+
+            if (!created.AreAccessRulesProtected || rules.Count == 0 || rules.Any(rule => rule.IsInherited || !user.Equals(rule.IdentityReference)))
+            {
+                throw new IOException($"The new directory of a Copilot session is not private to the account the site runs as: {path}");
+            }
+        }
+        catch
+        {
+            // The folder must not be used. Whatever is in it was not put there by this runtime.
+            DeleteSessionDirectory(path, logger: null);
+
+            throw;
+        }
+
+        return path;
     }
 
     /// <summary>
