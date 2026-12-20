@@ -727,38 +727,39 @@
         interaction.PresencePenalty = _model.PresencePenalty;
         interaction.MaxTokens = _model.MaxTokens;
         interaction.PastMessagesCount = _model.PastMessagesCount;
-        // A new interaction has nothing saved, so the shared picker rule keeps only what the user may pick. The chat page
-        // saves later changes through the hub, by the same rule.
-        interaction.A2AConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
-            ConnectionFilters,
-            AIConnectionSelectionTypes.A2A,
-            savedConnectionIds: null,
-            _model.AvailableA2AConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
-        interaction.McpConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
-            ConnectionFilters,
-            AIConnectionSelectionTypes.Mcp,
-            savedConnectionIds: null,
-            _model.AvailableMcpConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
-        interaction.ToolNames = [.. await AIToolPickerSelection.ApplyToolNamesAsync(
-            ToolOptionsAccessor.Value,
-            ToolAccessEvaluator,
-            authState.User,
-            savedToolNames: null,
-            _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name),
-            Logger)];
         _model.SelectedToolInstanceNames = _model.AvailableToolInstances.Where(i => i.IsSelected).Select(i => i.Name).ToArray();
-
-        // A circuit event has no HTTP request, so the access gate is told the signed-in user through a scope.
         var agentProfiles = await ProfileManager.GetAsync(AIProfileType.Agent);
 
+        // A new interaction has nothing saved, so the shared picker rule keeps only what the user may pick. The chat page
+        // saves later changes through the hub, by the same rule. A circuit event has no HTTP request, so every picker
+        // check runs in a scope of the signed-in user: the connection filters and the access gate read the caller from
+        // IUserAccessor, and outside the scope they would see a visitor and drop what the user ticked.
         using (UserAccessor.BeginScope(authState.User))
         {
+            interaction.A2AConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+                ConnectionFilters,
+                AIConnectionSelectionTypes.A2A,
+                savedConnectionIds: null,
+                _model.AvailableA2AConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
+            interaction.McpConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+                ConnectionFilters,
+                AIConnectionSelectionTypes.Mcp,
+                savedConnectionIds: null,
+                _model.AvailableMcpConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
+            interaction.ToolNames = [.. await AIToolPickerSelection.ApplyToolNamesAsync(
+                ToolOptionsAccessor.Value,
+                ToolAccessEvaluator,
+                authState.User,
+                savedToolNames: null,
+                _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name),
+                Logger)];
             interaction.AgentNames = [.. await AIToolPickerSelection.ApplyAgentNamesAsync(
                 Services,
                 agentProfiles,
                 savedAgentNames: null,
                 _model.AvailableAgents.Where(a => a.IsSelected).Select(a => a.Name))];
         }
+
         interaction.CreatedUtc = DateTime.UtcNow;
 
         interaction.Alter<AIToolInstanceMetadata>(metadata =>
