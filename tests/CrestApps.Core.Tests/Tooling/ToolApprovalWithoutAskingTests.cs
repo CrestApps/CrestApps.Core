@@ -338,7 +338,7 @@ public sealed class ToolApprovalWithoutAskingTests
             services.AddCoreAITool<OptedOutDeleteTool>(OptedOutDeleteTool.TheName).AsDestructive().RequireApproval(false).Selectable().RequirePermission(TestAccessSubjects.Everyone());
             services.AddLogging();
             services.AddAuthorizationCore();
-            services.AddSingleton<IUserAccessor>(new AnonymousUserAccessor());
+            services.AddSingleton<IUserAccessor>(new SignedInUserAccessor());
             services.AddCoreAITool<ListTool>(ListTool.TheName).AsRead().Selectable().AnonymousSafe();
 
             _services = services.BuildServiceProvider();
@@ -401,7 +401,7 @@ public sealed class ToolApprovalWithoutAskingTests
                 AccessGate ?? _services.GetRequiredService<IAIToolAccessGate>(),
                 _services,
                 Logger,
-                new AnonymousUserAccessor());
+                new SignedInUserAccessor());
             var handler = new FunctionInvocationAICompletionServiceHandler(
                 materializer,
                 NullLogger<FunctionInvocationAICompletionServiceHandler>.Instance);
@@ -451,9 +451,10 @@ public sealed class ToolApprovalWithoutAskingTests
             => ValueTask.FromResult(AIToolAccessDecision.Refuse());
     }
 
-    private sealed class AnonymousUserAccessor : IUserAccessor
+    // A signed-in person: the delete tools are destructive, which a visitor never gets through a permission.
+    private sealed class SignedInUserAccessor : IUserAccessor
     {
-        public ClaimsPrincipal User { get; set; } = new(new ClaimsIdentity());
+        public ClaimsPrincipal User { get; set; } = new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test"));
     }
 
     private abstract class CountingTool : AIFunction

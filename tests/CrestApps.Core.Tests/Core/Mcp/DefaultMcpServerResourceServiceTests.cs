@@ -81,7 +81,7 @@ public sealed class DefaultMcpServerResourceServiceTests
             [CreateCatalogResource("by-name", "resource://one"), CreateCatalogResource("by-uri", "resource://two"), CreateCatalogResource("hidden", "resource://three")],
             [CreateServerResource("provider", "resource://provider")],
             [],
-            McpExposureTestServices.Create(options => options.Resources = ["BY-NAME", "resource://two", "provider"]));
+            McpExposureTestServices.Create(options => options.Resources = ["BY-NAME", "resource://two", "provider"], signedIn: true));
 
         Assert.Equal(["resource://one", "resource://two", "resource://provider"], (await service.ListAsync()).Select(resource => resource.Uri));
     }
@@ -105,6 +105,40 @@ public sealed class DefaultMcpServerResourceServiceTests
                 await service.ReadAsync(CreateReadRequest("resource://catalog/item"), TestContext.Current.CancellationToken));
 
             Assert.Equal("Resource 'resource://catalog/item' not found.", refused.Message);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a resource registered in code (by a provider or the MCP C# SDK), which carries no rule of its own, is
+    /// listed only for an authenticated client, a person or a service identity (an API-key client mapped to one), and
+    /// that a visitor can't read it by its URI either.
+    /// </summary>
+    [Theory]
+    [InlineData("visitor")]
+    [InlineData("user")]
+    [InlineData("service")]
+    public async Task AResourceRegisteredInCode_IsListedAndReadOnlyForAnAuthenticatedClient(string caller)
+    {
+        var signedIn = caller != "visitor";
+        var service = CreateService(
+            [],
+            [CreateServerResource("provider", "resource://provider")],
+            [CreateServerResource("sdk", "resource://sdk")],
+            McpExposureTestServices.Create(McpExposureTestServices.Principal(caller)));
+
+        var listed = (await service.ListAsync()).Select(resource => resource.Uri).ToArray();
+
+        Assert.Equal(signedIn ? ["resource://provider", "resource://sdk"] : [], listed);
+
+        if (!signedIn)
+        {
+            foreach (var uri in new[] { "resource://provider", "resource://sdk" })
+            {
+                var refused = await Assert.ThrowsAsync<McpException>(async () =>
+                    await service.ReadAsync(CreateReadRequest(uri), TestContext.Current.CancellationToken));
+
+                Assert.Equal($"Resource '{uri}' not found.", refused.Message);
+            }
         }
     }
 
@@ -151,7 +185,8 @@ public sealed class DefaultMcpServerResourceServiceTests
             .Setup(instance => instance.GetResourcesAsync())
             .ReturnsAsync(providerResources);
 
-        return new DefaultMcpServerResourceService(catalog.Object, [provider.Object], sdkResources, services ?? McpExposureTestServices.Create());
+        // Unless a test says otherwise, the client is signed in: resources registered in code are never offered to a visitor.
+        return new DefaultMcpServerResourceService(catalog.Object, [provider.Object], sdkResources, services ?? McpExposureTestServices.Create(signedIn: true));
     }
 
     private static McpResource CreateCatalogResource(string name, string uri)

@@ -146,7 +146,7 @@ public sealed class DefaultMcpServerPromptServiceTests
             [CreateCatalogPrompt("catalog"), CreateCatalogPrompt("hidden")],
             [CreateServerPrompt("provider")],
             [],
-            McpExposureTestServices.Create(options => options.Prompts = ["catalog", "PROVIDER"]));
+            McpExposureTestServices.Create(options => options.Prompts = ["catalog", "PROVIDER"], signedIn: true));
 
         Assert.Equal(["catalog", "provider"], (await service.ListAsync()).Select(prompt => prompt.Name));
     }
@@ -172,6 +172,40 @@ public sealed class DefaultMcpServerPromptServiceTests
             // A provider prompt of the same name never stands in for the catalog prompt the caller may not use.
             await Assert.ThrowsAsync<McpException>(async () =>
                 await service.GetAsync(CreateRequest("catalog", arguments: null), TestContext.Current.CancellationToken));
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a prompt registered in code (by a provider or the MCP C# SDK), which carries no rule of its own, is
+    /// listed and gotten only for an authenticated client, a person or a service identity (an API-key client mapped to
+    /// one): a visitor neither sees it nor gets it by guessing its name.
+    /// </summary>
+    [Theory]
+    [InlineData("visitor")]
+    [InlineData("user")]
+    [InlineData("service")]
+    public async Task APromptRegisteredInCode_IsListedAndGottenOnlyForAnAuthenticatedClient(string caller)
+    {
+        var signedIn = caller != "visitor";
+        var service = CreateService([], [CreateServerPrompt("provider")], [CreateServerPrompt("sdk")], McpExposureTestServices.Create(McpExposureTestServices.Principal(caller)));
+
+        var listed = (await service.ListAsync()).Select(prompt => prompt.Name).ToArray();
+
+        Assert.Equal(signedIn ? ["provider", "sdk"] : [], listed);
+
+        foreach (var name in new[] { "provider", "sdk" })
+        {
+            if (signedIn)
+            {
+                Assert.NotNull(await service.GetAsync(CreateRequest(name, arguments: null), TestContext.Current.CancellationToken));
+            }
+            else
+            {
+                var refused = await Assert.ThrowsAsync<McpException>(async () =>
+                    await service.GetAsync(CreateRequest(name, arguments: null), TestContext.Current.CancellationToken));
+
+                Assert.Equal($"Prompt '{name}' not found.", refused.Message);
+            }
         }
     }
 
@@ -202,7 +236,8 @@ public sealed class DefaultMcpServerPromptServiceTests
             .Setup(instance => instance.GetPromptsAsync())
             .ReturnsAsync(providerPrompts);
 
-        return new DefaultMcpServerPromptService(catalog.Object, [provider.Object], sdkPrompts, services ?? McpExposureTestServices.Create());
+        // Unless a test says otherwise, the client is signed in: prompts registered in code are never offered to a visitor.
+        return new DefaultMcpServerPromptService(catalog.Object, [provider.Object], sdkPrompts, services ?? McpExposureTestServices.Create(signedIn: true));
     }
 
     private static McpPrompt CreateCatalogPrompt(string name)

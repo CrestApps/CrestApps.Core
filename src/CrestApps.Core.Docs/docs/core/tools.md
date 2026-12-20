@@ -266,7 +266,7 @@ A tool runs in many places: a signed-in person's chat, a public chat, a phone ca
 |--------|------------|------------------|
 | `.AnonymousSafe()` | Everyone, signed in or not | Always. For a tool that only reads public data or acts on the caller's own session |
 | `.RequireSignedInUser()` | A signed-in person | The caller is a signed-in person. A visitor and a [service identity](#callers-visitors-people-and-services) are refused |
-| `.RequirePermission(requirement)` | A caller who meets the ASP.NET Core `IAuthorizationRequirement` | The same check, with the application's `IAuthorizationService`. A visitor or a service identity can meet it too, where the application grants it |
+| `.RequirePermission(requirement)` | A caller who meets the ASP.NET Core `IAuthorizationRequirement` | The same check, with the application's `IAuthorizationService`. A visitor or a service identity can meet it too, where the application grants it, except that a visitor never gets a `Destructive` or `Security` tool through a permission |
 | `.RequirePolicy<TPolicy>()` | A caller the policy's `CanOfferAsync` allows: one who could call the tool for some record | Your `IAIToolAccessPolicy` allows this call. For an answer that depends on the record or the arguments |
 
 A rule such as `.RequirePermission(...)` decides who may call the tool, not which records it returns or changes. A tool that works on records still lets its domain services decide, for each record, what the caller may see or change, or uses `.RequirePolicy<TPolicy>()` so a policy decides each call with the record in hand. A permission to list orders does not mean the caller may see every order.

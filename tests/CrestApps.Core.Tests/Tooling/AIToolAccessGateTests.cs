@@ -103,6 +103,53 @@ public sealed class AIToolAccessGateTests
         Assert.Equal(allowed, called);
     }
 
+    /// <summary>
+    /// Verifies that a permission granted to visitors never opens a tool that destroys data or changes security settings
+    /// to them, whether the rule names a requirement or permissions configured as data, while a signed-in holder still
+    /// gets it and a tool of another kind stays open to visitors.
+    /// </summary>
+    [Theory]
+    [InlineData(AIToolKind.Destructive, Caller.Visitor, false)]
+    [InlineData(AIToolKind.Security, Caller.Nobody, false)]
+    [InlineData(AIToolKind.Destructive, Caller.SignedIn, true)]
+    [InlineData(AIToolKind.Write, Caller.Visitor, true)]
+    public async Task APermissionGrantedToVisitors_NeverOpensADestructiveOrSecurityToolToThem(AIToolKind kind, Caller caller, bool allowed)
+    {
+        var subject = AIToolAccessSubject.Create(AIToolAccessSubjectType.CodeTool, "test_tool", null, AIToolAccessRule.ForPermission(new VisitorRequirement()), kind);
+
+        var (offered, called) = await DecideAsync(subject, caller);
+
+        Assert.Equal(allowed, offered);
+        Assert.Equal(allowed, called);
+    }
+
+    /// <summary>
+    /// Verifies the same for the two rules configured as data: permission names stored on the record, and the record's
+    /// default permission. Both resolve to a permission visitors hold, yet a visitor never gets a destructive or security
+    /// tool through them.
+    /// </summary>
+    [Theory]
+    [InlineData("names", AIToolKind.Destructive, Caller.Visitor, false)]
+    [InlineData("names", AIToolKind.Security, Caller.Visitor, false)]
+    [InlineData("names", AIToolKind.Destructive, Caller.SignedIn, true)]
+    [InlineData("names", AIToolKind.Read, Caller.Visitor, true)]
+    [InlineData("default", AIToolKind.Destructive, Caller.Visitor, false)]
+    [InlineData("default", AIToolKind.Security, Caller.Nobody, false)]
+    [InlineData("default", AIToolKind.Security, Caller.SignedIn, true)]
+    [InlineData("default", AIToolKind.Write, Caller.Visitor, true)]
+    public async Task APermissionConfiguredAsDataAndGrantedToVisitors_NeverOpensADestructiveOrSecurityToolToThem(string source, AIToolKind kind, Caller caller, bool allowed)
+    {
+        var rule = source == "names"
+            ? AIToolAccessRule.ForPermissionNames(["ViewContent"])
+            : AIToolAccessRule.ForDefaultPermission(new AIToolAccessResource(AIToolAccessResourceType.ToolInstance, "instance1", "Instance"));
+        var subject = AIToolAccessSubject.Create(AIToolAccessSubjectType.ToolInstance, "instance1", "instance1", rule, kind);
+
+        var (offered, called) = await DecideAsync(subject, caller, services => services.AddSingleton<IAIToolPermissionResolver, VisitorPermissionResolver>());
+
+        Assert.Equal(allowed, offered);
+        Assert.Equal(allowed, called);
+    }
+
     [Theory]
     [InlineData(Caller.Nobody)]
     [InlineData(Caller.Visitor)]
@@ -258,6 +305,27 @@ public sealed class AIToolAccessGateTests
         Assert.Equal(1, authorizer.Calls);
     }
 
+    /// <summary>
+    /// Verifies that a host's obsolete call authorizer, written for tool calls, is asked about a tool call but not about
+    /// getting an MCP prompt or reading an MCP resource, which the gate also checks as a call.
+    /// </summary>
+    [Theory]
+    [InlineData(AIToolAccessSubjectType.CodeTool, 1)]
+    [InlineData(AIToolAccessSubjectType.McpPrompt, 0)]
+    [InlineData(AIToolAccessSubjectType.McpResource, 0)]
+    public async Task TheObsoleteCallAuthorizer_IsAskedAboutToolCallsOnly(AIToolAccessSubjectType type, int calls)
+    {
+#pragma warning disable CS0618 // The obsolete authorizer is what a host may still register.
+        var authorizer = new GateAskingAuthorizer();
+        var subject = AIToolAccessSubject.Create(type, "capability", null, AIToolAccessRule.ForPermission(new RoleRequirement("Editor")));
+
+        var (_, called) = await DecideAsync(subject, Caller.Editor, services => services.AddSingleton<IAIToolCallAuthorizer>(authorizer));
+#pragma warning restore CS0618
+
+        Assert.True(called);
+        Assert.Equal(calls, authorizer.Calls);
+    }
+
     private static async Task<(bool Offered, bool Called)> DecideAsync(AIToolAccessSubject subject, Caller caller, Action<IServiceCollection> configure = null)
     {
         using var provider = CreateProvider(configure);
@@ -308,6 +376,16 @@ public sealed class AIToolAccessGateTests
     private sealed record RoleRequirement(string Role) : IAuthorizationRequirement;
 
     private sealed record VisitorRequirement : IAuthorizationRequirement;
+
+    // Resolves every permission name, and every record's default, to a permission visitors hold.
+    private sealed class VisitorPermissionResolver : IAIToolPermissionResolver
+    {
+        public ValueTask<AIToolPermissionCheck> ResolveAsync(string permissionName, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(new AIToolPermissionCheck(new VisitorRequirement()));
+
+        public ValueTask<AIToolPermissionCheck> ResolveDefaultAsync(AIToolAccessResource resource, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(new AIToolPermissionCheck(new VisitorRequirement()));
+    }
 
     private sealed class RoleHandler : AuthorizationHandler<RoleRequirement>
     {

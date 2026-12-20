@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Completions;
@@ -258,7 +259,7 @@ public sealed class McpServerBuilderExtensionsTests
     [Fact]
     public async Task ListToolsHandler_ExposeAllTools_LeavesOutUnspecifiedDestructiveSecurityAndApprovalTools()
     {
-        var services = CreateServices(configureOptions: options =>
+        var services = CreateServices(signedIn: true, configureOptions: options =>
         {
             options.ExposeAllTools = true;
             options.Tools = ["purge-key", "named-plain-key", "named-send-key", "named-asks-key"];
@@ -307,7 +308,7 @@ public sealed class McpServerBuilderExtensionsTests
     [InlineData(true)]
     public async Task CallToolHandler_ExposeAllTools_CallsADestructiveToolOnlyWhenNamed(bool named)
     {
-        var services = CreateServices(configureOptions: options =>
+        var services = CreateServices(signedIn: true, configureOptions: options =>
         {
             options.ExposeAllTools = true;
             options.Tools = named ? ["delete"] : [];
@@ -339,7 +340,7 @@ public sealed class McpServerBuilderExtensionsTests
     [Fact]
     public async Task ListToolsHandler_DescribesTheKindOfAToolInItsAnnotations()
     {
-        var services = CreateServices(configureOptions: options => options.Tools = ["plain", "list", "delete", "send"]);
+        var services = CreateServices(signedIn: true, configureOptions: options => options.Tools = ["plain", "list", "delete", "send"]);
 
         // A tool that requires an approval is never exposed, so the destructive and external tools opt out of it here.
         AddLocalTool(services, "plain", new TestAIFunction("plain"), configure: entry => entry.Kind = AIToolKind.Unspecified);
@@ -1498,8 +1499,12 @@ public sealed class McpServerBuilderExtensionsTests
     /// Creates the MCP service collection and registers the CrestApps handlers.
     /// </summary>
     /// <param name="configureOptions">An optional delegate that configures the exposure settings.</param>
+    /// <param name="signedIn">
+    /// Whether the client is signed in. A visitor never gets a destructive or security tool through a permission, so a
+    /// test about such tools signs in.
+    /// </param>
     /// <returns>The configured service collection.</returns>
-    private static ServiceCollection CreateServices(Action<ServerToolOptions> configureOptions = null)
+    private static ServiceCollection CreateServices(Action<ServerToolOptions> configureOptions = null, bool signedIn = false)
     {
         var services = new ServiceCollection();
         var builder = services.AddMcpServer();
@@ -1509,6 +1514,11 @@ public sealed class McpServerBuilderExtensionsTests
         services.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
         services.AddOptions<AIToolDefinitionOptions>();
         services.AddOptions<ServerToolOptions>();
+
+        if (signedIn)
+        {
+            services.AddSingleton(TestAccessSubjects.Caller(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "client")], "test"))));
+        }
 
         if (configureOptions is not null)
         {

@@ -163,7 +163,8 @@ internal sealed class AgentApprovalTestHarness : IDisposable
     public ScriptedModel Model { get; } = new();
 
     /// <summary>
-    /// Gets the caller of the runs: a visitor until a test sets <see cref="TestCaller.User"/>.
+    /// Gets the caller of the runs: a signed-in person until a test sets <see cref="TestCaller.User"/>. The delete tool
+    /// is destructive, which a visitor never gets through a permission.
     /// </summary>
     public TestCaller Caller { get; } = new();
 
@@ -469,7 +470,7 @@ internal sealed class AgentApprovalTestHarness : IDisposable
     /// </summary>
     public sealed class TestCaller : IUserAccessor
     {
-        public ClaimsPrincipal User { get; set; }
+        public ClaimsPrincipal User { get; set; } = new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test"));
     }
 
     public sealed class ListItemsTool : AIFunction

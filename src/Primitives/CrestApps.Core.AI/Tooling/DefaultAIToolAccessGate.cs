@@ -129,7 +129,11 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
         var decision = await DecideAsync(tool, caller, arguments, services, cancellationToken)
             ?? throw new InvalidOperationException($"The access check of the AI tool '{tool.Name}' gave no decision.");
 
-        if (!decision.IsAllowed || (!tool.Rule.IsPermission && tool.Rule.PolicyType is null))
+        // The obsolete call authorizer was written for tool calls: getting an MCP prompt or reading a resource, which the
+        // gate checks as a call, is not one, so it is not asked about those.
+        if (!decision.IsAllowed ||
+            (!tool.Rule.IsPermission && tool.Rule.PolicyType is null) ||
+            tool.Type is AIToolAccessSubjectType.McpPrompt or AIToolAccessSubjectType.McpResource)
         {
             return decision;
         }
@@ -275,6 +279,16 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
             }
 
             return await AuthorizePolicyAsync(policy, new AIToolAccessContext(tool, caller, arguments, services), cancellationToken);
+        }
+
+        // A permission may be granted to visitors (an application can give its anonymous callers one, such as viewing
+        // content), but a tool that destroys data or changes security settings is never opened to them by a permission:
+        // only a rule marked safe for anonymous callers or a policy that decides for visitors can.
+        if (caller.IsVisitor &&
+            tool.Kind is AIToolKind.Destructive or AIToolKind.Security &&
+            (rule.Requirement is not null || rule.PermissionNames is not null || rule.DefaultPermissionResource is not null))
+        {
+            return AIToolAccessDecision.Refuse();
         }
 
         if (rule.Requirement is not null)

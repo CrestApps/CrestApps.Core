@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Mcp;
@@ -319,6 +320,60 @@ public sealed class McpInvokeFunctionTests
         Assert.Equal("Summarize this.", document.RootElement.GetProperty("content").GetProperty("messages")[0].GetProperty("text").GetString());
     }
 
+    /// <summary>
+    /// Verifies that mcp_invoke asks the real access gate about the caller for every call: a connection open to
+    /// signed-in users refuses a visitor as not available (naming nothing), while a signed-in caller goes on to connect.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invoke_ARemoteToolOfAConnectionOpenToSignedInUsers_IsNotAvailableToAVisitor(bool signedIn)
+    {
+        using var services = CreateInvocationServices(out var connection, out _, null, Principal(signedIn), "search");
+        connection.Put(new McpConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers });
+
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        if (signedIn)
+        {
+            // Every check passed: no transport is registered here, so connecting fails.
+            using var document = JsonDocument.Parse(Assert.IsType<string>(result));
+
+            Assert.StartsWith("Failed to connect", document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+        }
+        else
+        {
+            AssertNotAvailable(result);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a tool's own rule wins over its connection's: a signed-in caller the connection lets in is refused
+    /// a tool that needs a permission they don't hold, and so is a visitor, for its prompts and resources too when the
+    /// connection keeps them out.
+    /// </summary>
+    [Fact]
+    public async Task Invoke_ARemoteToolWhosePermissionTheCallerLacks_IsNotAvailable_ThoughTheConnectionLetsThemIn()
+    {
+        using var services = CreateInvocationServices(out var connection, out _, null, Principal(signedIn: true), "search");
+        var access = new McpConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers };
+        access.Tools["search"] = new AIToolConnectionAccessSettings { Callers = AIToolCallers.Permissions, Permissions = ["SearchTheCrm"] };
+        connection.Put(access);
+
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        AssertNotAvailable(result);
+    }
+
+    private static ClaimsPrincipal Principal(bool signedIn)
+        => new(signedIn ? new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test") : new ClaimsIdentity());
+
     private static ToolApprovalPolicy RunExternalToolsWithoutAsking()
     {
         var settings = new AIToolApprovalSettings();
@@ -338,6 +393,12 @@ public sealed class McpInvokeFunctionTests
     }
 
     private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, JsonElement? inputSchema, params string[] toolNames)
+        => CreateInvocationServices(out connection, out catalog, inputSchema, caller: null, toolNames);
+
+    /// <param name="caller">
+    /// The caller, checked by the real access gate; <see langword="null"/> for a gate that allows every caller.
+    /// </param>
+    private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, JsonElement? inputSchema, ClaimsPrincipal caller, params string[] toolNames)
     {
         var listed = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches.", InputSchema = inputSchema }).ToList();
 
@@ -373,7 +434,16 @@ public sealed class McpInvokeFunctionTests
         services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
 
         services.AddSingleton<McpService>();
-        services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
+        if (caller is null)
+        {
+            services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
+        }
+        else
+        {
+            services.AddAuthorizationCore();
+            services.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+            services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Caller(caller));
+        }
 
         catalog = store;
 

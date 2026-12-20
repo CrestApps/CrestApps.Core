@@ -400,7 +400,7 @@ A connection says who may call its remote tools, what they do and whether each c
 
 - A connection saved without it needs its **default permission** (the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `McpConnection` resource), is **`External`** and so **needs an approval** for each call.
 - An override with `Callers = Default` keeps the connection's callers, `Kind = Unspecified` keeps its kind, and an approval on either applies.
-- A remote tool of kind `Destructive` or `Security` is never open to anyone.
+- A remote tool of kind `Destructive` or `Security` is never open to anyone, and a permission the application grants to visitors (such as viewing content) does not open it to them either: the gate refuses visitors any `Destructive` or `Security` tool that a permission opens.
 - An explicit `RequiresApproval` on the connection or on one tool's override is an **approval floor** (`AIToolAccessSubject.ApprovalFloor`, carried to `ToolRegistryEntry.ApprovalFloor`): that tool asks before every call, even when a profile's approval policy lets its kind run without asking. An approval that comes only from the kind (`External` by default) is not a floor, and a profile's policy can lift it.
 - The connection-level rule also decides who may read the connection's prompts and resources through `mcp_invoke`. A remote tool that needs an approval runs through `mcp_invoke` only when the request's approval policy lets it run without asking, as it would as a direct entry; see [`mcp_invoke`](#mcp_invoke).
 

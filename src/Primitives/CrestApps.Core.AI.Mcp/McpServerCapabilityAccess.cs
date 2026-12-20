@@ -1,5 +1,9 @@
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using McpServerOptions = CrestApps.Core.AI.Mcp.Models.McpServerOptions;
@@ -11,6 +15,55 @@ namespace CrestApps.Core.AI.Mcp;
 /// </summary>
 public static class McpServerCapabilityAccess
 {
+    // A person or a service identity: any caller who is not a visitor.
+    private static readonly AIToolAccessRule AuthenticatedCallers = AIToolAccessRule.ForPermission(new DenyAnonymousAuthorizationRequirement());
+
+    /// <summary>
+    /// Creates the access subject of a prompt or resource registered in code, by a provider or through the MCP C# SDK.
+    /// Such a capability carries no rule of its own, so only an authenticated caller (a person or a service identity, such
+    /// as an API-key client mapped to one) may use it: a visitor never sees it. The rule is the
+    /// <see cref="DenyAnonymousAuthorizationRequirement"/>, not <see cref="AIToolAccessRule.SignedInUser"/>, which admits
+    /// people only.
+    /// </summary>
+    /// <param name="type">The type of capability: <see cref="AIToolAccessSubjectType.McpPrompt"/> or <see cref="AIToolAccessSubjectType.McpResource"/>.</param>
+    /// <param name="name">The name of the prompt, or the URI of the resource.</param>
+    /// <returns>The subject.</returns>
+    internal static AIToolAccessSubject CreateCodeAccessSubject(AIToolAccessSubjectType type, string name)
+        => AIToolAccessSubject.Create(type, name, null, AuthenticatedCallers, AIToolKind.Read);
+
+    /// <summary>
+    /// Asks the access gate of a request whether its caller may see a prompt or resource (when listing) or use it (when
+    /// getting or reading it, which is the call of the capability).
+    /// </summary>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="subject">The prompt or resource.</param>
+    /// <param name="use">Whether the caller gets or reads it, rather than lists it.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>
+    /// <see langword="true"/> when the caller may. Without services or a gate, only a capability every caller may use is
+    /// allowed.
+    /// </returns>
+    internal static async ValueTask<bool> IsAllowedAsync(IServiceProvider services, AIToolAccessSubject subject, bool use, CancellationToken cancellationToken)
+    {
+        var gate = services?.GetService<IAIToolAccessGate>();
+
+        if (gate is null)
+        {
+            return subject.Rule?.IsAnonymousSafe == true;
+        }
+
+        var caller = AIToolCaller.From(services.GetService<IUserAccessor>());
+
+        if (!use)
+        {
+            return await gate.CanOfferAsync(subject, caller, cancellationToken);
+        }
+
+        // Using it is offered first: a call check alone never stands in for the rule that decides who sees it.
+        return await gate.CanOfferAsync(subject, caller, cancellationToken) &&
+            (await gate.CanCallAsync(subject, caller, new AIFunctionArguments { Services = services }, cancellationToken)).IsAllowed;
+    }
+
     /// <summary>
     /// Creates the access subject of a prompt stored in the catalog.
     /// </summary>

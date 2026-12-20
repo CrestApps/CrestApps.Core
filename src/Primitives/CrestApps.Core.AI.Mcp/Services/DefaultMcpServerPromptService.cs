@@ -13,8 +13,9 @@ namespace CrestApps.Core.AI.Mcp.Services;
 
 /// <summary>
 /// Represents the default MCP Server Prompt Service. It lists and gets only the prompts the server's settings expose
-/// (<see cref="McpServerOptions.ExposeAllPrompts"/> or <see cref="McpServerOptions.Prompts"/>), and a prompt stored in
-/// the catalog only for a client its access rule lets in. Any other prompt is not found.
+/// (<see cref="McpServerOptions.ExposeAllPrompts"/> or <see cref="McpServerOptions.Prompts"/>) and the access gate
+/// allows for the client: a prompt stored in the catalog by its access rule, and one registered in code (by a provider
+/// or the MCP C# SDK) only for a signed-in client. Any other prompt is not found.
 /// </summary>
 public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
 {
@@ -62,7 +63,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
 
             // A name is taken by the catalog entry whether or not this client may see it, so a provider prompt of the
             // same name never stands in for it.
-            if (promptNames.Add(entry.Prompt.Name) && await IsCatalogPromptAvailableAsync(_services, options, entry, CancellationToken.None))
+            if (promptNames.Add(entry.Prompt.Name) && await IsCatalogPromptAvailableAsync(_services, options, entry, use: false, CancellationToken.None))
             {
                 prompts.Add(entry.Prompt);
             }
@@ -73,7 +74,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         {
             foreach (var skillPrompt in await provider.GetPromptsAsync())
             {
-                if (promptNames.Add(skillPrompt.ProtocolPrompt.Name) && McpServerCapabilityAccess.IsPromptExposed(options, skillPrompt.ProtocolPrompt.Name))
+                if (promptNames.Add(skillPrompt.ProtocolPrompt.Name) && await IsCodePromptAvailableAsync(_services, options, skillPrompt.ProtocolPrompt.Name, use: false, CancellationToken.None))
                 {
                     prompts.Add(skillPrompt.ProtocolPrompt);
                 }
@@ -83,7 +84,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         // Include prompts registered via the MCP C# SDK.
         foreach (var sdkPrompt in _sdkPrompts)
         {
-            if (promptNames.Add(sdkPrompt.ProtocolPrompt.Name) && McpServerCapabilityAccess.IsPromptExposed(options, sdkPrompt.ProtocolPrompt.Name))
+            if (promptNames.Add(sdkPrompt.ProtocolPrompt.Name) && await IsCodePromptAvailableAsync(_services, options, sdkPrompt.ProtocolPrompt.Name, use: false, CancellationToken.None))
             {
                 prompts.Add(sdkPrompt.ProtocolPrompt);
             }
@@ -114,7 +115,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         if (entry?.Prompt is not null)
         {
             // A catalog prompt the client may not use is not found, and no other prompt stands in for it.
-            if (!await IsCatalogPromptAvailableAsync(services, options, entry, cancellationToken))
+            if (!await IsCatalogPromptAvailableAsync(services, options, entry, use: true, cancellationToken))
             {
                 throw new McpException($"Prompt '{request.Params.Name}' not found.");
             }
@@ -134,7 +135,9 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
 
             if (skillPrompt is not null)
             {
-                return await skillPrompt.GetAsync(request, cancellationToken);
+                return await IsCodePromptAvailableAsync(services, options, skillPrompt.ProtocolPrompt.Name, use: true, cancellationToken)
+                    ? await skillPrompt.GetAsync(request, cancellationToken)
+                    : throw new McpException($"Prompt '{request.Params.Name}' not found.");
             }
         }
 
@@ -143,7 +146,9 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
 
         if (sdkPrompt is not null)
         {
-            return await sdkPrompt.GetAsync(request, cancellationToken);
+            return await IsCodePromptAvailableAsync(services, options, sdkPrompt.ProtocolPrompt.Name, use: true, cancellationToken)
+                ? await sdkPrompt.GetAsync(request, cancellationToken)
+                : throw new McpException($"Prompt '{request.Params.Name}' not found.");
         }
 
         throw new McpException($"Prompt '{request.Params.Name}' not found.");
@@ -154,10 +159,16 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         return services?.GetService<IOptionsMonitor<McpServerOptions>>()?.CurrentValue;
     }
 
-    private static async ValueTask<bool> IsCatalogPromptAvailableAsync(IServiceProvider services, McpServerOptions options, McpPrompt entry, CancellationToken cancellationToken)
+    private static async ValueTask<bool> IsCatalogPromptAvailableAsync(IServiceProvider services, McpServerOptions options, McpPrompt entry, bool use, CancellationToken cancellationToken)
     {
         return McpServerCapabilityAccess.IsPromptExposed(options, entry.Prompt.Name) &&
-            await services.IsAIToolOfferedAsync(entry.CreateAccessSubject(), cancellationToken);
+            await McpServerCapabilityAccess.IsAllowedAsync(services, entry.CreateAccessSubject(), use, cancellationToken);
+    }
+
+    private static async ValueTask<bool> IsCodePromptAvailableAsync(IServiceProvider services, McpServerOptions options, string name, bool use, CancellationToken cancellationToken)
+    {
+        return McpServerCapabilityAccess.IsPromptExposed(options, name) &&
+            await McpServerCapabilityAccess.IsAllowedAsync(services, McpServerCapabilityAccess.CreateCodeAccessSubject(AIToolAccessSubjectType.McpPrompt, name), use, cancellationToken);
     }
 
     private static List<PromptMessage> BuildMessages(McpPrompt entry, IDictionary<string, JsonElement> arguments)
