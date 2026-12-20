@@ -1,6 +1,9 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Claims;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using CrestApps.Core.AI.Completions;
@@ -46,30 +49,57 @@ public sealed class CopilotOrchestrator : IOrchestrator
     private const string MissingGitHubTokenMessage = "Copilot is not signed in to GitHub for this request, so it cannot run. Connect your GitHub account to Copilot, or ask an administrator to connect a GitHub account to this AI profile.";
 
     /// <summary>
+    /// The longest a Copilot session may run, from its start until the runtime reports it idle or failed. After that the
+    /// run fails with a <see cref="TimeoutException"/>, which is counted and answered like any other failure, and the
+    /// runtime process and the session's folder are cleaned up.
+    /// </summary>
+    internal static readonly TimeSpan SessionTimeout = TimeSpan.FromMinutes(15);
+
+    /// <summary>
     /// The environment variables the Copilot runtime process gets from the site's process, with their values. Every
     /// other variable is left out, so no GitHub token (<c>GITHUB_TOKEN</c>, <c>GH_TOKEN</c>,
     /// <c>COPILOT_GITHUB_TOKEN</c>) or other secret of the server reaches the runtime.
     /// </summary>
+    /// <remarks>
+    /// The proxy, certificate and <c>COPILOT_CLI_PATH</c> variables are passed on as the operator set them (a proxy
+    /// address may carry a user name and password), so they are trusted configuration of the host.
+    /// <c>GH_HOST</c> is not passed on: the GitHub sign-in of this orchestrator is made against github.com, so a host
+    /// name of the <c>gh</c> CLI's must not send the tokens of github.com accounts to another host.
+    /// </remarks>
     private static readonly string[] _inheritedEnvironmentVariables =
     [
         "PATH",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "LANG",
 
-        // Windows.
+        // The locale and time zone. The standard locale categories are named one by one: a prefix match would let
+        // through any LC_ variable a client can set, for example over SSH (AcceptEnv LC_*).
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_COLLATE",
+        "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "TZ",
+
+        // Windows. The home folder variables HOMEDRIVE and HOMEPATH are left out: they point at the real home folder.
         "SystemRoot",
         "windir",
         "SystemDrive",
         "ComSpec",
         "PATHEXT",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "CommonProgramFiles",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "USERNAME",
+        "COMPUTERNAME",
 
         // A runtime of the host's choice, which the SDK reads from the runtime's environment once one is given.
         "COPILOT_CLI_PATH",
-
-        // The GitHub Enterprise host a deployment points Copilot at (a host name, not a credential).
-        "GH_HOST",
 
         // Network access of hosts behind a proxy or with their own certificate authority.
         "HTTP_PROXY",
@@ -81,6 +111,7 @@ public sealed class CopilotOrchestrator : IOrchestrator
         "ALL_PROXY",
         "all_proxy",
         "NODE_USE_ENV_PROXY",
+        "NODE_USE_SYSTEM_CA",
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
@@ -88,7 +119,8 @@ public sealed class CopilotOrchestrator : IOrchestrator
 
     /// <summary>
     /// The environment variables the Copilot runtime process gets with the session's own directory as their value, so
-    /// the runtime reads and writes nothing in the home folder of the account the site runs as.
+    /// the runtime reads and writes nothing in the home or temporary folder of the account the site runs as, and what it
+    /// writes there is deleted with the session's directory.
     /// </summary>
     private static readonly string[] _sessionDirectoryEnvironmentVariables =
     [
@@ -100,6 +132,9 @@ public sealed class CopilotOrchestrator : IOrchestrator
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
     ];
 
     private readonly IToolRegistry _toolRegistry;
@@ -154,6 +189,52 @@ public sealed class CopilotOrchestrator : IOrchestrator
         ArgumentNullException.ThrowIfNull(context.CompletionContext);
         context.SourceName ??= Name;
 
+        var settings = _options.CurrentValue;
+        if (!IsConfigured(settings))
+        {
+            yield return CreateTextResponse("Copilot is not configured and cannot be used until it has been configured.");
+            yield break;
+        }
+
+        // Read Copilot-specific metadata from the orchestration context.
+        CopilotSessionMetadata metadata = null;
+        if (context.Properties.TryGetValue(nameof(CopilotSessionMetadata), out var metadataObj) && metadataObj is CopilotSessionMetadata md)
+        {
+            metadata = md;
+        }
+
+        // The sign-in is resolved before any tool is loaded, so a run that is refused reads no tool registry, creates no
+        // tool and names no MCP server. A refusal or failure is answered after the try block, because C# does not allow
+        // yield return inside a try block that has a catch clause.
+        CopilotClientOptions clientOptions = null;
+        ChatResponseUpdate refusal = null;
+        try
+        {
+            // Build client options with authentication settings. The credential store is read here, so its failure is
+            // handled like any other.
+            clientOptions = await BuildClientOptionsAsync(context, metadata, settings);
+
+            if (settings.AuthenticationType == CopilotAuthenticationType.GitHubOAuth && string.IsNullOrEmpty(clientOptions.GitHubToken))
+            {
+                // Without a token of the profile or of the person the run acts as, the runtime is not started at all,
+                // so it can never sign in with a GitHub identity of the server.
+                CountFailure(MissingGitHubTokenErrorType);
+
+                _logger.LogWarning("CopilotOrchestrator: The run was refused because no GitHub access token was found for the AI profile or for the user the run acts as.");
+                refusal = CreateMissingGitHubTokenResponse();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            refusal = CreateTextResponse(HandleFailure(ex));
+        }
+
+        if (refusal is not null)
+        {
+            yield return refusal;
+            yield break;
+        }
+
         // Get the full tool registry for this context. A request with its tools disabled gives the session none, as the
         // other orchestrators do.
         var allTools = context.DisableTools || context.CompletionContext.DisableTools
@@ -172,22 +253,8 @@ public sealed class CopilotOrchestrator : IOrchestrator
         // Tools that describe other tools to the model (findToolsForTask) name only these.
         context.CompletionContext.SetOfferedToolEntries(allTools, tools);
 
-        // Read Copilot-specific metadata from the orchestration context.
-        CopilotSessionMetadata metadata = null;
-        if (context.Properties.TryGetValue(nameof(CopilotSessionMetadata), out var metadataObj) && metadataObj is CopilotSessionMetadata md)
-        {
-            metadata = md;
-        }
-
         // Build the session configuration.
         var sessionConfig = CreateSessionConfig(tools, metadata, _logger);
-
-        var settings = _options.CurrentValue;
-        if (!IsConfigured(settings))
-        {
-            yield return CreateTextResponse("Copilot is not configured and cannot be used until it has been configured.");
-            yield break;
-        }
 
         if (settings.AuthenticationType == CopilotAuthenticationType.ApiKey)
         {
@@ -197,8 +264,8 @@ public sealed class CopilotOrchestrator : IOrchestrator
             ConfigureByokProvider(sessionConfig, settings);
         }
 
-        // For GitHub OAuth mode, the access token is resolved and set on
-        // CopilotClientOptions.GithubToken inside BuildClientOptions below.
+        // For GitHub OAuth mode, the access token was resolved and set on
+        // CopilotClientOptions.GitHubToken by BuildClientOptionsAsync above.
         // The system message is fully built by the orchestration context handler pipeline
         // (including any RAG/document context). Keep it clean (system instructions only).
         var systemMessage = context.CompletionContext.SystemMessage;
@@ -216,43 +283,58 @@ public sealed class CopilotOrchestrator : IOrchestrator
         string responseText;
         try
         {
-            // Build client options with authentication settings. The credential store is read here, so its failure is
-            // handled like any other.
-            var clientOptions = await BuildClientOptionsAsync(context, metadata, settings);
-
-            if (settings.AuthenticationType == CopilotAuthenticationType.GitHubOAuth && string.IsNullOrEmpty(clientOptions.GitHubToken))
-            {
-                // Without a token of the profile or of the person the run acts as, the runtime is not started at all,
-                // so it can never sign in with a GitHub identity of the server.
-                CountFailure(MissingGitHubTokenErrorType);
-
-                _logger.LogWarning("CopilotOrchestrator: The run was refused because no GitHub access token was found for the AI profile or for the user the run acts as.");
-                responseText = MissingGitHubTokenMessage;
-            }
-            else
-            {
-                responseText = await RunCopilotSessionAsync(clientOptions, sessionConfig, context, metadata?.IsAllowAll == true, cancellationToken);
-            }
-        }
-        catch (IOException ex)
-        {
-            CountFailure(ex.GetType().FullName);
-
-            _logger.LogError(ex, "CopilotOrchestrator: CLI process error. The Copilot CLI may have crashed or failed to start.");
-            responseText = "The Copilot service encountered an error and could not process your request. Please try again.";
+            responseText = await RunCopilotSessionAsync(clientOptions, sessionConfig, context, metadata?.IsAllowAll == true, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            CountFailure(ex.GetType().FullName);
-
-            _logger.LogError(ex, "CopilotOrchestrator: Unexpected error during Copilot session.");
-            responseText = "An unexpected error occurred while communicating with Copilot. Please try again.";
+            responseText = HandleFailure(ex);
         }
 
-        yield return new ChatResponseUpdate
+        yield return CreateTextResponse(responseText);
+    }
+
+    /// <summary>
+    /// Counts and logs a failure of a Copilot run and returns the answer the user gets for it, which does not reveal the
+    /// failure's details.
+    /// </summary>
+    /// <param name="exception">The failure.</param>
+    /// <returns>The answer.</returns>
+    private string HandleFailure(Exception exception)
+    {
+        CountFailure(exception.GetType().FullName);
+
+        if (exception is IOException)
+        {
+            _logger.LogError(exception, "CopilotOrchestrator: CLI process error. The Copilot CLI may have crashed or failed to start.");
+
+            return "The Copilot service encountered an error and could not process your request. Please try again.";
+        }
+
+        _logger.LogError(exception, "CopilotOrchestrator: Unexpected error during Copilot session.");
+
+        return "An unexpected error occurred while communicating with Copilot. Please try again.";
+    }
+
+    /// <summary>
+    /// Creates the answer of a run refused because no GitHub token was found. It carries the message as text, so a
+    /// person in a chat reads it, and as an <see cref="ErrorContent"/> with the error code
+    /// <c>MissingGitHubToken</c>, so a caller that runs Copilot without a person, such as a workflow, can tell the
+    /// refusal from an answer of the model.
+    /// </summary>
+    /// <returns>The update.</returns>
+    private static ChatResponseUpdate CreateMissingGitHubTokenResponse()
+    {
+        return new ChatResponseUpdate
         {
             Role = ChatRole.Assistant,
-            Contents = [new TextContent(responseText)],
+            Contents =
+            [
+                new TextContent(MissingGitHubTokenMessage),
+                new ErrorContent(MissingGitHubTokenMessage)
+                {
+                    ErrorCode = MissingGitHubTokenErrorType,
+                },
+            ],
         };
     }
 
@@ -377,14 +459,72 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// (<c>COPILOT_HOME</c>) and working directory, so nothing the runtime discovers on disk comes from the host.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The directory gets a random name directly under the temporary folder and is created in one step that fails if
-    /// the name exists, readable only by the account the site runs as (mode 700 on Unix). There is no shared parent
-    /// folder another local account could create first, or read.
+    /// the name exists. There is no shared parent folder another local account could create first, or read.
+    /// </para>
+    /// <para>
+    /// On Unix it is created with mode 700, so only the account the site runs as can open it. On Windows a new folder
+    /// would inherit the permissions of the temporary folder, so it is given its own access list right after it is
+    /// created: inheritance is turned off and only the account the site runs as gets access (full control). When that
+    /// list cannot be set, the folder is deleted and the run fails.
+    /// </para>
     /// </remarks>
     /// <returns>The full path of the new, empty directory.</returns>
     internal static string CreateSessionDirectory()
     {
-        return Directory.CreateTempSubdirectory("crestapps-copilot-").FullName;
+        var directory = Directory.CreateTempSubdirectory("crestapps-copilot-");
+
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                RestrictToCurrentWindowsUser(directory);
+            }
+            catch (Exception ex)
+            {
+                // The folder must not be used with the permissions it inherited. It is still empty, so nothing is lost
+                // by deleting it.
+                try
+                {
+                    directory.Delete(recursive: true);
+                }
+                catch (Exception deleteException) when (deleteException is IOException or UnauthorizedAccessException)
+                {
+                    // The failure to make it private is the one reported.
+                }
+
+                throw new IOException($"The directory of a Copilot session could not be made private to the account the site runs as: {directory.FullName}", ex);
+            }
+        }
+
+        return directory.FullName;
+    }
+
+    /// <summary>
+    /// Replaces the access list of a directory with one that does not inherit from its parent and gives full control to
+    /// the account the site runs as and to nobody else.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    [SupportedOSPlatform("windows")]
+    private static void RestrictToCurrentWindowsUser(DirectoryInfo directory)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User
+            ?? throw new InvalidOperationException("The account the site runs as has no security identifier.");
+
+        var security = new DirectorySecurity();
+
+        // Protect the list from inheritance and keep none of the inherited rules.
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            user,
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+
+        directory.SetAccessControl(security);
     }
 
     /// <summary>
@@ -428,24 +568,20 @@ public sealed class CopilotOrchestrator : IOrchestrator
     /// <returns>The environment variables of the runtime process.</returns>
     internal static Dictionary<string, string> CreateRuntimeEnvironment(string directory)
     {
-        return CreateRuntimeEnvironment(
-            directory,
-            Environment.GetEnvironmentVariable,
-            Environment.GetEnvironmentVariables().Keys.OfType<string>());
+        return CreateRuntimeEnvironment(directory, Environment.GetEnvironmentVariable);
     }
 
     /// <summary>
     /// Creates the environment of a Copilot runtime process: the allow-listed variables of the host with their values
-    /// (the search path, the temporary folders, the locale, the variables Windows needs, the proxy and certificate
-    /// settings and <c>COPILOT_CLI_PATH</c>), and the home and application-data folders set to the runtime's own
+    /// (the search path, the locale and time zone, the variables Windows needs, the proxy and certificate settings and
+    /// <c>COPILOT_CLI_PATH</c>), and the home, application-data and temporary folders set to the runtime's own
     /// directory. No other variable is passed on, so no GitHub token of the server (<c>GITHUB_TOKEN</c>,
     /// <c>GH_TOKEN</c>, <c>COPILOT_GITHUB_TOKEN</c>), no <c>NODE_OPTIONS</c> and no other secret reaches the runtime.
     /// </summary>
     /// <param name="directory">The directory of the runtime, from <see cref="CreateSessionDirectory"/>.</param>
     /// <param name="getVariable">Gets the value of a variable of the host, or <see langword="null"/>.</param>
-    /// <param name="variableNames">The names of the variables of the host.</param>
     /// <returns>The environment variables of the runtime process.</returns>
-    internal static Dictionary<string, string> CreateRuntimeEnvironment(string directory, Func<string, string> getVariable, IEnumerable<string> variableNames)
+    internal static Dictionary<string, string> CreateRuntimeEnvironment(string directory, Func<string, string> getVariable)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
         ArgumentNullException.ThrowIfNull(getVariable);
@@ -459,19 +595,6 @@ public sealed class CopilotOrchestrator : IOrchestrator
             if (!string.IsNullOrEmpty(value))
             {
                 environment.TryAdd(name, value);
-            }
-        }
-
-        foreach (var name in variableNames ?? [])
-        {
-            if (name is not null && name.StartsWith("LC_", StringComparison.Ordinal))
-            {
-                var value = getVariable(name);
-
-                if (!string.IsNullOrEmpty(value))
-                {
-                    environment.TryAdd(name, value);
-                }
             }
         }
 
@@ -729,13 +852,32 @@ public sealed class CopilotOrchestrator : IOrchestrator
 
     private async Task<string> RunIsolatedCopilotSessionAsync(CopilotClientOptions clientOptions, SessionConfig sessionConfig, OrchestrationContext context, bool allowAll, CancellationToken cancellationToken)
     {
+        // A runtime that never reports the session idle or failed must not hold the request, its runtime process and its
+        // folder forever.
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(SessionTimeout);
+
+        try
+        {
+            return await RunIsolatedCopilotSessionCoreAsync(clientOptions, sessionConfig, context, allowAll, timeoutSource.Token);
+        }
+        catch (OperationCanceledException ex) when (timeoutSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The Copilot session did not finish within {SessionTimeout.TotalMinutes} minutes.", ex);
+        }
+    }
+
+    private async Task<string> RunIsolatedCopilotSessionCoreAsync(CopilotClientOptions clientOptions, SessionConfig sessionConfig, OrchestrationContext context, bool allowAll, CancellationToken cancellationToken)
+    {
         await using var client = new CopilotClient(clientOptions);
         await using var session = await client.CreateSessionAsync(sessionConfig, cancellationToken);
 
         await ApplyAllowAllPermissionsAsync(session, allowAll, cancellationToken);
 
         var responseBuilder = new StringBuilder();
-        var completionSource = new TaskCompletionSource<bool>();
+
+        // The session's events arrive on the SDK's reader; the run continues on a thread of its own, not on that reader.
+        var completionSource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         string errorMessage = null;
         using var subscription = session.On<SessionEvent>(ev =>
         {

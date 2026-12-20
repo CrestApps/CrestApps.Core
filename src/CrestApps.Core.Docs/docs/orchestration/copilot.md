@@ -100,7 +100,7 @@ An administrator can also connect a GitHub account to an AI profile: its encrypt
 
 1. The profile's token, when it has one, for every caller.
 2. Otherwise the token of the person the run acts as (`IUserAccessor.User`, the principal its tools run as), read from `ICopilotCredentialStore`. A run under a service identity (workflows, post-session processing, an API key client mapped to one) or as a visitor never uses a person's token, even one whose principal carries a signed-in user's claims: it signs in only with the profile's token.
-3. Otherwise the run is refused before the Copilot runtime starts, and the chat gets this answer: "Copilot is not signed in to GitHub for this request, so it cannot run. Connect your GitHub account to Copilot, or ask an administrator to connect a GitHub account to this AI profile." The refusal is logged at Warning and counted as a failure of type `MissingGitHubToken`.
+3. Otherwise the run is refused before any tool is loaded and before the Copilot runtime starts: no tool registry is read, no tool is created and no MCP server is named. The chat gets this answer: "Copilot is not signed in to GitHub for this request, so it cannot run. Connect your GitHub account to Copilot, or ask an administrator to connect a GitHub account to this AI profile." The answer's update carries that text as a `TextContent` and as an `ErrorContent` with the `ErrorCode` `MissingGitHubToken`, so a caller that runs Copilot without a person, such as a workflow, can tell the refusal from an answer of the model. The refusal is logged at Warning and counted as a failure of type `MissingGitHubToken`.
 
 The runtime never signs in with the GitHub login of the account the site runs as (`UseLoggedInUser` is always `false`), and no GitHub token in the site's environment reaches it (see [Isolation from the host](#isolation-from-the-host)).
 
@@ -403,7 +403,7 @@ The property is serialized as `AllowAllPermissions`, not `IsAllowAll`. A recipe,
 
 ## Execution Flow
 
-The `CopilotOrchestrator` follows this pipeline when `ExecuteStreamingAsync` is called:
+The `CopilotOrchestrator` follows this pipeline when `ExecuteStreamingAsync` is called. Before the first step, it checks that Copilot is configured and, in GitHub OAuth mode, resolves the GitHub token (see [GitHub OAuth Mode](#github-oauth-mode)): a run without one is refused there, so no tool is loaded for it.
 
 ### 1. Build Tools
 
@@ -431,7 +431,7 @@ The Copilot runtime comes with built-in tools that act on the machine it runs on
 ### 4. Configure Provider
 
 - **BYOK mode**: The provider type, base URL, and API key are set on the session config from `CopilotOptions`.
-- **OAuth mode**: The GitHub access token is the profile's, or else the stored token of the person the run acts as; a service identity or a visitor gets only the profile's. Without one, the run is refused here and the runtime never starts (see [GitHub OAuth Mode](#github-oauth-mode)).
+- **OAuth mode**: The GitHub access token is the profile's, or else the stored token of the person the run acts as; a service identity or a visitor gets only the profile's. It was resolved before the tools were loaded: without one, the run was refused then, and neither the tools nor the runtime were started (see [GitHub OAuth Mode](#github-oauth-mode)).
 
 ### 5. Describe MCP Servers
 
@@ -446,14 +446,17 @@ A `CopilotClient` and `Session` are created using the GitHub Copilot Extensions 
 Every Copilot runtime the orchestrator starts, for a session or for listing models, is kept apart from the site and from other requests:
 
 - **Server mode.** The client runs in the SDK's `CopilotClientMode.Empty` mode. Custom instructions, file hooks, custom agents, skills, plugins, config discovery, git context and the cross-session store are never loaded from the host or the organization, and the session skips embedding retrieval, whose cache a runtime shares across its sessions.
-- **A folder per request.** Each request gets a new, empty folder with a random `crestapps-copilot-*` name directly under the temporary folder, created in one step that fails if the name exists and readable only by the account the site runs as. It is the runtime's base directory (`COPILOT_HOME`) and working directory, and it is deleted afterwards (a folder that cannot be deleted is left behind and logged).
+- **A folder per request.** Each request gets a new, empty folder with a random `crestapps-copilot-*` name directly under the temporary folder, created in one step that fails if the name exists. On Linux and macOS it is created with mode 700. On Windows a new folder would inherit the temporary folder's permissions, so it gets its own access list right after it is created: inheritance is turned off and only the account the site runs as has access (full control). If that list cannot be set, the folder is deleted and the run fails. It is the runtime's base directory (`COPILOT_HOME`), working directory and temporary folder, and it is deleted afterwards, also when the run fails or is cancelled (a folder that cannot be deleted is left behind and logged).
 - **A separate process over stdio.** The runtime always runs as a child process over stdio. The `COPILOT_SDK_DEFAULT_CONNECTION=inprocess` environment variable has no effect: the in-process transport would share one runtime, one `COPILOT_HOME`, one token and the site's whole environment across the users of the site.
-- **An allow-listed environment.** The runtime process does not inherit the site's environment. It gets only these variables of the host, with their values: `PATH`, `TEMP`, `TMP`, `TMPDIR`, `LANG` and every `LC_*` variable; the Windows variables `SystemRoot`, `windir`, `SystemDrive`, `ComSpec` and `PATHEXT`; `COPILOT_CLI_PATH`; `GH_HOST`; and the proxy and certificate settings `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `no_proxy`, `ALL_PROXY`, `all_proxy`, `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` point at the request's folder. The SDK adds the token it is given and `COPILOT_HOME`. No other variable reaches the runtime, so `GITHUB_TOKEN`, `GH_TOKEN`, `COPILOT_GITHUB_TOKEN`, `NODE_OPTIONS` and the site's other secrets never do.
+- **An allow-listed environment.** The runtime process does not inherit the site's environment. It gets only these variables of the host, with their values: `PATH`; the locale and time zone `LANG`, `LANGUAGE`, `LC_ALL`, `LC_CTYPE`, `LC_COLLATE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME` and `TZ` (other `LC_*` variables, which a client can set over SSH, are left out); the Windows variables `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATHEXT`, `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`, `CommonProgramFiles`, `PROCESSOR_ARCHITECTURE`, `NUMBER_OF_PROCESSORS`, `USERNAME` and `COMPUTERNAME`; `COPILOT_CLI_PATH`; and the proxy and certificate settings `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `no_proxy`, `ALL_PROXY`, `all_proxy`, `NODE_USE_ENV_PROXY`, `NODE_USE_SYSTEM_CA`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `TEMP`, `TMP` and `TMPDIR` point at the request's folder, so what the runtime writes there is deleted with it. `HOMEDRIVE` and `HOMEPATH`, which point at the real home folder, are left out, and so is `GH_HOST`: the GitHub sign-in is made against github.com, so a `gh` CLI host setting must not send the tokens of github.com accounts to another host. The SDK adds the token it is given and `COPILOT_HOME`. No other variable reaches the runtime, so `GITHUB_TOKEN`, `GH_TOKEN`, `COPILOT_GITHUB_TOKEN`, `NODE_OPTIONS` and the site's other secrets never do.
+- **Operator settings are trusted.** The proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms, whose addresses may carry a user name and password), `COPILOT_CLI_PATH`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR` are passed to the runtime as the operator set them. They are trusted configuration of the host: whoever can set them for the site's process decides which runtime runs, which proxy sees its traffic and which certificate authorities it trusts.
 - **Only the token it is given.** `UseLoggedInUser` is always `false`, so the runtime never signs in with stored Copilot tokens or the `gh` CLI login of the account the site runs as.
 
 ### 7. Execute Streaming
 
 The session is executed and streaming updates are yielded back through the `IAsyncEnumerable<StreamingChatCompletionUpdate>` return type, matching the standard `IOrchestrator` contract.
+
+A session that the runtime has not reported idle or failed within 15 minutes of its start fails with a `TimeoutException`, which is logged, counted as a failure and answered with the generic error message, and the runtime process and the request's folder are cleaned up.
 
 ```
 ┌──────────────────────────────────────────────────┐
@@ -462,13 +465,14 @@ The session is executed and streaming updates are yielded back through the `IAsy
                │
                ▼
 ┌──────────────────────────────────────────────────┐
+│  0. Resolve the OAuth token                      │
+│     (none in OAuth mode → refused, no tool read) │
 │  1. IToolRegistry → Load offered tools           │
 │     (MCP tools only through mcp_invoke)          │
 │  2. Wrap in ServiceInjectedAIFunction            │
 │  3. Build SessionConfig (model, tools, system)   │
 │     (custom:* only; builtin:*, mcp:* excluded)   │
-│  4. Configure provider (BYOK) or OAuth token     │
-│     (no token in OAuth mode → refused)           │
+│  4. Configure provider (BYOK)                    │
 │  5. Name MCP servers in the system message       │
 │  6. Create CopilotClient + Session               │
 │  7. Execute streaming → yield updates            │

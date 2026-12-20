@@ -1,4 +1,6 @@
+using System.Security.AccessControl;
 using System.Security.Claims;
+using System.Security.Principal;
 using System.Text.Json;
 using CrestApps.Core.AI.Copilot;
 using CrestApps.Core.AI.Copilot.Handlers;
@@ -473,11 +475,10 @@ public sealed class CopilotOrchestratorSecurityTests
             ["AZURE_CLIENT_SECRET"] = "secret",
         };
 
-        var environment = CopilotOrchestrator.CreateRuntimeEnvironment("/sessions/one", name => host.GetValueOrDefault(name), host.Keys);
+        var environment = CopilotOrchestrator.CreateRuntimeEnvironment("/sessions/one", name => host.GetValueOrDefault(name));
 
         Assert.Equal("/usr/bin", environment["PATH"]);
         Assert.Equal(@"C:\Windows", environment["SystemRoot"]);
-        Assert.Equal("/tmp", environment["TEMP"]);
         Assert.Equal("en_US.UTF-8", environment["LANG"]);
         Assert.Equal("en_US.UTF-8", environment["LC_ALL"]);
         Assert.Equal("http://proxy:8080", environment["HTTPS_PROXY"]);
@@ -490,6 +491,184 @@ public sealed class CopilotOrchestratorSecurityTests
         }
 
         Assert.DoesNotContain(environment.Values, value => value.Contains("secret", StringComparison.OrdinalIgnoreCase) || value.Contains("server-token", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CreateRuntimeEnvironment_PointsTheTemporaryFoldersAtTheSessionFolder()
+    {
+        // What the runtime writes to its temporary folder is deleted with the session's folder.
+        var host = new Dictionary<string, string>
+        {
+            ["TEMP"] = @"C:\Users\site\AppData\Local\Temp",
+            ["TMP"] = @"C:\Users\site\AppData\Local\Temp",
+            ["TMPDIR"] = "/tmp",
+        };
+
+        var environment = CopilotOrchestrator.CreateRuntimeEnvironment("/sessions/one", name => host.GetValueOrDefault(name));
+
+        Assert.Equal("/sessions/one", environment["TEMP"]);
+        Assert.Equal("/sessions/one", environment["TMP"]);
+        Assert.Equal("/sessions/one", environment["TMPDIR"]);
+    }
+
+    [Fact]
+    public void CreateRuntimeEnvironment_LeavesOutGhHostAndUnknownLocaleVariables()
+    {
+        // The GitHub sign-in is made against github.com, so a gh CLI host must not receive its tokens. Only the standard
+        // locale categories pass, not any LC_ variable a client may set (for example over SSH with AcceptEnv LC_*).
+        var host = new Dictionary<string, string>
+        {
+            ["GH_HOST"] = "github.example.com",
+            ["LC_ALL"] = "en_US.UTF-8",
+            ["LC_TIME"] = "en_GB.UTF-8",
+            ["LC_SECRET"] = "secret",
+            ["LC_TERMINAL"] = "iTerm2",
+            ["HOMEDRIVE"] = "C:",
+            ["HOMEPATH"] = @"\Users\site",
+        };
+
+        var environment = CopilotOrchestrator.CreateRuntimeEnvironment("/sessions/one", name => host.GetValueOrDefault(name));
+
+        Assert.Equal("en_US.UTF-8", environment["LC_ALL"]);
+        Assert.Equal("en_GB.UTF-8", environment["LC_TIME"]);
+
+        foreach (var name in new[] { "GH_HOST", "LC_SECRET", "LC_TERMINAL", "HOMEDRIVE", "HOMEPATH" })
+        {
+            Assert.False(environment.ContainsKey(name), name);
+        }
+    }
+
+    [Fact]
+    public void CreateRuntimeEnvironment_KeepsTheTimeZoneLanguageSystemCertificatesAndWindowsFolders()
+    {
+        var host = new Dictionary<string, string>
+        {
+            ["TZ"] = "America/Los_Angeles",
+            ["LANGUAGE"] = "en_US:en",
+            ["NODE_USE_SYSTEM_CA"] = "1",
+            ["ProgramData"] = @"C:\ProgramData",
+            ["ProgramFiles"] = @"C:\Program Files",
+            ["ProgramFiles(x86)"] = @"C:\Program Files (x86)",
+            ["CommonProgramFiles"] = @"C:\Program Files\Common Files",
+            ["PROCESSOR_ARCHITECTURE"] = "AMD64",
+            ["NUMBER_OF_PROCESSORS"] = "8",
+            ["USERNAME"] = "site",
+            ["COMPUTERNAME"] = "WEB01",
+        };
+
+        var environment = CopilotOrchestrator.CreateRuntimeEnvironment("/sessions/one", name => host.GetValueOrDefault(name));
+
+        foreach (var (name, value) in host)
+        {
+            Assert.Equal(value, environment.GetValueOrDefault(name));
+        }
+    }
+
+    [Fact]
+    public async Task RunCopilotSession_DeletesTheSessionFolderWhenTheRunIsCancelled()
+    {
+        var clientOptions = new CopilotClientOptions { GitHubToken = "user-token" };
+        var sessionConfig = CopilotOrchestrator.CreateSessionConfig([], new CopilotSessionMetadata(), logger: null);
+
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateOrchestrator().RunCopilotSessionAsync(
+            clientOptions,
+            sessionConfig,
+            new OrchestrationContext { UserMessage = "hello" },
+            allowAll: false,
+            cancellation.Token));
+
+        Assert.False(string.IsNullOrEmpty(sessionConfig.WorkingDirectory));
+        Assert.False(Directory.Exists(sessionConfig.WorkingDirectory));
+    }
+
+    [Fact]
+    public void CreateSessionDirectory_OnWindows_GrantsAccessOnlyToTheCurrentUserWithoutInheritance()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "The access list of a folder is a Windows feature.");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var directory = CopilotOrchestrator.CreateSessionDirectory();
+
+        try
+        {
+            var security = new DirectoryInfo(directory).GetAccessControl();
+            var rules = security
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .ToList();
+
+            using var identity = WindowsIdentity.GetCurrent();
+
+            // Nothing comes from the temporary folder's access list: only the account the site runs as may open it.
+            Assert.True(security.AreAccessRulesProtected);
+            var rule = Assert.Single(rules);
+            Assert.False(rule.IsInherited);
+            Assert.Equal(identity.User, rule.IdentityReference);
+            Assert.Equal(AccessControlType.Allow, rule.AccessControlType);
+            Assert.Equal(FileSystemRights.FullControl, rule.FileSystemRights & FileSystemRights.FullControl);
+        }
+        finally
+        {
+            CopilotOrchestrator.DeleteSessionDirectory(directory, logger: null);
+        }
+
+        Assert.False(Directory.Exists(directory));
+    }
+
+    [Fact]
+    public async Task ExecuteStreaming_InGitHubOAuthModeWithoutAToken_RefusesBeforeLoadingAnyTool()
+    {
+        // A refused run reads no tool registry, so it creates no tool and names no MCP server.
+        var toolRegistry = new Mock<IToolRegistry>(MockBehavior.Strict);
+        var toolMaterializer = new Mock<IToolMaterializer>(MockBehavior.Strict);
+        var services = CreateServicesWithHttpUser(out _);
+        var orchestrator = new CopilotOrchestrator(
+            toolRegistry.Object,
+            toolMaterializer.Object,
+            oauthService: null,
+            new Mock<ICopilotCredentialStore>().Object,
+            ConfiguredGitHubOAuth(),
+            new EphemeralDataProtectionProvider(),
+            NullLogger<CopilotOrchestrator>.Instance);
+        var context = new OrchestrationContext
+        {
+            UserMessage = "hello",
+            CompletionContext = new AICompletionContext { McpConnectionIds = ["mcp-1"] },
+            ServiceProvider = services,
+        };
+
+        var updates = new List<ChatResponseUpdate>();
+
+        await foreach (var update in orchestrator.ExecuteStreamingAsync(context, TestContext.Current.CancellationToken))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Contains("not signed in to GitHub", Assert.Single(updates).Text, StringComparison.Ordinal);
+        toolRegistry.VerifyNoOtherCalls();
+        toolMaterializer.VerifyNoOtherCalls();
+        Assert.Null(context.CompletionContext.ToolNames);
+    }
+
+    [Fact]
+    public async Task ExecuteStreaming_InGitHubOAuthModeWithoutAToken_MarksTheRefusalAsAnError()
+    {
+        // A workflow or another run without a person can tell the refusal from an answer of the model.
+        var services = CreateServicesWithHttpUser(out _);
+
+        var updates = await RunAsync(CreateOrchestrator(new Mock<ICopilotCredentialStore>().Object, new EphemeralDataProtectionProvider(), ConfiguredGitHubOAuth()), services);
+
+        var update = Assert.Single(updates);
+        var error = Assert.Single(update.Contents.OfType<ErrorContent>());
+        Assert.Equal("MissingGitHubToken", error.ErrorCode);
+        Assert.Contains("not signed in to GitHub", update.Text, StringComparison.Ordinal);
     }
 
     [Fact]
