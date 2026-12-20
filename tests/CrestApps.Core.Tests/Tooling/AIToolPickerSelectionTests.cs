@@ -2,6 +2,11 @@ using System.Security.Claims;
 using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Moq;
 
 namespace CrestApps.Core.Tests.Tooling;
 
@@ -45,7 +50,7 @@ public sealed class AIToolPickerSelectionTests
             CreateUser(),
             savedToolNames: ["admin-tool", "user-tool"],
             postedToolNames: ["other-user-tool", "denied-tool", "made-up-tool", "hidden-tool"],
-            TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["admin-tool", "other-user-tool"], result);
     }
@@ -65,7 +70,7 @@ public sealed class AIToolPickerSelectionTests
             CreateUser(),
             savedToolNames: ["earlier-admin-tool"],
             postedToolNames: ["earlier-renamed-tool"],
-            TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["admin-tool", "renamed-tool"], result);
     }
@@ -82,16 +87,43 @@ public sealed class AIToolPickerSelectionTests
             CreateUser(),
             savedToolNames: ["admin-tool"],
             postedToolNames: ["user-tool"],
-            TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["admin-tool"], result);
+    }
+
+    /// <summary>
+    /// Verifies that a missing evaluator, which makes every posted tool unpickable, is logged once per call as a warning.
+    /// </summary>
+    [Fact]
+    public async Task ApplyToolNamesAsync_WithoutAnEvaluator_LogsAWarningOnce()
+    {
+        var logger = new Mock<ILogger>();
+
+        await AIToolPickerSelection.ApplyToolNamesAsync(
+            CreateTools(),
+            accessEvaluator: null,
+            CreateUser(),
+            savedToolNames: ["admin-tool"],
+            postedToolNames: ["user-tool", "other-user-tool"],
+            logger.Object,
+            TestContext.Current.CancellationToken);
+
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((state, _) => state.ToString().Contains(nameof(IAIToolAccessEvaluator))),
+                It.IsAny<Exception>(),
+                It.IsAny<Func<It.IsAnyType, Exception, string>>()),
+            Times.Once);
     }
 
     /// <summary>
     /// Verifies that a crafted agent name, or one the pickers do not list, is never added, and that a saved one is kept.
     /// </summary>
     [Fact]
-    public void ApplyAgentNames_AddsOnlyUserSelectableAgents_AndKeepsTheSavedOthers()
+    public async Task ApplyAgentNamesAsync_AddsOnlyUserSelectableAgents_AndKeepsTheSavedOthers()
     {
         AIProfile[] agents =
         [
@@ -101,12 +133,42 @@ public sealed class AIToolPickerSelectionTests
             CreateAgent("always-agent", availability: AgentAvailability.AlwaysAvailable),
         ];
 
-        var result = AIToolPickerSelection.ApplyAgentNames(
+        using var services = CreateAgentServices(new AgentGate());
+
+        var result = await AIToolPickerSelection.ApplyAgentNamesAsync(
+            services,
             agents,
             savedAgentNames: ["system-agent", "selectable-agent"],
-            postedAgentNames: ["OTHER-SELECTABLE-AGENT", "always-agent", "made-up-agent"]);
+            postedAgentNames: ["OTHER-SELECTABLE-AGENT", "always-agent", "made-up-agent"],
+            TestContext.Current.CancellationToken);
 
         Assert.Equal(["system-agent", "OTHER-SELECTABLE-AGENT"], result);
+    }
+
+    /// <summary>
+    /// Verifies that a user-selectable agent the access gate does not offer to the caller is never added, even when it
+    /// is posted, and that the same agent saved by someone with more access is kept on the caller's save.
+    /// </summary>
+    [Fact]
+    public async Task ApplyAgentNamesAsync_NeverAddsAnAgentTheCallerMayNotAccess_AndKeepsASavedOne()
+    {
+        AIProfile[] agents =
+        [
+            CreateAgent("selectable-agent"),
+            CreateAgent("restricted-agent"),
+            CreateAgent("other-restricted-agent"),
+        ];
+
+        using var services = CreateAgentServices(new AgentGate("restricted-agent", "other-restricted-agent"));
+
+        var result = await AIToolPickerSelection.ApplyAgentNamesAsync(
+            services,
+            agents,
+            savedAgentNames: ["other-restricted-agent"],
+            postedAgentNames: ["selectable-agent", "restricted-agent"],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["other-restricted-agent", "selectable-agent"], result);
     }
 
     /// <summary>
@@ -177,6 +239,42 @@ public sealed class AIToolPickerSelectionTests
         });
 
         return profile;
+    }
+
+    private static ServiceProvider CreateAgentServices(IAIToolAccessGate gate)
+    {
+        return new ServiceCollection()
+            .AddSingleton(gate)
+            .AddSingleton<IUserAccessor>(new Caller { User = CreateUser() })
+            .BuildServiceProvider();
+    }
+
+    /// <summary>
+    /// Offers every agent except the named ones.
+    /// </summary>
+    private sealed class AgentGate : IAIToolAccessGate
+    {
+        private readonly HashSet<string> _refused;
+
+        public AgentGate(params string[] refused)
+        {
+            _refused = new HashSet<string>(refused, StringComparer.OrdinalIgnoreCase);
+        }
+
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(!_refused.Contains(tool.Name));
+        }
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(_refused.Contains(tool.Name) ? AIToolAccessDecision.Refuse() : AIToolAccessDecision.Allow());
+        }
+    }
+
+    private sealed class Caller : IUserAccessor
+    {
+        public ClaimsPrincipal User { get; set; }
     }
 
     /// <summary>

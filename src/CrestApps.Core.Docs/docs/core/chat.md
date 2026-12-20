@@ -268,8 +268,8 @@ does not show it. The access gate still decides each offer and call when the int
 
 | Method | What the user may pick |
 | --- | --- |
-| `ApplyToolNamesAsync` | A registered, selectable tool that `IAIToolAccessEvaluator` lets the user pick, by its name or an alias that carries access. Names saved or posted under an alias are stored under the tool's current name. Without an evaluator, no tool is pickable: the saved tools are kept and none is added |
-| `ApplyAgentNames` | A user-selectable agent (`IsUserSelectableAgent()`), the agents the pickers list |
+| `ApplyToolNamesAsync` | A registered, selectable tool that `IAIToolAccessEvaluator` lets the user pick, by its name or an alias that carries access. Names saved or posted under an alias are stored under the tool's current name. Without an evaluator, no tool is pickable: the saved tools are kept, none is added, and a warning is written to the `logger` given |
+| `ApplyAgentNamesAsync` | A user-selectable agent (`IsUserSelectableAgent()`), the agents the pickers list, that the access gate offers to the caller of the request (`IServiceProvider.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(agent))`, the caller being the principal of `IUserAccessor`). Whether the agent's own tools are offered does not matter. A host that runs it outside an HTTP request, such as a Blazor circuit event, begins an `IUserAccessor` scope for the signed-in user first |
 | `ApplyConnectionIdsAsync` | A connection every `IAIConnectionSelectionFilter` of its kind keeps; none when no filter handles the kind |
 | `Apply` | Whatever the given `isPickable` function accepts, for a picker of your own |
 

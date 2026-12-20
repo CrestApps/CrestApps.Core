@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
+using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.AI.Tooling;
 
@@ -74,11 +75,15 @@ public static class AIToolPickerSelection
     /// <param name="toolDefinitions">The registered tools.</param>
     /// <param name="accessEvaluator">
     /// The evaluator of what the user may pick, or <see langword="null"/> when the host registers none: then no tool is
-    /// pickable, and the saved tools are kept as they are.
+    /// pickable, the saved tools are kept as they are, and a warning is logged.
     /// </param>
     /// <param name="user">The user who posted the selection, or <see langword="null"/> for a visitor.</param>
     /// <param name="savedToolNames">The tools saved before the post, or <see langword="null"/> for none.</param>
     /// <param name="postedToolNames">The tools the user posted, or <see langword="null"/> for none.</param>
+    /// <param name="logger">
+    /// The logger that records, once per call, that no tool could be picked because the host registers no evaluator, or
+    /// <see langword="null"/>.
+    /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The tool names to save.</returns>
     public static async Task<string[]> ApplyToolNamesAsync(
@@ -87,6 +92,7 @@ public static class AIToolPickerSelection
         ClaimsPrincipal user,
         IEnumerable<string> savedToolNames,
         IEnumerable<string> postedToolNames,
+        ILogger logger = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(toolDefinitions);
@@ -95,7 +101,13 @@ public static class AIToolPickerSelection
         var posted = toolDefinitions.ResolveToolNames(postedToolNames ?? []);
         var pickable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (accessEvaluator is not null)
+        if (accessEvaluator is null)
+        {
+            // Failing closed is right, but a picker that silently saves nothing a user ticks looks broken, so the
+            // missing registration is made visible.
+            logger?.LogWarning("No IAIToolAccessEvaluator is registered, so no tool can be picked: the saved tools are kept and none of the posted tools is added.");
+        }
+        else
         {
             foreach (var toolName in saved.Concat(posted).Distinct(StringComparer.OrdinalIgnoreCase))
             {
@@ -115,22 +127,41 @@ public static class AIToolPickerSelection
 
     /// <summary>
     /// Applies a posted selection of agents to a saved one. An agent is pickable when it is one of
-    /// <paramref name="agents"/> and is user-selectable (<see cref="AIAgentProfileExtensions.IsUserSelectableAgent"/>):
-    /// the agents the pickers list.
+    /// <paramref name="agents"/>, is user-selectable (<see cref="AIAgentProfileExtensions.IsUserSelectableAgent"/>), the
+    /// agents the pickers list, and the <see cref="IAIToolAccessGate"/> offers it to the caller of the request
+    /// (<see cref="AIToolAccessSubject.ForAgentProfile"/>): its own access rule decides. Whether the agent's tools are
+    /// offered does not matter here.
     /// </summary>
+    /// <param name="services">
+    /// The services of the request, whose <see cref="Security.IUserAccessor"/> names the caller. Without services or a gate,
+    /// only an agent every caller may use is pickable.
+    /// </param>
     /// <param name="agents">The agent profiles.</param>
     /// <param name="savedAgentNames">The agents saved before the post, or <see langword="null"/> for none.</param>
     /// <param name="postedAgentNames">The agents the user posted, or <see langword="null"/> for none.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The agent names to save.</returns>
-    public static string[] ApplyAgentNames(
+    public static async Task<string[]> ApplyAgentNamesAsync(
+        IServiceProvider services,
         IEnumerable<AIProfile> agents,
         IEnumerable<string> savedAgentNames,
-        IEnumerable<string> postedAgentNames)
+        IEnumerable<string> postedAgentNames,
+        CancellationToken cancellationToken = default)
     {
-        var pickable = (agents ?? [])
-            .Where(agent => agent.IsUserSelectableAgent() && !string.IsNullOrWhiteSpace(agent.Name))
-            .Select(agent => agent.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var pickable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var agent in agents ?? [])
+        {
+            if (agent is null || string.IsNullOrWhiteSpace(agent.Name) || !agent.IsUserSelectableAgent() || pickable.Contains(agent.Name))
+            {
+                continue;
+            }
+
+            if (await services.IsAIToolOfferedAsync(AIToolAccessSubject.ForAgentProfile(agent), cancellationToken))
+            {
+                pickable.Add(agent.Name);
+            }
+        }
 
         return Apply(savedAgentNames, postedAgentNames, pickable.Contains, StringComparer.OrdinalIgnoreCase);
     }

@@ -79,6 +79,7 @@ public sealed class ChatInteractionHubTests
             .AddSingleton<IChatInteractionSettingsHandler>(new PromptTemplateChatInteractionSettingsHandler())
             .AddSingleton(profileManagerMock.Object)
             .AddSingleton(CreateAllowingEvaluator())
+            .AddSingleton(CreateOfferingGate())
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions))
             .BuildServiceProvider();
 
@@ -167,6 +168,7 @@ public sealed class ChatInteractionHubTests
             .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
             .AddSingleton(profileManagerMock.Object)
             .AddSingleton(CreateAllowingEvaluator())
+            .AddSingleton(CreateOfferingGate())
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions))
             .BuildServiceProvider();
 
@@ -304,6 +306,7 @@ public sealed class ChatInteractionHubTests
                 BuildAgent("selectable-agent", "Selectable Agent"),
                 BuildAgent("other-agent", "Other Agent"),
                 BuildAgent("system-agent", "System Agent", isSystem: true),
+                BuildAgent("restricted-agent", "Restricted Agent"),
             ]);
 
         var evaluator = new Mock<IAIToolAccessEvaluator>();
@@ -331,7 +334,10 @@ public sealed class ChatInteractionHubTests
             .AddSingleton(evaluator.Object)
             .AddSingleton(mcpStore)
             .AddSingleton(a2aStore)
-            .AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>()
+
+            // The real gate decides the connections; agents are offered except the one the lower user may not access.
+            .AddScoped<DefaultAIToolAccessGate>()
+            .AddScoped<IAIToolAccessGate>(provider => new AgentRefusingGate(provider.GetRequiredService<DefaultAIToolAccessGate>(), "restricted-agent"))
             .AddScoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>()
             .AddScoped<IAIConnectionSelectionFilter, A2AConnectionSelectionFilter>()
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions));
@@ -355,11 +361,12 @@ public sealed class ChatInteractionHubTests
         };
 
         // The lower user's pickers show neither the administrator's tool nor the administrator's connections; the user
-        // unticks "user-tool" and "selectable-agent", picks others, and posts names they may not pick.
+        // unticks "user-tool" and "selectable-agent", picks others, and posts names they may not pick, among them a
+        // user-selectable agent the access gate does not offer them.
         using var json = JsonDocument.Parse("""
             {
               "toolNames":["other-user-tool","made-up-tool"],
-              "agentNames":["other-agent","made-up-agent"],
+              "agentNames":["other-agent","made-up-agent","restricted-agent"],
               "mcpConnectionIds":["mcp-user","mcp-made-up"],
               "a2aConnectionIds":["a2a-made-up"]
             }
@@ -1161,6 +1168,43 @@ public sealed class ChatInteractionHubTests
     private static CitationReferenceCollector CreateCitationCollector()
     {
         return new(new CompositeAIReferenceLinkResolver(new ServiceCollection().BuildServiceProvider()));
+    }
+
+    /// <summary>
+    /// Creates an access gate that offers every tool and agent to the caller, except the named ones.
+    /// </summary>
+    /// <param name="refused">The names of the tools and agents the gate does not offer.</param>
+    /// <returns>The gate.</returns>
+    /// <summary>
+    /// Offers every agent except the refused ones, and decides everything else as the gate it wraps does.
+    /// </summary>
+    private sealed class AgentRefusingGate : IAIToolAccessGate
+    {
+        private readonly IAIToolAccessGate _inner;
+        private readonly string[] _refusedAgents;
+
+        public AgentRefusingGate(IAIToolAccessGate inner, params string[] refusedAgents)
+        {
+            _inner = inner;
+            _refusedAgents = refusedAgents;
+        }
+
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+            => tool.Type == AIToolAccessSubjectType.AgentProfile
+                ? ValueTask.FromResult(!_refusedAgents.Contains(tool.Name, StringComparer.OrdinalIgnoreCase))
+                : _inner.CanOfferAsync(tool, caller, cancellationToken);
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+            => _inner.CanCallAsync(tool, caller, arguments, cancellationToken);
+    }
+
+    private static IAIToolAccessGate CreateOfferingGate(params string[] refused)
+    {
+        var gate = new Mock<IAIToolAccessGate>();
+        gate.Setup(g => g.CanOfferAsync(It.IsAny<AIToolAccessSubject>(), It.IsAny<AIToolCaller>(), It.IsAny<CancellationToken>()))
+            .Returns((AIToolAccessSubject subject, AIToolCaller _, CancellationToken _) => ValueTask.FromResult(!refused.Contains(subject.Name, StringComparer.OrdinalIgnoreCase)));
+
+        return gate.Object;
     }
 
     private static IAIToolAccessEvaluator CreateAllowingEvaluator()

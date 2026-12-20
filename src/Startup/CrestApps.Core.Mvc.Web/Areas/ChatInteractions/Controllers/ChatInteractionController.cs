@@ -34,6 +34,7 @@ using CrestApps.Core.Templates.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.Mvc.Web.Areas.ChatInteractions.Controllers;
@@ -843,6 +844,7 @@ public sealed class ChatInteractionController : Controller
             User,
             savedToolNames: null,
             selectedNames,
+            HttpContext.RequestServices.GetService<ILogger<ChatInteractionController>>(),
             HttpContext.RequestAborted)];
     }
 
@@ -863,7 +865,12 @@ public sealed class ChatInteractionController : Controller
     {
         var agentProfiles = await _profileManager.GetAsync(AIProfileType.Agent);
 
-        return [.. AIToolPickerSelection.ApplyAgentNames(agentProfiles, savedAgentNames: null, selectedNames)];
+        return [.. await AIToolPickerSelection.ApplyAgentNamesAsync(
+            HttpContext.RequestServices,
+            agentProfiles,
+            savedAgentNames: null,
+            selectedNames,
+            HttpContext.RequestAborted)];
     }
 
     private async Task UploadDocumentsAsync(ChatInteraction interaction, List<IFormFile> files)

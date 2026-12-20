@@ -569,20 +569,25 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             .GetRequiredService<IOptions<AIToolDefinitionOptions>>()
             .Value;
 
-        // Without an evaluator no tool is pickable: the saved tools are kept and none is added.
+        // Without an evaluator no tool is pickable: the saved tools are kept, none is added, and a warning is logged.
         interaction.ToolNames = [.. await AIToolPickerSelection.ApplyToolNamesAsync(
             toolDefinitions,
             services.GetService<IAIToolAccessEvaluator>(),
             user,
             savedSelection.ToolNames,
             JsonHelper.GetStringArray(settings, "toolNames"),
+            services.GetService<ILoggerFactory>()?.CreateLogger<ChatInteractionHubBase>(),
             cancellationToken)];
 
+        // An agent is pickable when it is user-selectable and the access gate offers it to the caller the hub assigned
+        // to the IUserAccessor.
         var allAgents = await services.GetRequiredService<IAIProfileManager>().GetAsync(AIProfileType.Agent, cancellationToken);
-        interaction.AgentNames = [.. AIToolPickerSelection.ApplyAgentNames(
+        interaction.AgentNames = [.. await AIToolPickerSelection.ApplyAgentNamesAsync(
+            services,
             allAgents,
             savedSelection.AgentNames,
-            JsonHelper.GetStringArray(settings, "agentNames"))];
+            JsonHelper.GetStringArray(settings, "agentNames"),
+            cancellationToken)];
 
         // Only connections that exist, that this user may use and that the host's filters let this user select can be
         // added (the MCP and A2A filters ask the access gate).

@@ -17,8 +17,10 @@
 @using CrestApps.Core.AI.Tooling
 @using CrestApps.Core.Blazor.Web.ViewModels
 @using CrestApps.Core.Infrastructure.Indexing
+@using CrestApps.Core.Security
 @using CrestApps.Core.Services
 @using CrestApps.Core.Templates.Services
+@using Microsoft.Extensions.Logging
 @using Microsoft.Extensions.Options
 @inject IOptions<ChatDocumentsOptions> ChatDocumentOptions
 @inject ICatalogManager<ChatInteraction> InteractionManager
@@ -43,6 +45,9 @@
 @inject IOptionsMonitor<CopilotOptions> CopilotOptionsAccessor
 @inject ISearchIndexProfileStore IndexProfileStore
 @inject IAIDeploymentManager DeploymentManager
+@inject IServiceProvider Services
+@inject IUserAccessor UserAccessor
+@inject ILogger<Create> Logger
 
 <PageTitle>New Chat Interaction - Blazor AI Integration Sample</PageTitle>
 
@@ -739,12 +744,21 @@
             ToolAccessEvaluator,
             authState.User,
             savedToolNames: null,
-            _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name))];
+            _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name),
+            Logger)];
         _model.SelectedToolInstanceNames = _model.AvailableToolInstances.Where(i => i.IsSelected).Select(i => i.Name).ToArray();
-        interaction.AgentNames = [.. AIToolPickerSelection.ApplyAgentNames(
-            await ProfileManager.GetAsync(AIProfileType.Agent),
-            savedAgentNames: null,
-            _model.AvailableAgents.Where(a => a.IsSelected).Select(a => a.Name))];
+
+        // A circuit event has no HTTP request, so the access gate is told the signed-in user through a scope.
+        var agentProfiles = await ProfileManager.GetAsync(AIProfileType.Agent);
+
+        using (UserAccessor.BeginScope(authState.User))
+        {
+            interaction.AgentNames = [.. await AIToolPickerSelection.ApplyAgentNamesAsync(
+                Services,
+                agentProfiles,
+                savedAgentNames: null,
+                _model.AvailableAgents.Where(a => a.IsSelected).Select(a => a.Name))];
+        }
         interaction.CreatedUtc = DateTime.UtcNow;
 
         interaction.Alter<AIToolInstanceMetadata>(metadata =>
