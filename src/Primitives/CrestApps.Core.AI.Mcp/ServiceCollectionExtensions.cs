@@ -43,7 +43,6 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<IMcpServerMetadataCacheProvider, DefaultMcpServerMetadataProvider>();
         services.TryAddScoped<IMcpCapabilityResolver, DefaultMcpCapabilityResolver>();
         services.TryAddScoped<IMcpToolPinService, DefaultMcpToolPinService>();
-        services.TryAddSingleton<McpUnsavedToolPins>();
 
         services.AddOptions<McpCapabilityResolverOptions>();
         services.AddOptions<McpMetadataCacheOptions>();

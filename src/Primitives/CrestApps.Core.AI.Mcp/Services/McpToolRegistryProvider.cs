@@ -83,8 +83,9 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
         {
             // A profile's connections reach here without the selection filter an interaction's go through. A caller who
             // may use none of a connection's tools must not make the application call its server with the connection's
-            // stored credentials, nor keep its first listing in memory: the connection is skipped before its server is
-            // asked. Each tool is still offered only when the gate offers it.
+            // stored credentials: the connection is skipped before its server is asked. A caller offered one tool through
+            // a per-tool rule keeps the connection, and then only that tool is offered: each tool is still offered only
+            // when the gate offers it.
             if (!await McpConnectionAccess.CanUseAsync(_accessGate, connection, caller, cancellationToken))
             {
                 continue;

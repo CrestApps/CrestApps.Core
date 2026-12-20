@@ -24,10 +24,4 @@ public enum McpToolPinState
     /// The tool was accepted but the remote server no longer lists it.
     /// </summary>
     Removed,
-
-    /// <summary>
-    /// The tool matches the first listing of a connection that has no stored pins, kept in memory from that listing and
-    /// not stored: it is offered, but nobody accepted it, so a review counts it as pending. Accepting it stores it.
-    /// </summary>
-    Unsaved,
 }

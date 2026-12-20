@@ -246,8 +246,8 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// Remote tools that share a name are counted among the offered ones only, so a remote server cannot knock out a tool
     /// the caller is offered by publishing a tool of the same name that the caller is not offered. Of those, an MCP tool
     /// wins over an A2A skill: MCP tools are pinned (one is offered only while its name, description and input schema are
-    /// unchanged from the listing it was pinned from, whether an administrator accepted that listing or it is a legacy
-    /// connection's first listing kept in memory), while an agent's skills are not pinned and may change at any time. Two MCP tools, or two A2A skills, of one name are all dropped,
+    /// unchanged from what an administrator accepted), while an agent's skills are not pinned and may change at any time.
+    /// Two MCP tools, or two A2A skills, of one name are all dropped,
     /// and an A2A skill is dropped whenever an MCP tool of its name is offered, even when that tool is dropped too. A
     /// client tool may not take the name of any remote tool of the request, offered or not.
     /// </remarks>

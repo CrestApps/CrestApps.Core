@@ -10,12 +10,10 @@ public interface IMcpToolPinService
 {
     /// <summary>
     /// Gets the remote tools of a connection that may be offered: those whose name, description and input schema match
-    /// the accepted ones. A connection created since tools were pinned offers none until an administrator accepts them.
-    /// Only a connection stored before that (it has no <see cref="McpConnectionToolPins"/> at all) has the tools of the
-    /// first successful listing this process sees kept in memory as its accepted tools, with a warning in the log, until
-    /// an administrator accepts them; where nothing shared keeps that listing between requests, such a connection offers
-    /// no tools. A listing with more than <see cref="Services.DefaultMcpToolPinService.MaxToolsPerListing"/> tools
-    /// offers none. It never writes the connection.
+    /// the accepted ones. A connection whose tools nobody accepted yet offers none, whether it was created since tools
+    /// were pinned or stored before (it has no <see cref="McpConnectionToolPins"/> at all): its first listing is never
+    /// trusted. A listing with more than <see cref="Services.DefaultMcpToolPinService.MaxToolsPerListing"/> tools offers
+    /// none. It never writes the connection.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="capabilities">What the remote server lists now.</param>
@@ -25,8 +23,7 @@ public interface IMcpToolPinService
 
     /// <summary>
     /// Compares what the remote server lists now with the accepted tools, for the administrator to review. For a
-    /// connection without stored pins, a tool that matches the first listing kept in memory is
-    /// <see cref="McpToolPinState.Unsaved"/>, not <see cref="McpToolPinState.Accepted"/>: nobody accepted it yet.
+    /// connection without stored pins every listed tool is <see cref="McpToolPinState.New"/>.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="capabilities">What the remote server lists now.</param>
@@ -35,8 +32,7 @@ public interface IMcpToolPinService
 
     /// <summary>
     /// Accepts the changes an administrator reviewed, by the hashes they were shown, and saves the connection. A
-    /// <see cref="McpToolPinState.Removed"/> change unpins its tool. The stored pins of tools not named are kept; the first
-    /// listing kept in memory for a connection without stored pins is never stored, so only the accepted tools are.
+    /// <see cref="McpToolPinState.Removed"/> change unpins its tool. The stored pins of tools not named are kept.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="changes">The changes the administrator accepted, as <see cref="GetChanges"/> gave them.</param>
@@ -46,7 +42,7 @@ public interface IMcpToolPinService
 
     /// <summary>
     /// Accepts the given remote tools, as they are now, and saves the connection. The stored pins of tools not named are
-    /// kept; the first listing kept in memory for a connection without stored pins is never stored.
+    /// kept.
     /// An editor that shows the tools when the administrator saves a connection calls it with the tools it showed.
     /// </summary>
     /// <param name="connection">The connection.</param>

@@ -285,13 +285,18 @@ public sealed class McpInvokeFunctionTests
     }
 
     [Fact]
-    public async Task Invoke_NeverWritesTheConnection_WhenItHasNoPins()
+    public async Task Invoke_OfAConnectionWhoseToolsNobodyAccepted_IsNotAvailable_AndNeverWritesTheConnection()
     {
         using var services = CreateInvocationServices(out var connection, out var store, "search");
+
+        // A connection stored before tools were pinned: it has no pins at all, and its first listing is not trusted.
+        connection.Properties.Remove(nameof(McpConnectionToolPins));
+        Assert.False(connection.Has<McpConnectionToolPins>());
+
         var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
         offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
 
-        await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+        AssertNotAvailable(await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken));
 
         store.Verify(catalog => catalog.UpdateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.False(connection.Has<McpConnectionToolPins>());
@@ -334,7 +339,15 @@ public sealed class McpInvokeFunctionTests
 
     private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, JsonElement? inputSchema, params string[] toolNames)
     {
+        var listed = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches.", InputSchema = inputSchema }).ToList();
+
+        // The tools are accepted on the connection, as an administrator does on its tools page: a connection whose tools
+        // nobody accepted offers none.
         var storedConnection = new McpConnection { ItemId = SelectedConnection };
+        storedConnection.Put(new McpConnectionToolPins
+        {
+            Tools = listed.ToDictionary(tool => tool.Name, McpToolPinning.ComputeHash, StringComparer.OrdinalIgnoreCase),
+        });
         connection = storedConnection;
 
         var store = new Mock<ISourceCatalog<McpConnection>>();
@@ -348,7 +361,7 @@ public sealed class McpInvokeFunctionTests
             .ReturnsAsync(new McpServerCapabilities
             {
                 IsHealthy = true,
-                Tools = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches.", InputSchema = inputSchema }).ToList(),
+                Tools = listed,
             });
 
         var services = new ServiceCollection();
@@ -359,8 +372,6 @@ public sealed class McpInvokeFunctionTests
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
 
-        // The cache AddCoreAIMcpClient() registers, which keeps the first listing of a connection without stored pins.
-        services.AddSingleton<CrestApps.Core.AI.Mcp.Services.McpUnsavedToolPins>();
         services.AddSingleton<McpService>();
         services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));
 

@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using CrestApps.Core.AI.Mcp.Models;
-using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Handlers;
 using CrestApps.Core.Models;
@@ -9,43 +8,15 @@ using Microsoft.Extensions.Localization;
 namespace CrestApps.Core.AI.Mcp.Handlers;
 
 /// <summary>
-/// Checks the access rules of an MCP connection on every save, marks a connection created from now on as one whose tools
-/// an administrator accepts before they are offered, and forgets the first listing kept in memory for a connection once
-/// it is deleted. A save that stores accepted tools does not forget it: the save may still be rolled back, and the stored
-/// pins win over it anyway. The pin service forgets it the first time it reads the connection with stored pins.
+/// Checks the access rules of an MCP connection on every save.
 /// </summary>
 internal sealed class McpConnectionAccessCatalogHandler : CatalogEntryHandlerBase<McpConnection>
 {
-    private readonly McpUnsavedToolPins _unsavedPins;
-
     internal readonly IStringLocalizer S;
 
-    public McpConnectionAccessCatalogHandler(
-        IStringLocalizer<McpConnectionAccessCatalogHandler> stringLocalizer,
-        McpUnsavedToolPins unsavedPins = null)
+    public McpConnectionAccessCatalogHandler(IStringLocalizer<McpConnectionAccessCatalogHandler> stringLocalizer)
     {
         S = stringLocalizer;
-        _unsavedPins = unsavedPins;
-    }
-
-    public override Task CreatingAsync(CreatingContext<McpConnection> context, CancellationToken cancellationToken = default)
-    {
-        // A connection created now starts with an empty set of accepted tools, so none is offered until an
-        // administrator accepts what they saw. Only a connection stored before tools were pinned has no set at all,
-        // and only that one pins its tools on its first listing.
-        if (!context.Model.TryGet<McpConnectionToolPins>(out _))
-        {
-            context.Model.Put(new McpConnectionToolPins());
-        }
-
-        return Task.CompletedTask;
-    }
-
-    public override Task DeletedAsync(DeletedContext<McpConnection> context, CancellationToken cancellationToken = default)
-    {
-        _unsavedPins?.Remove(context.Model.ItemId);
-
-        return Task.CompletedTask;
     }
 
     public override Task ValidatingAsync(ValidatingContext<McpConnection> context, CancellationToken cancellationToken = default)
