@@ -129,6 +129,9 @@ public sealed class CopilotOptions
     public string WireApi { get; set; } = "completions";
     public string DefaultModel { get; set; }
     public string AzureApiVersion { get; set; }
+
+    // How long a session may run (default 15 minutes, at most one day)
+    public TimeSpan SessionTimeout { get; set; } = TimeSpan.FromMinutes(15);
 }
 ```
 
@@ -456,7 +459,7 @@ Every Copilot runtime the orchestrator starts, for a session or for listing mode
 
 The session is executed and streaming updates are yielded back through the `IAsyncEnumerable<StreamingChatCompletionUpdate>` return type, matching the standard `IOrchestrator` contract.
 
-A session that the runtime has not reported idle or failed within 15 minutes of its start fails with a `TimeoutException`, which is logged, counted as a failure and answered with the generic error message, and the runtime process and the request's folder are cleaned up.
+A session that the runtime has not reported idle or failed within `CopilotOptions.SessionTimeout` (15 minutes unless you set it; more than zero and at most one day) of its start fails with a `TimeoutException`, which is logged, counted as a failure and answered with the generic error message, and the runtime process and the request's folder are cleaned up.
 
 ```
 ┌──────────────────────────────────────────────────┐
