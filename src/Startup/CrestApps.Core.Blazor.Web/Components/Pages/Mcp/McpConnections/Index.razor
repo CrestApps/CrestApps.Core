@@ -33,7 +33,7 @@ else
                 <tr>
                     <th>Title</th>
                     <th>Transport</th>
-                    <th style="width: 180px;">Actions</th>
+                    <th style="width: 260px;">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -45,6 +45,9 @@ else
                         <td>
                             <a href="/mcp/connections/edit/@connection.ItemId" class="btn btn-sm btn-outline-primary">
                                 <i class="fa-solid fa-pencil"></i> Edit
+                            </a>
+                            <a href="/mcp/connections/tools/@connection.ItemId" class="btn btn-sm btn-outline-secondary">
+                                <i class="fa-solid fa-screwdriver-wrench"></i> Tools
                             </a>
                             <button type="button" class="btn btn-sm btn-outline-danger" @onclick="() => DeleteAsync(connection.ItemId)">
                                 <i class="fa-solid fa-trash"></i> Delete

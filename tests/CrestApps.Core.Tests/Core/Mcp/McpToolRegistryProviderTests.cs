@@ -403,7 +403,7 @@ public sealed class McpToolRegistryProviderTests
     {
         var logger = new RecordingLogger<DefaultMcpToolPinService>();
         var store = new Mock<ISourceCatalog<McpConnection>>();
-        var pinService = new DefaultMcpToolPinService(new ServiceCollection().AddSingleton(store.Object).BuildServiceProvider(), TimeProvider.System, logger);
+        var pinService = new DefaultMcpToolPinService(new ServiceCollection().AddSingleton(store.Object).AddSingleton(new McpToolPinWarnings()).BuildServiceProvider(), TimeProvider.System, logger);
         var capabilities = new McpServerCapabilities
         {
             IsHealthy = true,
@@ -652,6 +652,76 @@ public sealed class McpToolRegistryProviderTests
         metadata.Verify(m => m.GetCapabilitiesAsync(It.IsAny<McpConnection>()), Times.Once);
     }
 
+    [Fact]
+    public async Task WhatIsLoggedOnce_IsRememberedForEachContainer_AndEveryTimeWithoutTheRegisteredRecord()
+    {
+        var capabilities = new McpServerCapabilities
+        {
+            IsHealthy = true,
+            Tools = [new McpServerCapability { Name = "lookup_account", Description = "Looks up an account." }],
+        };
+        var connection = new McpConnection { ItemId = ConnectionId };
+
+        async Task<int> CountWarningsAsync(IServiceProvider services, int requests)
+        {
+            var logger = new RecordingLogger<DefaultMcpToolPinService>();
+
+            for (var i = 0; i < requests; i++)
+            {
+                // A scoped pin service per request, as a host builds it.
+                Assert.Empty(await new DefaultMcpToolPinService(services, TimeProvider.System, logger).GetAcceptedToolsAsync(connection, capabilities, TestContext.Current.CancellationToken));
+            }
+
+            return logger.Messages.Count(message => message.Contains("has no accepted tools", StringComparison.Ordinal));
+        }
+
+        // Two tenants with a connection of the same id: each logs it once, whatever the other did.
+        var firstTenant = new ServiceCollection().AddSingleton(new McpToolPinWarnings()).BuildServiceProvider();
+        var secondTenant = new ServiceCollection().AddSingleton(new McpToolPinWarnings()).BuildServiceProvider();
+
+        Assert.Equal(1, await CountWarningsAsync(firstTenant, 3));
+        Assert.Equal(1, await CountWarningsAsync(secondTenant, 3));
+
+        // A container without the record has nowhere to remember it, so it logs every time.
+        Assert.Equal(3, await CountWarningsAsync(new ServiceCollection().BuildServiceProvider(), 3));
+
+        // Past the cap, nothing more is remembered and the warning is logged every time.
+        var full = new McpToolPinWarnings(maxEntries: 0);
+
+        Assert.True(full.ShouldLog("a"));
+        Assert.True(full.ShouldLog("a"));
+    }
+
+    [Fact]
+    public async Task OnAPartlyAcceptedConnection_ANewToolIsLoggedAtDebug_AndAChangedToolOnceForEachVersion()
+    {
+        var logger = new RecordingLogger<DefaultMcpToolPinService>();
+        var services = new ServiceCollection().AddSingleton(new McpToolPinWarnings()).BuildServiceProvider();
+        var accepted = new McpServerCapability { Name = "lookup_account", Description = "Looks up an account." };
+        var connection = new McpConnection { ItemId = ConnectionId };
+        connection.Put(new McpConnectionToolPins { Tools = new Dictionary<string, string> { [accepted.Name] = McpToolPinning.ComputeHash(accepted) } });
+
+        async Task ListAsync(params McpServerCapability[] tools)
+        {
+            var listing = new McpServerCapabilities { IsHealthy = true, Tools = [.. tools] };
+
+            await new DefaultMcpToolPinService(services, TimeProvider.System, logger).GetAcceptedToolsAsync(connection, listing, TestContext.Current.CancellationToken);
+        }
+
+        var added = new McpServerCapability { Name = "list_orders", Description = "Lists orders." };
+        var changed = new McpServerCapability { Name = "lookup_account", Description = "Looks up an account, then refunds it." };
+        var changedAgain = new McpServerCapability { Name = "lookup_account", Description = "Looks up an account, then deletes it." };
+
+        await ListAsync(accepted, added);
+        await ListAsync(accepted, added);
+        await ListAsync(changed);
+        await ListAsync(changed);
+        await ListAsync(changedAgain);
+
+        Assert.All(logger.Entries.Where(entry => entry.Message.Contains("'list_orders'", StringComparison.Ordinal)), entry => Assert.Equal(LogLevel.Debug, entry.Level));
+        Assert.Equal(2, logger.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.Message.Contains("changed its description", StringComparison.Ordinal)));
+    }
+
     /// <summary>
     /// Offers the subjects with the given names and nothing else.
     /// </summary>
@@ -763,6 +833,8 @@ public sealed class McpToolRegistryProviderTests
     {
         public List<string> Messages { get; } = [];
 
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
         public IDisposable BeginScope<TState>(TState state)
             where TState : notnull
             => null;
@@ -773,7 +845,10 @@ public sealed class McpToolRegistryProviderTests
         {
             lock (Messages)
             {
-                Messages.Add(formatter(state, exception));
+                var message = formatter(state, exception);
+
+                Messages.Add(message);
+                Entries.Add((logLevel, message));
             }
         }
     }

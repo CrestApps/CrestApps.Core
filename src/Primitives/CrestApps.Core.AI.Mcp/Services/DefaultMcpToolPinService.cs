@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,10 +13,12 @@ namespace CrestApps.Core.AI.Mcp.Services;
 /// A connection offers no tools until an administrator accepts them (<see cref="AcceptToolsAsync"/> or
 /// <see cref="AcceptChangesAsync"/>), which stores only the tools the administrator accepted. That holds for a connection
 /// created since tools were pinned and for one stored before (it has no pins at all): neither is trusted on its first
-/// listing. Such a connection is logged at Warning once per connection and process, and <see cref="GetChanges"/> shows
-/// every tool it lists as <see cref="McpToolPinState.New"/>. A tool that changes or appears after it was accepted is not
-/// offered either, and is logged, until it is accepted. A server listing with more than <see cref="MaxToolsPerListing"/>
-/// tools offers none of them.
+/// listing. Such a connection is logged at Warning once, and <see cref="GetChanges"/> shows every tool it lists as
+/// <see cref="McpToolPinState.New"/>. A tool that changes after it was accepted is not offered until it is accepted again,
+/// logged at Warning once for each version of it; a tool that appears after the others were accepted is not offered
+/// either, logged at Debug. What was already logged is remembered by the <see cref="McpToolPinWarnings"/> singleton that
+/// <c>AddCoreAIMcpClient()</c> registers, one for each service container; a container without it logs these every time.
+/// A server listing with more than <see cref="MaxToolsPerListing"/> tools offers none of them.
 /// </para>
 /// <para>
 /// A request never writes the connection: what it writes may never be committed (a minimal endpoint has no unit of work),
@@ -38,20 +39,15 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     /// </summary>
     public const int MaxToolsPerListing = 1000;
 
-    // The connections already logged as waiting for review, so a connection is logged once rather than on every request.
-    // Bounded: past it, nothing more is remembered and such connections are logged on every request.
-    private const int MaxReviewWarnings = 4096;
-
-    private static readonly ConcurrentDictionary<string, byte> _reviewWarned = new(StringComparer.Ordinal);
-
     private readonly IServiceProvider _services;
     private readonly TimeProvider _timeProvider;
+    private readonly McpToolPinWarnings _warnings;
     private readonly ILogger _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultMcpToolPinService"/> class.
     /// </summary>
-    /// <param name="services">The services the connection catalog is read from.</param>
+    /// <param name="services">The services the connection catalog and the record of logged warnings are read from.</param>
     /// <param name="timeProvider">The time provider.</param>
     /// <param name="logger">The logger.</param>
     public DefaultMcpToolPinService(
@@ -61,6 +57,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     {
         _services = services;
         _timeProvider = timeProvider;
+        _warnings = services.GetService<McpToolPinWarnings>();
         _logger = logger;
     }
 
@@ -214,20 +211,30 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
 
             if (!TryGetPin(pins.Tools, tool.Name, out var hash))
             {
-                _logger.LogWarning(
-                    "The tool '{ToolName}' of MCP connection '{ConnectionId}' is new and is not offered until it is accepted.",
-                    tool.Name,
-                    connection.ItemId);
+                // A tool nobody accepted yet is the ordinary state of a partly accepted connection: it waits on the
+                // connection's tools page.
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.LogDebug(
+                        "The tool '{ToolName}' of MCP connection '{ConnectionId}' is new and is not offered until it is accepted.",
+                        tool.Name,
+                        connection.ItemId);
+                }
 
                 continue;
             }
 
-            if (!string.Equals(hash, McpToolPinning.ComputeHash(tool), StringComparison.Ordinal))
+            var currentHash = McpToolPinning.ComputeHash(tool);
+
+            if (!string.Equals(hash, currentHash, StringComparison.Ordinal))
             {
-                _logger.LogWarning(
-                    "The tool '{ToolName}' of MCP connection '{ConnectionId}' changed its description or input schema since it was accepted, so it is not offered until it is accepted again.",
-                    tool.Name,
-                    connection.ItemId);
+                if (ShouldLog($"changed|{connection.ItemId}|{tool.Name}|{currentHash}"))
+                {
+                    _logger.LogWarning(
+                        "The tool '{ToolName}' of MCP connection '{ConnectionId}' changed its description or input schema since it was accepted, so it is not offered until it is accepted again.",
+                        tool.Name,
+                        connection.ItemId);
+                }
 
                 continue;
             }
@@ -239,16 +246,13 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
     }
 
     /// <summary>
-    /// Logs, once per connection and process, that a connection offers no tools because none was accepted yet.
+    /// Logs, once per connection, that a connection offers no tools because none was accepted yet.
     /// </summary>
     /// <param name="connection">The connection.</param>
     /// <param name="count">How many tools its server lists.</param>
     private void WarnWaitingForReview(McpConnection connection, int count)
     {
-        var key = connection.ItemId ?? string.Empty;
-
-        if (_reviewWarned.ContainsKey(key) ||
-            (_reviewWarned.Count < MaxReviewWarnings && !_reviewWarned.TryAdd(key, 0)))
+        if (!ShouldLog(GetReviewKey(connection)))
         {
             return;
         }
@@ -258,6 +262,12 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
             connection.ItemId,
             count);
     }
+
+    private static string GetReviewKey(McpConnection connection)
+        => $"review|{connection.ItemId}";
+
+    private bool ShouldLog(string key)
+        => _warnings?.ShouldLog(key) ?? true;
 
     /// <summary>
     /// Keeps one tool of each name, comparing names the way the tool registry does (ignoring case): of tools whose names
@@ -367,7 +377,7 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
         connection.Put(pins);
 
         // Should every pin be revoked later, the connection is logged again as waiting for review.
-        _reviewWarned.TryRemove(connection.ItemId ?? string.Empty, out _);
+        _warnings?.Forget(GetReviewKey(connection));
 
         var catalog = _services.GetService<ISourceCatalog<McpConnection>>();
 

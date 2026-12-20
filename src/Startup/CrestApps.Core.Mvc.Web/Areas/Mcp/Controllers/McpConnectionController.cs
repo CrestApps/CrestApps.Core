@@ -4,6 +4,7 @@ using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Mvc.Web.Areas.Mcp.ViewModels;
 using CrestApps.Core.Services;
+using CrestApps.Core.Startup.Shared.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
@@ -27,14 +28,21 @@ public sealed class McpConnectionController : Controller
     private readonly ICatalog<McpConnection> _catalog;
     private readonly IDataProtectionProvider _dataProtectionProvider;
     private readonly TimeProvider _timeProvider;
+    private readonly IMcpServerMetadataCacheProvider _metadataProvider;
+    private readonly IMcpToolPinService _pinService;
+
     public McpConnectionController(
         ICatalog<McpConnection> catalog,
         IDataProtectionProvider dataProtectionProvider,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IMcpServerMetadataCacheProvider metadataProvider,
+        IMcpToolPinService pinService)
     {
         _catalog = catalog;
         _dataProtectionProvider = dataProtectionProvider;
         _timeProvider = timeProvider;
+        _metadataProvider = metadataProvider;
+        _pinService = pinService;
     }
 
     public async Task<IActionResult> Index()
@@ -71,7 +79,8 @@ public sealed class McpConnectionController : Controller
 
         await _catalog.CreateAsync(connection);
 
-        return RedirectToAction(nameof(Index));
+        // A connection offers no tools until they are accepted, so creating one opens its tools page.
+        return RedirectToAction(nameof(Tools), new { id = connection.ItemId });
     }
 
     public async Task<IActionResult> Edit(string id)
@@ -109,6 +118,64 @@ public sealed class McpConnectionController : Controller
         await _catalog.UpdateAsync(connection);
 
         return RedirectToAction(nameof(Index));
+    }
+
+    /// <summary>
+    /// Shows what the connection's server lists now, compared with the accepted tools. Only accepted tools are offered to
+    /// the AI, exactly as they were accepted.
+    /// </summary>
+    public async Task<IActionResult> Tools(string id)
+    {
+        var connection = await _catalog.FindByIdAsync(id);
+
+        if (connection == null)
+        {
+            return NotFound();
+        }
+
+        var changes = await McpToolReview.GetChangesAsync(_metadataProvider, _pinService, connection);
+        var capabilities = await _metadataProvider.GetCapabilitiesAsync(connection);
+
+        return View(new McpConnectionToolsViewModel
+        {
+            ItemId = connection.ItemId,
+            DisplayText = connection.DisplayText,
+            IsHealthy = capabilities?.IsHealthy ?? false,
+            Changes = changes,
+        });
+    }
+
+    /// <summary>
+    /// Accepts the selected tools as the page showed them, or revokes them.
+    /// </summary>
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Tools(string id, string decision, string[] selected)
+    {
+        var connection = await _catalog.FindByIdAsync(id);
+
+        if (connection == null)
+        {
+            return NotFound();
+        }
+
+        var count = string.Equals(decision, "revoke", StringComparison.Ordinal)
+            ? await McpToolReview.RevokeAsync(_pinService, connection, selected, HttpContext.RequestAborted)
+            : await McpToolReview.AcceptAsync(_metadataProvider, _pinService, connection, selected, HttpContext.RequestAborted);
+
+        if (count == 0)
+        {
+            TempData["ErrorMessage"] = "Select the tools first.";
+        }
+        else
+        {
+            // The pin service saved the connection.
+            TempData["SuccessMessage"] = string.Equals(decision, "revoke", StringComparison.Ordinal)
+                ? $"{count} tool(s) revoked."
+                : $"{count} tool(s) accepted.";
+        }
+
+        return RedirectToAction(nameof(Tools), new { id });
     }
 
     [HttpPost]

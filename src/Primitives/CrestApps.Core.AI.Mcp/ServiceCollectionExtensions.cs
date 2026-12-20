@@ -42,6 +42,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IMcpCapabilityEmbeddingCacheProvider, InMemoryMcpCapabilityEmbeddingCacheProvider>();
         services.TryAddScoped<IMcpServerMetadataCacheProvider, DefaultMcpServerMetadataProvider>();
         services.TryAddScoped<IMcpCapabilityResolver, DefaultMcpCapabilityResolver>();
+        services.TryAddSingleton<McpToolPinWarnings>();
         services.TryAddScoped<IMcpToolPinService, DefaultMcpToolPinService>();
 
         services.AddOptions<McpCapabilityResolverOptions>();

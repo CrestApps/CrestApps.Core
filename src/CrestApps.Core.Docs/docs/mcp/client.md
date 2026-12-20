@@ -428,16 +428,19 @@ Only the remote tools an administrator accepted, exactly as they were accepted, 
 
 Accepting merges: the stored pins of tools a call does not name are kept. A tool that changed between the review and the acceptance stays hidden, because the reviewed hash no longer matches.
 
-A connection offers no tool until an administrator accepts its tools. That holds for a connection created since pinning (it starts with no accepted tools) and for one stored before pinning existed (it has no pins at all): neither trusts its first listing. Such a connection is logged at Warning once per connection, and `GetChanges` shows every tool it lists as `New`, so its tools page counts them all as pending review.
+A connection offers no tool until an administrator accepts its tools. That holds for a connection created since pinning (it starts with no accepted tools) and for one stored before pinning existed (it has no pins at all): neither trusts its first listing. Such a connection is logged at Warning once per connection, and `GetChanges` shows every tool it lists as `New`, so a review page counts them all as pending.
+
+The framework has no review page of its own: a host shows one (`GetChanges`, then `AcceptChangesAsync` or `RevokeToolsAsync`), or seeds `McpConnectionToolPins` through an import or deployment. Without either, its MCP connections offer no tools. The MVC and Blazor sample hosts have a **Tools** page for each MCP host, opened from the list and after a connection is created; its logic is in `McpToolReview` (`CrestApps.Core.Startup.Shared`), and Orchard Core's MCP connection **Tools** page works the same way.
 
 - a request never writes pins: neither the tool registry nor `mcp_invoke` saves the connection
 - accepting tools (`AcceptChangesAsync` or `AcceptToolsAsync`) stores only the tools the administrator accepted; the others wait for review
-- a tool that changes or appears after it was accepted is held back and logged at Warning until an administrator accepts it
+- a tool that changes after it was accepted is held back until an administrator accepts it again, logged at Warning once for each version of it; a tool that appears after the others were accepted is held back too, logged at Debug
+- what was already logged is remembered by the `McpToolPinWarnings` singleton that `AddCoreAIMcpClient()` registers, one for each service container (so each tenant of a multi-tenant host has its own); a container without it logs these every time
 - a listing with more than 1,000 tools (`DefaultMcpToolPinService.MaxToolsPerListing`) offers none of that connection's tools, with a warning in the log
 - pins carried by an imported connection (`McpConnectionToolPins` in a recipe or deployment) are trusted as stored
 
 :::warning Upgrading
-A connection saved before tools had to be accepted offers no tools after the upgrade until an administrator accepts them on its tools page. Review each MCP connection's tools after upgrading.
+A connection saved before tools had to be accepted offers no tools after the upgrade until an administrator accepts them. Review each MCP connection's tools after upgrading, on the host's review page; a host that has none adds one, or seeds the pins through an import.
 :::
 
 `IMcpMetadataPromptGenerator` describes only what it is given: filter each connection's capabilities with `IMcpToolPinService.GetOfferedCapabilitiesAsync` first.
