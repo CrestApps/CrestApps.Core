@@ -171,27 +171,30 @@ public static class RemoteToolText
     }
 
     /// <summary>
-    /// Cleans the text of a remote tool's input schema that a model reads: every <c>description</c> is cleaned and cut
-    /// (see <see cref="Limit"/>) and every <c>title</c> is cleaned and cut like a name (see <see cref="LimitName"/>),
-    /// wherever they are in the schema, when their value is a string. The values of <c>enum</c>, <c>const</c>,
-    /// <c>default</c> and <c>examples</c> reach the model too, so every string in them, however deep in arrays and
-    /// objects, loses its hidden characters (see <see cref="Sanitize"/>) but is not cut, since it is a value the tool
-    /// takes. Property names, such as the keys of <c>properties</c> and the names in <c>required</c>, are left as the
-    /// server wrote them, so a call still names the properties the tool expects. A schema with nothing to clean is
-    /// returned as it is.
+    /// Cleans a remote tool's input schema, all of which a model reads: every string value and every key loses the
+    /// characters a person cannot see (see <see cref="Sanitize"/>), wherever it is in the schema, including
+    /// <c>$comment</c>, extension (<c>x-</c>) values, <c>pattern</c>, <c>format</c>, and the keys and strings of the values
+    /// in <c>enum</c>, <c>const</c>, <c>default</c> and <c>examples</c>. A <c>description</c> of the schema is also cut
+    /// (see <see cref="Limit"/>) and a <c>title</c> is cut like a name (see <see cref="LimitName"/>); nothing else is cut.
+    /// The names the schema defines and refers to are left exactly as the server wrote them, so a call still names the
+    /// properties the tool expects and every reference still resolves: the keys of <c>properties</c>,
+    /// <c>patternProperties</c>, <c>$defs</c>, <c>definitions</c>, <c>dependentSchemas</c> and
+    /// <c>dependentRequired</c>, the names listed in <c>required</c> and <c>dependentRequired</c>, and the value of
+    /// <c>$ref</c>. Two keys of one object that are the same once cleaned keep the first. A schema with nothing to clean
+    /// is returned as it is.
     /// </summary>
     /// <param name="schema">The input schema.</param>
     /// <returns>The cleaned schema.</returns>
     public static JsonElement SanitizeSchema(JsonElement schema)
     {
-        if (!NeedsSchemaCleaning(schema))
+        if (!NeedsSchemaCleaning(schema, SchemaPart.Schema))
         {
             return schema;
         }
 
         var node = JsonNode.Parse(schema.GetRawText());
 
-        CleanSchemaNode(node);
+        CleanSchemaNode(node, SchemaPart.Schema);
 
         using var document = JsonDocument.Parse(node.ToJsonString());
 
@@ -231,26 +234,30 @@ public static class RemoteToolText
             .Replace('\u2029', ' ');
     }
 
-    private static bool NeedsSchemaCleaning(JsonElement element, bool inValue = false, bool holdsNames = false)
+    private static bool NeedsSchemaCleaning(JsonElement element, SchemaPart part)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
                 {
-                    // The keys of an object that holds names (such as "properties") are names, not keywords.
-                    var keyword = holdsNames ? null : property.Name;
+                    var key = CleanSchemaKey(part, property.Name);
+
+                    if (!string.Equals(key, property.Name, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
 
                     if (property.Value.ValueKind == JsonValueKind.String)
                     {
                         var text = property.Value.GetString();
 
-                        if (!string.Equals(CleanSchemaString(keyword, text, inValue), text, StringComparison.Ordinal))
+                        if (!string.Equals(CleanSchemaString(part, key, text), text, StringComparison.Ordinal))
                         {
                             return true;
                         }
                     }
-                    else if (NeedsSchemaCleaning(property.Value, inValue || IsSchemaValue(keyword), !inValue && HoldsNames(keyword)))
+                    else if (NeedsSchemaCleaning(property.Value, GetMemberPart(part, key)))
                     {
                         return true;
                     }
@@ -265,12 +272,12 @@ public static class RemoteToolText
                     {
                         var text = item.GetString();
 
-                        if (inValue && !string.Equals(Sanitize(text), text, StringComparison.Ordinal))
+                        if (!string.Equals(CleanSchemaString(part, null, text), text, StringComparison.Ordinal))
                         {
                             return true;
                         }
                     }
-                    else if (NeedsSchemaCleaning(item, inValue))
+                    else if (NeedsSchemaCleaning(item, GetItemPart(part)))
                     {
                         return true;
                     }
@@ -283,29 +290,35 @@ public static class RemoteToolText
         }
     }
 
-    private static void CleanSchemaNode(JsonNode node, bool inValue = false, bool holdsNames = false)
+    private static void CleanSchemaNode(JsonNode node, SchemaPart part)
     {
         switch (node)
         {
             case JsonObject jsonObject:
-                foreach (var (name, value) in jsonObject.ToList())
+                var members = jsonObject.ToList();
+
+                // The members are taken out and put back under their cleaned keys, so the order is kept. Two keys that
+                // are the same once cleaned keep the first member, in the order the server wrote them.
+                jsonObject.Clear();
+
+                foreach (var (name, value) in members)
                 {
-                    // The keys of an object that holds names (such as "properties") are names, not keywords.
-                    var keyword = holdsNames ? null : name;
+                    var key = CleanSchemaKey(part, name);
+
+                    if (jsonObject.ContainsKey(key))
+                    {
+                        continue;
+                    }
 
                     if (value is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var text))
                     {
-                        var clean = CleanSchemaString(keyword, text, inValue);
+                        jsonObject[key] = CleanSchemaString(part, key, text);
 
-                        if (!string.Equals(clean, text, StringComparison.Ordinal))
-                        {
-                            jsonObject[name] = clean;
-                        }
+                        continue;
                     }
-                    else
-                    {
-                        CleanSchemaNode(value, inValue || IsSchemaValue(keyword), !inValue && HoldsNames(keyword));
-                    }
+
+                    CleanSchemaNode(value, GetMemberPart(part, key));
+                    jsonObject[key] = value;
                 }
 
                 break;
@@ -315,19 +328,16 @@ public static class RemoteToolText
                 {
                     if (jsonArray[i] is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var text))
                     {
-                        if (inValue)
-                        {
-                            var clean = Sanitize(text);
+                        var clean = CleanSchemaString(part, null, text);
 
-                            if (!string.Equals(clean, text, StringComparison.Ordinal))
-                            {
-                                jsonArray[i] = clean;
-                            }
+                        if (!string.Equals(clean, text, StringComparison.Ordinal))
+                        {
+                            jsonArray[i] = clean;
                         }
                     }
                     else
                     {
-                        CleanSchemaNode(jsonArray[i], inValue);
+                        CleanSchemaNode(jsonArray[i], GetItemPart(part));
                     }
                 }
 
@@ -336,43 +346,122 @@ public static class RemoteToolText
     }
 
     /// <summary>
-    /// Cleans one string of an input schema: as the value of <c>enum</c>, <c>const</c>, <c>default</c> or
-    /// <c>examples</c>, or anywhere inside one, it loses its hidden characters; as a <c>description</c> or <c>title</c>
-    /// it is also cut. Any other string is left as it is.
+    /// Cleans a key of an object of an input schema: the key loses its hidden characters, unless it is a name the schema
+    /// defines (a key of <c>properties</c>, <c>patternProperties</c>, <c>$defs</c>, <c>definitions</c>,
+    /// <c>dependentSchemas</c> or <c>dependentRequired</c>), which a call or a reference names exactly as written.
     /// </summary>
-    /// <param name="keyword">The keyword the string is the value of, or <see langword="null"/> when it is not a keyword's value.</param>
-    /// <param name="text">The string.</param>
-    /// <param name="inValue">Whether the string is inside the value of <c>enum</c>, <c>const</c>, <c>default</c> or <c>examples</c>.</param>
-    /// <returns>The cleaned string.</returns>
-    private static string CleanSchemaString(string keyword, string text, bool inValue)
+    /// <param name="part">What the object is.</param>
+    /// <param name="key">The key.</param>
+    /// <returns>The cleaned key.</returns>
+    private static string CleanSchemaKey(SchemaPart part, string key)
     {
-        if (inValue || IsSchemaValue(keyword))
+        return part is SchemaPart.Names or SchemaPart.NamesOfNameLists
+            ? key
+            : Sanitize(key);
+    }
+
+    /// <summary>
+    /// Cleans a string of an input schema: it loses its hidden characters, and a <c>description</c> or <c>title</c> of the
+    /// schema is also cut. A name the schema refers to is left exactly as written: an item of <c>required</c> or of a
+    /// <c>dependentRequired</c> list, and the value of <c>$ref</c>.
+    /// </summary>
+    /// <param name="part">What the string is in.</param>
+    /// <param name="keyword">The cleaned key the string is the value of, or <see langword="null"/> for an item of an array.</param>
+    /// <param name="text">The string.</param>
+    /// <returns>The cleaned string.</returns>
+    private static string CleanSchemaString(SchemaPart part, string keyword, string text)
+    {
+        if (part == SchemaPart.NameList)
         {
-            return Sanitize(text);
+            return text;
         }
 
-        return keyword switch
+        if (part == SchemaPart.Schema)
         {
-            "title" => LimitName(text),
-            "description" => Limit(text),
-            _ => text,
+            switch (keyword)
+            {
+                case "$ref":
+                    return text;
+
+                case "title":
+                    return LimitName(text);
+
+                case "description":
+                    return Limit(text);
+            }
+        }
+
+        return Sanitize(text);
+    }
+
+    /// <summary>
+    /// Gets what the value of a member of an object of an input schema is.
+    /// </summary>
+    /// <param name="part">What the object is.</param>
+    /// <param name="key">The cleaned key of the member.</param>
+    /// <returns>What the member's value is.</returns>
+    private static SchemaPart GetMemberPart(SchemaPart part, string key)
+    {
+        return part switch
+        {
+            SchemaPart.Schema => key switch
+            {
+                "enum" or "const" or "default" or "examples" => SchemaPart.Value,
+                "required" => SchemaPart.NameList,
+                "dependentRequired" => SchemaPart.NamesOfNameLists,
+                "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas" => SchemaPart.Names,
+                _ => SchemaPart.Schema,
+            },
+            SchemaPart.Names => SchemaPart.Schema,
+            SchemaPart.NamesOfNameLists => SchemaPart.NameList,
+            _ => SchemaPart.Value,
         };
     }
 
     /// <summary>
-    /// Whether a keyword's value holds values the tool takes, which the model reads.
+    /// Gets what an item of an array of an input schema that is not a string is.
     /// </summary>
-    private static bool IsSchemaValue(string keyword)
+    /// <param name="part">What the array is.</param>
+    /// <returns>What the item is.</returns>
+    private static SchemaPart GetItemPart(SchemaPart part)
     {
-        return keyword is "enum" or "const" or "default" or "examples";
+        return part switch
+        {
+            SchemaPart.Value or SchemaPart.NameList => SchemaPart.Value,
+            _ => SchemaPart.Schema,
+        };
     }
 
     /// <summary>
-    /// Whether a keyword's value is an object whose keys are names (of properties or of definitions), not keywords.
+    /// What a part of an input schema is, which decides what of it is cleaned.
     /// </summary>
-    private static bool HoldsNames(string keyword)
+    private enum SchemaPart
     {
-        return keyword is "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas";
+        /// <summary>
+        /// A schema, or an array of schemas: its keys are keywords.
+        /// </summary>
+        Schema,
+
+        /// <summary>
+        /// An object whose keys are names the schema defines and whose values are schemas, such as <c>properties</c>.
+        /// </summary>
+        Names,
+
+        /// <summary>
+        /// The value of <c>dependentRequired</c>: its keys are property names and its values are lists of them.
+        /// </summary>
+        NamesOfNameLists,
+
+        /// <summary>
+        /// A list of property names, such as the value of <c>required</c>.
+        /// </summary>
+        NameList,
+
+        /// <summary>
+        /// A value the tool takes, inside <c>enum</c>, <c>const</c>, <c>default</c> or <c>examples</c>: every key and
+        /// string is cleaned, none is cut.
+        /// </summary>
+        Value,
     }
 
     private static int IndexOfHidden(string text)
