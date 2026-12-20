@@ -2,6 +2,8 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using CrestApps.Core.AI.A2A.Models;
+using CrestApps.Core.AI.A2A.Services;
 using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Chat.Handlers;
 using CrestApps.Core.AI.Chat.Hubs;
@@ -23,6 +25,7 @@ using CrestApps.Core.Mvc.Web.Areas.ChatInteractions.Hubs;
 using CrestApps.Core.Services;
 using CrestApps.Core.Startup.Shared.Services;
 using CrestApps.Core.Tests.Support;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -307,15 +310,12 @@ public sealed class ChatInteractionHubTests
         evaluator.Setup(e => e.IsAuthorizedAsync(It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<string>()))
             .ReturnsAsync((System.Security.Claims.ClaimsPrincipal _, string name) => name is "user-tool" or "other-user-tool");
 
-        var mcpFilter = new Mock<IAIConnectionSelectionFilter>();
-        mcpFilter.SetupGet(filter => filter.ConnectionType).Returns(AIConnectionSelectionTypes.Mcp);
-        mcpFilter.Setup(filter => filter.FilterAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .Returns((IReadOnlyCollection<string> ids, CancellationToken _) => ValueTask.FromResult<IReadOnlyCollection<string>>(ids.Where(id => id == "mcp-user").ToArray()));
-
-        var a2aFilter = new Mock<IAIConnectionSelectionFilter>();
-        a2aFilter.SetupGet(filter => filter.ConnectionType).Returns(AIConnectionSelectionTypes.A2A);
-        a2aFilter.Setup(filter => filter.FilterAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .Returns((IReadOnlyCollection<string> ids, CancellationToken _) => ValueTask.FromResult<IReadOnlyCollection<string>>(ids.Where(id => id == "a2a-user").ToArray()));
+        // The real connection filters decide: the administrator's connections need their default permission, which
+        // the signed-in lower user does not hold; "mcp-user" is open to every signed-in user.
+        var mcpStore = CreateMcpStore(
+            McpConnectionFor("mcp-admin", null),
+            McpConnectionFor("mcp-user", new McpConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.Read }));
+        var a2aStore = CreateA2AStore(A2AConnectionFor("a2a-admin", null));
 
         var callerMock = new Mock<IChatInteractionHubClient>();
         callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, It.IsAny<string>()))
@@ -329,9 +329,14 @@ public sealed class ChatInteractionHubTests
             .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
             .AddSingleton(profileManagerMock.Object)
             .AddSingleton(evaluator.Object)
-            .AddSingleton(mcpFilter.Object)
-            .AddSingleton(a2aFilter.Object)
+            .AddSingleton(mcpStore)
+            .AddSingleton(a2aStore)
+            .AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>()
+            .AddScoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>()
+            .AddScoped<IAIConnectionSelectionFilter, A2AConnectionSelectionFilter>()
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions));
+
+        services.AddTestCaller(signedIn: true);
 
         if (handlerClearsTheSelection)
         {
@@ -346,6 +351,7 @@ public sealed class ChatInteractionHubTests
             NullLogger<ChatInteractionHub>.Instance)
         {
             Clients = clientsMock.Object,
+            Context = CreateSignedInContext(),
         };
 
         // The lower user's pickers show neither the administrator's tool nor the administrator's connections; the user
@@ -430,7 +436,7 @@ public sealed class ChatInteractionHubTests
     }
 
     [Fact]
-    public async Task SaveSettings_KeepsOnlyConnectionsThatExist()
+    public async Task SaveSettings_KeepsOnlyConnectionsThatExistAndTheUserMayUse()
     {
         var interaction = new ChatInteraction
         {
@@ -448,9 +454,11 @@ public sealed class ChatInteractionHubTests
         profileManagerMock.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
-        var mcpStore = new Mock<ISourceCatalog<McpConnection>>();
-        mcpStore.Setup(store => store.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync([new McpConnection { ItemId = "mcp-existing" }]);
+        // "mcp-guarded" needs its default permission, which the signed-in user does not hold: a crafted post that
+        // names it must not attach it, or the server would be asked for its tools with the connection's credentials.
+        var mcpStore = CreateMcpStore(
+            McpConnectionFor("mcp-existing", new McpConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.Read }),
+            McpConnectionFor("mcp-guarded", null));
 
         var callerMock = new Mock<IChatInteractionHubClient>();
         callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, interaction.Title))
@@ -460,14 +468,18 @@ public sealed class ChatInteractionHubTests
         clientsMock.SetupGet(clients => clients.Caller).Returns(callerMock.Object);
 
         // The MCP client feature is on and has a store; the A2A client feature is off.
-        var serviceProvider = new ServiceCollection()
+        var serviceCollection = new ServiceCollection()
             .AddSingleton(managerMock.Object)
             .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
             .AddSingleton(profileManagerMock.Object)
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(new AIToolDefinitionOptions()))
-            .AddSingleton(mcpStore.Object)
-            .AddScoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>()
-            .BuildServiceProvider();
+            .AddSingleton(mcpStore)
+            .AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>()
+            .AddScoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>();
+
+        serviceCollection.AddTestCaller(signedIn: true);
+
+        var serviceProvider = serviceCollection.BuildServiceProvider();
 
         var hub = new ChatInteractionHub(
             serviceProvider,
@@ -477,11 +489,12 @@ public sealed class ChatInteractionHubTests
             NullLogger<ChatInteractionHub>.Instance)
         {
             Clients = clientsMock.Object,
+            Context = CreateSignedInContext(),
         };
 
         using var json = JsonDocument.Parse("""
             {
-              "mcpConnectionIds":["mcp-existing","mcp-made-up"],
+              "mcpConnectionIds":["mcp-existing","mcp-made-up","mcp-guarded"],
               "a2aConnectionIds":["a2a-made-up"]
             }
             """);
@@ -1162,6 +1175,63 @@ public sealed class ChatInteractionHubTests
     /// <summary>
     /// A settings handler that clears the tools, agents and connections of the interaction while its settings are saved.
     /// </summary>
+    /// <summary>
+    /// Creates the hub context of a signed-in user who holds no permission; the hub hands its principal to
+    /// <see cref="CrestApps.Core.Security.IUserAccessor"/>, which the connection filters read.
+    /// </summary>
+    private static HubCallerContext CreateSignedInContext()
+    {
+        var context = new Mock<HubCallerContext>();
+        context.SetupGet(callerContext => callerContext.User)
+            .Returns(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("test")));
+
+        return context.Object;
+    }
+
+    private static ISourceCatalog<McpConnection> CreateMcpStore(params McpConnection[] connections)
+    {
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store.Setup(catalog => catalog.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns((IEnumerable<string> ids, CancellationToken _) => new ValueTask<IReadOnlyCollection<McpConnection>>(
+                connections.Where(connection => ids.Contains(connection.ItemId)).ToArray()));
+
+        return store.Object;
+    }
+
+    private static ICatalog<A2AConnection> CreateA2AStore(params A2AConnection[] connections)
+    {
+        var store = new Mock<ICatalog<A2AConnection>>();
+        store.Setup(catalog => catalog.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns((IEnumerable<string> ids, CancellationToken _) => new ValueTask<IReadOnlyCollection<A2AConnection>>(
+                connections.Where(connection => ids.Contains(connection.ItemId)).ToArray()));
+
+        return store.Object;
+    }
+
+    private static McpConnection McpConnectionFor(string id, McpConnectionAccessMetadata access)
+    {
+        var connection = new McpConnection { ItemId = id, DisplayText = id };
+
+        if (access is not null)
+        {
+            connection.Put(access);
+        }
+
+        return connection;
+    }
+
+    private static A2AConnection A2AConnectionFor(string id, A2AConnectionAccessMetadata access)
+    {
+        var connection = new A2AConnection { ItemId = id, DisplayText = id };
+
+        if (access is not null)
+        {
+            connection.Put(access);
+        }
+
+        return connection;
+    }
+
     private sealed class ClearingSettingsHandler : IChatInteractionSettingsHandler
     {
         public Task UpdatingAsync(ChatInteraction interaction, JsonElement settings, CancellationToken cancellationToken = default)

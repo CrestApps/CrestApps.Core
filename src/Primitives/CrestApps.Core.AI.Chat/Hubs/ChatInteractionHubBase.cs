@@ -584,7 +584,8 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             savedSelection.AgentNames,
             JsonHelper.GetStringArray(settings, "agentNames"))];
 
-        // Only connections that exist, and that the host's filters let this user select, can be added.
+        // Only connections that exist, that this user may use and that the host's filters let this user select can be
+        // added (the MCP and A2A filters ask the access gate).
         var connectionFilters = services.GetServices<IAIConnectionSelectionFilter>();
         interaction.McpConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
             connectionFilters,

@@ -216,9 +216,14 @@ settings are saved, a posted id is added only when the filters keep it (see
 [Saving a picker's selection](#saving-a-pickers-selection)), and the stored ones are filtered again each time a
 completion context is built, so a made-up id, or one of a connection deleted since, never reaches the tools.
 
-The MCP and A2A client features each register a filter that keeps the connections that exist. When a feature is off, or
-no filter handles a kind of connection, no id of that kind is kept. Register your own filter to restrict the selection
-further, for example by the current user:
+The MCP and A2A client features each register a filter that keeps the connections that exist and that the caller of the
+request may use: the `IAIToolAccessGate` must offer the caller the connection's rule. For MCP, that is the connection's
+own rule or the override of any one of its tools, since an override may open one tool wider than its connection (the
+tool registry then offers that caller that tool alone). Nothing is asked of the remote server, so a made-up id never
+makes the application call a server with a connection's stored credentials for a caller who may not use it. Without a
+registered `IAIToolAccessGate` the filters keep no connection. When a feature is off, or no filter handles a kind of
+connection, no id of that kind is kept. Register your own filter to restrict the selection further, for example by the
+current user:
 
 ```csharp
 public sealed class MyMcpConnectionFilter : IAIConnectionSelectionFilter
