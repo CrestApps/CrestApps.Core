@@ -149,7 +149,7 @@ public sealed class RemoteToolNamingTests
     [Fact]
     public async Task AnMcpToolAndAnA2ASkillOfOneName_KeepTheMcpTool_WhateverOrderTheyComeIn()
     {
-        // An administrator accepted the MCP tool as it is listed (it is pinned); an agent's skills are not pinned.
+        // MCP tools are pinned (offered only while unchanged from the listing they were pinned from); an agent's skills are not.
         IReadOnlyList<ToolRegistryEntry> entries =
         [
             A2AEntry("Lookup_Order", "connection-agent"),

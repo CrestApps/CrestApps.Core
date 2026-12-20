@@ -21,8 +21,9 @@ namespace CrestApps.Core.AI.Orchestration;
 /// whether or not the caller is offered that tool, and a remote tool is offered only under a name every model provider
 /// accepts (see <see cref="RemoteToolText.IsValidToolName"/>). Remote tools that share a name (ignoring case) are decided
 /// among the remote tools the caller is offered, so a remote tool the caller may not use never knocks out one the caller
-/// may: of an MCP tool and an A2A skill, the MCP tool is kept (an administrator accepted it, as pinned), and two MCP tools
-/// of different connections, or two A2A skills, are all left out, since neither remote server is trusted over the other.
+/// may: of an MCP tool and an A2A skill, the MCP tool is kept (MCP tools are pinned: one is offered only while it is
+/// unchanged from the listing it was pinned from), and two MCP tools of different connections, or two A2A skills, are all
+/// left out, since neither remote server is trusted over the other.
 /// The outcome never depends on the order the tools are listed in. Remote tools are not renamed, so the selections and
 /// pins that name them keep working.
 /// </remarks>
@@ -244,8 +245,9 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// <remarks>
     /// Remote tools that share a name are counted among the offered ones only, so a remote server cannot knock out a tool
     /// the caller is offered by publishing a tool of the same name that the caller is not offered. Of those, an MCP tool
-    /// wins over an A2A skill: an administrator accepted each MCP tool as it is listed (it is pinned), while an agent's
-    /// skills are not pinned and may change at any time. Two MCP tools, or two A2A skills, of one name are all dropped,
+    /// wins over an A2A skill: MCP tools are pinned (one is offered only while its name, description and input schema are
+    /// unchanged from the listing it was pinned from, whether an administrator accepted that listing or it is a legacy
+    /// connection's first listing kept in memory), while an agent's skills are not pinned and may change at any time. Two MCP tools, or two A2A skills, of one name are all dropped,
     /// and an A2A skill is dropped whenever an MCP tool of its name is offered, even when that tool is dropped too. A
     /// client tool may not take the name of any remote tool of the request, offered or not.
     /// </remarks>
@@ -303,7 +305,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
                 if (lostToMcpTool)
                 {
                     _logger.LogWarning(
-                        "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because a tool of an MCP connection, which an administrator accepted, has the same name.",
+                        "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because a pinned tool of an MCP connection has the same name.",
                         entry.Name,
                         entry.AccessSubject.Type,
                         entry.AccessSubject.SourceId ?? entry.SourceId);
