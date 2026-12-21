@@ -12,6 +12,7 @@ using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace CrestApps.Core.Tests.Tooling;
@@ -96,6 +97,39 @@ public sealed class CurrentAccessSubjectTests
             Assert.StartsWith(reason, record.Reason, StringComparison.Ordinal);
             Assert.Equal(AIToolAccessSubjectType.McpTool, record.SubjectType);
         }
+    }
+
+    /// <summary>
+    /// Verifies that a tool a profile runs without asking is refused once its connection says it does something else that
+    /// needs an approval: the profile let the kind it had then run, not the kind it has now.
+    /// </summary>
+    /// <param name="kindNow">What the connection says its tools do now.</param>
+    /// <param name="isRefused">Whether the call is refused.</param>
+    [Theory]
+    [InlineData(AIToolKind.External, false)]
+    [InlineData(AIToolKind.Destructive, true)]
+    [InlineData(AIToolKind.Read, false)]
+    public async Task AToolThatRunsWithoutAsking_IsRefusedOnceItsKindNeedsAnotherApproval(AIToolKind kindNow, bool isRefused)
+    {
+        // Arrange
+        var connection = new A2AConnection { ItemId = "conn", Endpoint = "https://agent.example" };
+        connection.Put(new A2AConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.External });
+        var clients = new Mock<IHttpClientFactory>();
+        clients.Setup(factory => factory.CreateClient(It.IsAny<string>())).Returns(() => throw new HttpRequestException("Unreachable."));
+        var catalog = new Mock<ICatalog<A2AConnection>>();
+        catalog.Setup(store => store.FindByIdAsync("conn", It.IsAny<CancellationToken>())).Returns(() => new ValueTask<A2AConnection>(connection));
+        var (sink, services) = CreateServices(collection => collection.AddSingleton(catalog.Object).AddSingleton(clients.Object));
+        var function = new AutoApprovedAIFunction(new A2AAgentProxyTool("helper", "Helps.", "https://agent.example", "conn"), AIToolKind.External, NullLogger.Instance)
+            .WithAccessCheck(connection.CreateAccessSubject("helper"));
+
+        connection.Put(new A2AConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = kindNow });
+
+        // Act
+        await function.InvokeAsync(new AIFunctionArguments { Services = services, ["message"] = "Hello." }, CancellationToken);
+
+        // Assert
+        clients.Verify(factory => factory.CreateClient(It.IsAny<string>()), isRefused ? Times.Never : Times.Once);
+        Assert.Equal(isRefused, sink.Records.Any(record => record.Reason == "approval"));
     }
 
     /// <summary>

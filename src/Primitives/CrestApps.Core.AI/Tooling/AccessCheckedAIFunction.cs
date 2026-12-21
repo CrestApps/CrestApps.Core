@@ -85,6 +85,19 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
     internal AIFunction WrappedFunction => InnerFunction;
 
     /// <summary>
+    /// Gets a service of the tool, or its <see cref="AIToolAccessSubject"/>, which says what the tool is and does.
+    /// </summary>
+    /// <param name="serviceType">The type of the service.</param>
+    /// <param name="serviceKey">The key of the service, or <see langword="null"/>.</param>
+    /// <returns>The service, or <see langword="null"/>.</returns>
+    public override object GetService(Type serviceType, object serviceKey = null)
+    {
+        return serviceKey is null && serviceType == typeof(AIToolAccessSubject) && _subject is not null
+            ? _subject
+            : base.GetService(serviceType, serviceKey);
+    }
+
+    /// <summary>
     /// Runs the tool when the caller may use it. Otherwise answers with a message that says the tool was not run.
     /// </summary>
     /// <param name="arguments">The arguments of the call.</param>
@@ -284,7 +297,9 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
             return false;
         }
 
+        // A call that runs without asking was let through for the kind the tool had then.
         return (subject.RequiresApproval && !_subject.RequiresApproval) ||
+            (subject.RequiresApproval && subject.Kind != _subject.Kind && GetApproval() == AIToolApproval.Policy) ||
             (subject.ApprovalFloor is not null && _subject.ApprovalFloor is null && GetApproval() != AIToolApproval.Person);
     }
 

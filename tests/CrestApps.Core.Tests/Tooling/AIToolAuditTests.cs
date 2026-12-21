@@ -62,6 +62,46 @@ public sealed class AIToolAuditTests
         Assert.Equal("{not json}", values["plain"]);
     }
 
+    /// <summary>
+    /// Verifies that text the JSON reader refuses never stops the record of a call, and that it is kept only when it names
+    /// no secret.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"a":"\ud800"}""", true)]
+    [InlineData("""{"password":"hunter2",}""", false)]
+    [InlineData("""{"key":"hunter2"} and more""", false)]
+    [InlineData(""""{\"password\":\"hunter2\"}"""", false)]
+    [InlineData("[urgent] call the customer", true)]
+    public void Arguments_ThatAreNotReadableJson_AreRecordedWithoutTheirSecrets(string text, bool isKept)
+    {
+        // Act
+        var value = AIToolAuditArguments.Redact(new Dictionary<string, object> { ["note"] = text })["note"];
+
+        // Assert
+        Assert.DoesNotContain("hunter2", value, StringComparison.Ordinal);
+        Assert.Equal(isKept, value == text);
+    }
+
+    /// <summary>
+    /// Verifies that a value that can't be read at all is recorded as left out instead of failing the call.
+    /// </summary>
+    [Fact]
+    public void Arguments_ThatCannotBeRead_DoNotFailTheRecord()
+    {
+        // Act
+        var redacted = AIToolAuditArguments.Redact(new Dictionary<string, object>
+        {
+            ["broken"] = JsonElement.Parse("""["\ud800"]"""),
+            ["half"] = "{\"a\":\"" + (char)0xD800 + "\"}",
+            ["query"] = "cats",
+        });
+
+        // Assert
+        Assert.Equal("…", redacted["broken"]);
+        Assert.StartsWith("{", redacted["half"], StringComparison.Ordinal);
+        Assert.Equal("cats", redacted["query"]);
+    }
+
     [Fact]
     public void Arguments_LeaveOutSecretsAtAnyDepth()
     {

@@ -78,7 +78,7 @@ public static class AIToolAuditArguments
                 continue;
             }
 
-            redacted[Clean(name, 64)] = Clean(Format(value), MaxValueLength);
+            redacted[Clean(name, 64)] = Clean(FormatSafely(value), MaxValueLength);
         }
 
         return redacted.Count == 0 ? null : redacted;
@@ -117,6 +117,25 @@ public static class AIToolAuditArguments
         return false;
     }
 
+    /// <summary>
+    /// Formats a value. A value that can't be formatted never stops the call it belongs to, or its record.
+    /// </summary>
+    private static string FormatSafely(object value)
+    {
+        try
+        {
+            return Format(value);
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return "…";
+        }
+    }
+
+    // A text with half of a surrogate pair is refused by the JSON reader with either of the last two.
+    private static bool IsUnreadable(Exception exception)
+        => exception is JsonException or ArgumentException or InvalidOperationException;
+
     private static string Format(object value)
     {
         return value switch
@@ -136,7 +155,7 @@ public static class AIToolAuditArguments
     {
         var start = text.AsSpan().TrimStart();
 
-        if (start.IsEmpty || start[0] is not ('{' or '['))
+        if (start.IsEmpty || start[0] is not ('{' or '[' or '"'))
         {
             return text;
         }
@@ -152,12 +171,17 @@ public static class AIToolAuditArguments
 
             return WithoutSecrets(document.RootElement, depth);
         }
-        catch (JsonException)
+        catch (Exception ex) when (IsUnreadable(ex))
         {
-            // Text that only starts like JSON is a text.
-            return text;
+            // Text that only starts like JSON is a text, unless it may hold a secret nobody can find by its name.
+            return MentionsSecret(text) ? "…" : text;
         }
     }
+
+    private static bool MentionsSecret(string text)
+        => _secretNameParts.Any(part => text.Contains(part, StringComparison.OrdinalIgnoreCase)) ||
+            text.Contains("key\"", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("pin\"", StringComparison.OrdinalIgnoreCase);
 
     private static string SerializeOrName(object value)
     {

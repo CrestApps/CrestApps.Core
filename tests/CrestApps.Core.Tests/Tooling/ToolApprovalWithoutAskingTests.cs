@@ -309,6 +309,30 @@ public sealed class ToolApprovalWithoutAskingTests
         Assert.Null(ToolApprovalPolicy.FromSettings(settings));
     }
 
+    /// <summary>
+    /// Verifies that asking again removes a rule under every key the tool pipeline reads as its kind.
+    /// </summary>
+    [Fact]
+    public void AskingAgain_RemovesARuleStoredUnderTheKindsNumberOrWithSpaces()
+    {
+        // Arrange
+        var settings = new AIToolApprovalSettings
+        {
+            Kinds = new Dictionary<string, ToolApprovalRule>
+            {
+                [((int)AIToolKind.Destructive).ToString(System.Globalization.CultureInfo.InvariantCulture)] = new() { Mode = ToolApprovalMode.Never },
+                [" Security "] = new() { Mode = ToolApprovalMode.Never },
+                ["Write"] = new() { Mode = ToolApprovalMode.Never },
+            },
+        };
+
+        // Act
+        settings.SetRunAllWithoutAsking(false);
+
+        // Assert
+        Assert.Equal(["Write"], settings.Kinds.Keys);
+    }
+
     private static ToolApprovalPolicy CreateAllowAllPolicy()
     {
         var settings = new AIToolApprovalSettings();

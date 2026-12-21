@@ -862,8 +862,18 @@ omit optional fields, or split the operation into multiple smaller calls.
         // it as refused.
         foreach (var request in requests.OfType<Microsoft.Extensions.AI.ToolApprovalRequestContent>())
         {
-            if (request.ToolCall is Microsoft.Extensions.AI.FunctionCallContent call &&
-                refusedCalls?.Contains(call.CallId) == true)
+            if (request.ToolCall is not Microsoft.Extensions.AI.FunctionCallContent call)
+            {
+                continue;
+            }
+
+            // A person's rejection is recorded with what the tool is and does.
+            if (functions.FirstOrDefault(function => string.Equals(function.Name, call.Name, StringComparison.Ordinal))?.GetService(typeof(AIToolAccessSubject)) is AIToolAccessSubject subject)
+            {
+                ToolApprovalRequests.SetTool(request, subject);
+            }
+
+            if (refusedCalls?.Contains(call.CallId) == true)
             {
                 request.AdditionalProperties ??= new Microsoft.Extensions.AI.AdditionalPropertiesDictionary();
                 request.AdditionalProperties[ToolApprovalRequests.NeedsNoApprovalProperty] = true;

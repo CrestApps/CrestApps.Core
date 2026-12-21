@@ -886,6 +886,39 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
+    /// Verifies that the approval request says what the tool is and does, so a call the person rejects is recorded as that.
+    /// </summary>
+    [Fact]
+    public async Task NonStreaming_TheApprovalRequest_SaysWhatTheToolIsAndDoes()
+    {
+        // Arrange
+        var tool = new PausingAgentProbe();
+        var subject = AIToolAccessSubject.Create(AIToolAccessSubjectType.McpTool, tool.Name, "conn", AIToolAccessRule.SignedInUser, AIToolKind.Destructive, true);
+        using var clientContext = CreateCompletionClient(
+            streaming: false,
+            [new SingleToolHandler(new Microsoft.Extensions.AI.ApprovalRequiredAIFunction(tool).WithAccessCheck(subject))],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object,
+            completionResponse: CreateToolCallCompletionResponse(),
+            configureServices: services => services
+                .AddSingleton(TestAccessSubjects.Gate(allowAll: true))
+                .AddSingleton(TestAccessSubjects.Caller(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test")))));
+        using var scope = AIInvocationScope.Begin();
+
+        // Act
+        var response = await clientContext.Client.CompleteAsync(
+            [new AIChatMessage(AIChatRole.User, "Delete item 7.")],
+            new AICompletionContext { ChatDeploymentName = DeploymentName },
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        var request = Assert.Single(response.Messages.SelectMany(message => message.Contents).OfType<Microsoft.Extensions.AI.ToolApprovalRequestContent>());
+        var stored = new ChatTurnToolCall();
+        ToolApprovalRequests.CopyTool(request, stored);
+        Assert.Equal(AIToolAccessSubjectType.McpTool, stored.ToolType);
+        Assert.Equal(AIToolKind.Destructive, stored.ToolKind);
+    }
+
+    /// <summary>
     /// Verifies that a call that needs an approval but that the gate refuses is never shown to a person, as with the
     /// function-invoking chat client: the round is not paused, the tool does not run, and the model is told the call
     /// was refused.
