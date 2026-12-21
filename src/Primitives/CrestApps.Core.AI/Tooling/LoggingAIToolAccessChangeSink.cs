@@ -1,3 +1,4 @@
+using CrestApps.Core.Support;
 using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.AI.Tooling;
@@ -23,20 +24,25 @@ public sealed class LoggingAIToolAccessChangeSink : IAIToolAccessChangeSink
     {
         ArgumentNullException.ThrowIfNull(record);
 
-        if (_logger.IsEnabled(LogLevel.Information))
+        // A change that lets more callers in is a warning: it is what an operator watching the log looks for.
+        var level = record.Loosened ? LogLevel.Warning : LogLevel.Information;
+
+        if (_logger.IsEnabled(level))
         {
-            _logger.LogInformation(
-                "AI tool access change: {Change} {ResourceType} '{ResourceName}' of '{ResourceId}' by '{ChangedBy}' ({ChangedById}), from '{Before}' to '{After}', loosened {Loosened} (trace '{TraceId}').",
-                record.Change,
-                record.ResourceType,
-                record.ResourceName,
-                record.ResourceId,
-                record.ChangedBy,
-                record.ChangedById,
-                record.Before,
-                record.After,
+            _logger.Log(
+                level,
+                "AI tool access change: {Change} {ResourceType} '{ResourceName}' of '{ResourceId}', setting '{Setting}', by '{ChangedBy}' ({ChangedById}), from '{Before}' to '{After}', loosened {Loosened} (trace '{TraceId}').",
+                record.Change.SanitizeForLog(),
+                record.ResourceType.SanitizeForLog(),
+                record.ResourceName.SanitizeForLog(),
+                record.ResourceId.SanitizeForLog(),
+                record.Setting.SanitizeForLog(),
+                record.ChangedBy.SanitizeForLog(),
+                record.ChangedById.SanitizeForLog(),
+                record.Before.SanitizeForLog(),
+                record.After.SanitizeForLog(),
                 record.Loosened,
-                record.TraceId);
+                record.TraceId.SanitizeForLog());
         }
 
         return Task.CompletedTask;

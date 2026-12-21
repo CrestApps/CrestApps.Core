@@ -214,6 +214,23 @@ public sealed class AIToolAuditForensicsTests
     }
 
     [Fact]
+    public async Task AnAccessChangeThatLoosens_IsLoggedAsAWarning_WithItsLineBreaksRemoved()
+    {
+        // Arrange
+        var logger = new LevelRecordingLogger();
+        var sink = new LoggingAIToolAccessChangeSink(new TypedLogger<LoggingAIToolAccessChangeSink>(logger));
+
+        // Act
+        await sink.RecordAsync(new AIToolAccessChangeRecord { ResourceType = "tool-instance", ResourceName = "Refunds\nAI tool access change: forged", Setting = "rule", Change = AIToolAccessChangeTypes.Changed, Loosened = true }, CancellationToken);
+        await sink.RecordAsync(new AIToolAccessChangeRecord { ResourceType = "tool-instance", ResourceName = "Refunds", Setting = "rule", Change = AIToolAccessChangeTypes.Changed }, CancellationToken);
+
+        // Assert
+        Assert.Equal([LogLevel.Warning, LogLevel.Information], logger.Levels);
+        Assert.DoesNotContain(logger.Messages, message => message.Contains('\n'));
+        Assert.Contains("setting 'rule'", logger.Messages[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ACallWithoutServices_IsWrittenToTheLog_AsAWarningWhenRefused()
     {
         // Arrange
@@ -364,6 +381,8 @@ public sealed class AIToolAuditForensicsTests
     {
         public List<LogLevel> Levels { get; } = [];
 
+        public List<string> Messages { get; } = [];
+
         public IDisposable BeginScope<TState>(TState state) => null;
 
         public bool IsEnabled(LogLevel logLevel) => true;
@@ -371,6 +390,24 @@ public sealed class AIToolAuditForensicsTests
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
         {
             Levels.Add(logLevel);
+            Messages.Add(formatter(state, exception));
         }
+    }
+
+    private sealed class TypedLogger<T> : ILogger<T>
+    {
+        private readonly ILogger _inner;
+
+        public TypedLogger(ILogger inner)
+        {
+            _inner = inner;
+        }
+
+        public IDisposable BeginScope<TState>(TState state) => _inner.BeginScope(state);
+
+        public bool IsEnabled(LogLevel logLevel) => _inner.IsEnabled(logLevel);
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+            => _inner.Log(logLevel, eventId, state, exception, formatter);
     }
 }

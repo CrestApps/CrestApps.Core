@@ -517,7 +517,7 @@ services.AddSingleton<IAIToolAuditSink, MyAuditTrailSink>();
 
 Code that starts tool calls on a path of its own names it with `AIToolCallPath.Begin(path)` (or, for a scope that lives as long as a voice session, `AIInvocationContext.Items[AIToolCallPath.ItemKey]`). A host that checks access itself records with `AIToolAuditor.RecordCallAsync` and `AIToolAuditor.RecordOfferDenialsAsync`. A sink that throws does not stop the call; the failure is logged. A call that carries no services, so no sink can be reached, is written to the log instead: a refused or failed call as a warning.
 
-A change that widens or narrows who may reach a tool is recorded too: accepting or revoking the tools of an MCP connection writes an `AIToolAccessChangeRecord` (what changed, who changed it, before and after, and whether it loosened access) to `IAIToolAccessChangeSink`. The default, `LoggingAIToolAccessChangeSink`, logs it at `Information`.
+A change that widens or narrows who may reach a tool is recorded too: accepting or revoking the tools of an MCP connection writes an `AIToolAccessChangeRecord` (what changed and which setting of it, who changed it, before and after, and whether it loosened access) to `IAIToolAccessChangeSink`. An application records its own rule changes the same way, with `Change` set to `AIToolAccessChangeTypes.Added`, `Changed` or `Removed`, so every change lands in one sink. The default, `LoggingAIToolAccessChangeSink`, logs it at `Information`.
 
 ## Custom Tool Registry Provider
 

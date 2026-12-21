@@ -27,6 +27,12 @@ public sealed class AIToolAccessChangeRecord
     public string ResourceName { get; set; }
 
     /// <summary>
+    /// Gets or sets the setting of the record that changed, such as its access rule or the roles of a key, or
+    /// <see langword="null"/> when the change is about the record as a whole.
+    /// </summary>
+    public string Setting { get; set; }
+
+    /// <summary>
     /// Gets or sets what was done, such as <see cref="AIToolAccessChangeTypes.Accepted"/>.
     /// </summary>
     public string Change { get; set; }
