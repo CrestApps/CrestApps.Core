@@ -3,9 +3,10 @@
 @using CrestApps.Core.AI.Mcp
 @using CrestApps.Core.AI.Mcp.Models
 @using CrestApps.Core.AI.Mcp.Services
+@using CrestApps.Core.AI.Tooling
 @using CrestApps.Core.Services
 @using CrestApps.Core.Startup.Shared.Services
-@inject ICatalog<McpConnection> Catalog
+@inject ISourceCatalogManager<McpConnection> Catalog
 @inject IMcpServerMetadataCacheProvider MetadataProvider
 @inject IMcpToolPinService PinService
 @inject IStoreCommitter StoreCommitter
@@ -74,15 +75,21 @@ else
                             <td><input class="form-check-input" type="checkbox" id="@id" checked="@_selected.Contains(selection)" @onchange="e => Toggle(selection, e)" /></td>
                             <td>
                                 <label for="@id"><code>@change.Name</code></label>
+                                @* What is shown is what the model reads: the text without hidden characters, cut where the model's copy is cut. *@
                                 @if (!string.IsNullOrEmpty(change.Tool?.Description))
                                 {
-                                    <div class="small text-muted">@change.Tool.Description</div>
+                                    var cleanDescription = RemoteToolText.Sanitize(change.Tool.Description);
+                                    <div class="small text-muted">@RemoteToolText.Limit(change.Tool.Description)</div>
+                                    if (cleanDescription.Length > RemoteToolText.MaxDescriptionLength)
+                                    {
+                                        <div class="small text-warning">The model reads only the first @RemoteToolText.MaxDescriptionLength of the description's @cleanDescription.Length characters.</div>
+                                    }
                                 }
                                 @if (change.Tool?.InputSchema is { } schema)
                                 {
                                     <details class="small">
                                         <summary>Full input schema</summary>
-                                        <pre class="mb-0">@schema.ToString()</pre>
+                                        <pre class="mb-0">@RemoteToolText.SanitizeSchema(schema).ToString()</pre>
                                     </details>
                                 }
                             </td>

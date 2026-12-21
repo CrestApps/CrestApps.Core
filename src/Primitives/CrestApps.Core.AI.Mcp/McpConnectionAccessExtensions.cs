@@ -26,8 +26,7 @@ public static class McpConnectionAccessExtensions
 
         connection.TryGet<McpConnectionAccessMetadata>(out var access);
 
-        AIToolConnectionAccessSettings toolSettings = null;
-        access?.Tools?.TryGetValue(toolName, out toolSettings);
+        var toolSettings = access?.GetToolSettings(toolName);
 
         return AIToolAccessSubject.ForMcpTool(connection.ItemId, toolName, access, toolSettings, connection.DisplayText);
     }

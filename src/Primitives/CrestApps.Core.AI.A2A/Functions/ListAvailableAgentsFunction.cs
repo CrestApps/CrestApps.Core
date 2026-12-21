@@ -97,13 +97,17 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
         {
             var connectionStore = arguments.Services.GetRequiredService<ICatalog<A2AConnection>>();
             var agentCardCache = arguments.Services.GetRequiredService<IA2AAgentCardCacheService>();
-            var connections = offeredContext.A2AConnectionIds is { Length: > 0 } connectionIds
+            // Only the remote skills the request handed to the model are listed: the registry leaves out a skill the
+            // caller may not use and one whose name would shadow another tool, and the model must not be told of it.
+            var offeredSkillIds = A2AOfferedSkills.GetOfferedToolIds(offeredContext);
+            var connections = offeredContext.A2AConnectionIds is { Length: > 0 } connectionIds && offeredSkillIds.Count > 0
                 ? await connectionStore.GetAsync(connectionIds, cancellationToken)
                 : [];
             foreach (var connection in connections)
             {
                 // A connection the caller may use none of leaves no trace in the list, and its card is not fetched.
                 if (string.IsNullOrWhiteSpace(connection.Endpoint) ||
+                    !A2AOfferedSkills.OffersAnySkillOf(offeredSkillIds, connection.ItemId) ||
                     !await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(string.IsNullOrEmpty(connection.DisplayText) ? connection.ItemId : connection.DisplayText), cancellationToken))
                 {
                     continue;
@@ -117,11 +121,12 @@ internal sealed class ListAvailableAgentsFunction : AIFunction
                         continue;
                     }
 
-                    // The skills the tool registry offers, under the names it offers them, each checked as the registry checks
+                    // The skills the request offered, under the names it offered them, each checked as the registry checks
                     // it. What the remote agent wrote is cleaned and marked as untrusted.
                     foreach (var (skill, skillName) in A2AOfferedSkills.Get(agentCard, connection, logger: null))
                     {
-                        if (!await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(skillName), cancellationToken))
+                        if (!offeredSkillIds.Contains(A2AOfferedSkills.ToolId(connection.ItemId, skillName)) ||
+                            !await arguments.Services.IsAIToolOfferedAsync(connection.CreateAccessSubject(skillName), cancellationToken))
                         {
                             continue;
                         }

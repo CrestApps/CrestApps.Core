@@ -320,7 +320,7 @@ services.Configure<McpServerOptions>(options =>
 
 ### Permission Control
 
-When using `OpenId` authentication, the `RequireAccessPermission` property (default: `true`) controls whether the `AccessMcpServer` permission is checked. When set to `false`, any authenticated user can access the MCP server.
+When using `OpenId` authentication, the `RequireAccessPermission` property (default: `true`) controls whether the host checks that the caller may use the MCP server. When set to `false`, any authenticated user can access the MCP server. The check is the host's: the sample hosts authenticate with the default (cookie) scheme and require the `Administrator` role, and Orchard Core checks its `AccessMcpServer` permission. Either way, each caller is offered only the tools the access gate lets them call.
 
 **Example** — API key authentication:
 

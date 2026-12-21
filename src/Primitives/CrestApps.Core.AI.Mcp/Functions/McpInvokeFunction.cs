@@ -86,6 +86,19 @@ internal sealed class McpInvokeFunction : AIFunction
         var id = GetRequiredStringArgument(arguments, "id");
         var inputs = GetOptionalObjectArgument(arguments, "inputs");
 
+        // The id comes from the model. It is checked before it is used anywhere, audit records included, so a model a
+        // prompt took over cannot write long or arbitrary text into them: a tool must have a name MCP allows, and a
+        // prompt or resource id must be of a sane length without control characters.
+        if (!IsWellFormedId(type, id))
+        {
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug("AI tool '{ToolName}' refused a capability id that is not well formed.", Name);
+            }
+
+            return NotAvailable();
+        }
+
         // The tool reaches only what the request it was offered for selected: one of its MCP connections and, for a
         // tool, one of the tools the request takes from that connection. The selection is the one the tool registry
         // bound to the tool when it offered it (an agent's own, inside an agent), not the ambient one. Anything else
@@ -381,6 +394,26 @@ internal sealed class McpInvokeFunction : AIFunction
     /// </summary>
     /// <param name="result">The result, as the MCP client returned it.</param>
     /// <returns>The marked result, as JSON.</returns>
+    /// <summary>
+    /// The longest prompt name or resource URI <c>mcp_invoke</c> accepts, in characters.
+    /// </summary>
+    internal const int MaxCapabilityIdLength = 2048;
+
+    private static bool IsWellFormedId(string type, string id)
+    {
+        if (string.IsNullOrEmpty(id))
+        {
+            return false;
+        }
+
+        if (string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase))
+        {
+            return RemoteToolText.IsValidMcpToolName(id);
+        }
+
+        return id.Length <= MaxCapabilityIdLength && !id.Any(char.IsControl);
+    }
+
     internal static string MarkUntrusted(object result)
     {
         return JsonSerializer.Serialize(new

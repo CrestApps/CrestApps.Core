@@ -187,14 +187,17 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             {
                 // A call to a tool that needs a person's approval pauses the request: the caller gets approval
                 // requests instead of results and resumes with the answers. The tool does not run.
-                if (RequiresApproval(data.Value.ToolCalls, allFunctions))
+                // A call the gate would refuse is not shown to a person: it is refused without an approval.
+                var refusedCalls = await GetRefusedCallIdsAsync(data.Value.ToolCalls, allFunctions, cancellationToken);
+
+                if (RequiresApproval(data.Value.ToolCalls, allFunctions, refusedCalls))
                 {
-                    toolMessages.Add(CreateApprovalRequestMessage(data.Value.ToolCalls, allFunctions));
+                    toolMessages.Add(CreateApprovalRequestMessage(data.Value.ToolCalls, allFunctions, refusedCalls));
 
                     return CreateToolTurnResponse(toolMessages, data.Value, usage);
                 }
 
-                var toolResults = await ProcessToolCallsAsync(prompts, data.Value.ToolCalls, allFunctions);
+                var toolResults = await ProcessToolCallsAsync(prompts, data.Value.ToolCalls, allFunctions, refusedCalls);
 
                 // A tool can end the turn after its round, for example an agent that paused for an approval; the model
                 // is not asked again.
@@ -431,11 +434,14 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
 
                     // A call to a tool that needs a person's approval pauses the request: the caller gets approval
                     // requests instead of results and resumes with the answers.
-                    if (RequiresApproval(toolCalls, allFunctions))
+                    // A call the gate would refuse is not shown to a person: it is refused without an approval.
+                    var refusedCalls = await GetRefusedCallIdsAsync(toolCalls, allFunctions, cancellationToken);
+
+                    if (RequiresApproval(toolCalls, allFunctions, refusedCalls))
                     {
                         yield return new Microsoft.Extensions.AI.ChatResponseUpdate(
                             Microsoft.Extensions.AI.ChatRole.Assistant,
-                            CreateApprovalRequests(toolCalls, allFunctions))
+                            CreateApprovalRequests(toolCalls, allFunctions, refusedCalls))
                         {
                             ResponseId = update.CompletionId,
                             ModelId = update.Model,
@@ -453,7 +459,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
                         break;
                     }
 
-                    var toolResults = await ProcessToolCallsAsync(prompts, toolCalls, allFunctions);
+                    var toolResults = await ProcessToolCallsAsync(prompts, toolCalls, allFunctions, refusedCalls);
 
                     yield return new Microsoft.Extensions.AI.ChatResponseUpdate(
                         Microsoft.Extensions.AI.ChatRole.Tool,
@@ -569,7 +575,11 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         return result;
     }
 
-    private async Task<List<(string CallId, string Result)>> ProcessToolCallsAsync(List<ChatMessage> prompts, IEnumerable<ChatToolCall> toolCalls, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
+    private async Task<List<(string CallId, string Result)>> ProcessToolCallsAsync(
+        List<ChatMessage> prompts,
+        IEnumerable<ChatToolCall> toolCalls,
+        IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
+        HashSet<string> refusedCalls = null)
     {
         var results = new List<(string CallId, string Result)>();
 
@@ -583,6 +593,14 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
 
         foreach (var toolCall in toolCalls)
         {
+            // A call the gate refused before anyone was asked was audited then: it is answered without running it.
+            if (refusedCalls?.Contains(toolCall.Id) == true)
+            {
+                prompts.Add(new ToolChatMessage(toolCall.Id, ToolApprovalRequests.RefusedReason));
+
+                continue;
+            }
+
             await InvokeToolCallAsync(prompts, toolCall, functions);
         }
 
@@ -774,15 +792,50 @@ omit optional fields, or split the operation into multiple smaller calls.
     }
 
     /// <summary>
-    /// Determines whether one of the tool calls is to a tool that needs a person's approval.
+    /// Determines whether one of the tool calls is to a tool that needs a person's approval, leaving out the calls the
+    /// gate refuses: those are never shown to a person.
     /// </summary>
     /// <param name="toolCalls">The tool calls.</param>
     /// <param name="functions">The functions the request offers.</param>
+    /// <param name="refusedCalls">The ids of the calls the gate refuses, or <see langword="null"/>.</param>
     /// <returns><see langword="true"/> when a call needs an approval.</returns>
-    private static bool RequiresApproval(IEnumerable<ChatToolCall> toolCalls, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
+    private static bool RequiresApproval(IEnumerable<ChatToolCall> toolCalls, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions, HashSet<string> refusedCalls = null)
     {
-        return toolCalls.Any(call => functions.FirstOrDefault(function => function.Name == call.FunctionName)
-            ?.GetService<Microsoft.Extensions.AI.ApprovalRequiredAIFunction>() is not null);
+        return toolCalls.Any(call => refusedCalls?.Contains(call.Id) != true && NeedsApproval(call, functions));
+    }
+
+    private static bool NeedsApproval(ChatToolCall call, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
+    {
+        return functions.FirstOrDefault(function => function.Name == call.FunctionName)
+            ?.GetService<Microsoft.Extensions.AI.ApprovalRequiredAIFunction>() is not null;
+    }
+
+    /// <summary>
+    /// Gets the calls of a round that need a person's approval but that the gate would refuse, as the approval check of
+    /// the function-invoking chat client does (see <c>UseToolApprovalAccessCheck</c>): a person is never asked to allow a
+    /// call that is refused after the approval. Each refusal is audited here.
+    /// </summary>
+    /// <param name="toolCalls">The tool calls.</param>
+    /// <param name="functions">The functions the request offers.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The ids of the refused calls, or <see langword="null"/> when none is.</returns>
+    private async Task<HashSet<string>> GetRefusedCallIdsAsync(
+        IEnumerable<ChatToolCall> toolCalls,
+        IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
+        CancellationToken cancellationToken)
+    {
+        HashSet<string> refused = null;
+
+        foreach (var call in toolCalls)
+        {
+            if (NeedsApproval(call, functions) &&
+                await ToolApprovalAccessCheckChatClient.IsRefusedAsync(_serviceProvider, ToFunctionCallContent(call), functions, cancellationToken))
+            {
+                (refused ??= new HashSet<string>(StringComparer.Ordinal)).Add(call.Id);
+            }
+        }
+
+        return refused;
     }
 
     /// <summary>
@@ -792,14 +845,31 @@ omit optional fields, or split the operation into multiple smaller calls.
     /// </summary>
     /// <param name="toolCalls">The tool calls.</param>
     /// <param name="functions">The functions the request offers.</param>
+    /// <param name="refusedCalls">The ids of the calls the gate refuses, or <see langword="null"/>.</param>
     /// <returns>The approval requests.</returns>
-    private static List<Microsoft.Extensions.AI.AIContent> CreateApprovalRequests(IEnumerable<ChatToolCall> toolCalls, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
+    private static List<Microsoft.Extensions.AI.AIContent> CreateApprovalRequests(
+        IEnumerable<ChatToolCall> toolCalls,
+        IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
+        HashSet<string> refusedCalls = null)
     {
         var requests = toolCalls
             .Select(call => (Microsoft.Extensions.AI.AIContent)new Microsoft.Extensions.AI.ToolApprovalRequestContent($"ficc_{call.Id}", ToFunctionCallContent(call)))
             .ToList();
 
         ToolApprovalRequests.MarkCallsThatNeedNoApproval(requests, functions);
+
+        // The person is asked about the other calls only: a refused call is not shown, and the run that resumes rejects
+        // it as refused.
+        foreach (var request in requests.OfType<Microsoft.Extensions.AI.ToolApprovalRequestContent>())
+        {
+            if (request.ToolCall is Microsoft.Extensions.AI.FunctionCallContent call &&
+                refusedCalls?.Contains(call.CallId) == true)
+            {
+                request.AdditionalProperties ??= new Microsoft.Extensions.AI.AdditionalPropertiesDictionary();
+                request.AdditionalProperties[ToolApprovalRequests.NeedsNoApprovalProperty] = true;
+                request.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
+            }
+        }
 
         return requests;
     }
@@ -809,10 +879,14 @@ omit optional fields, or split the operation into multiple smaller calls.
     /// </summary>
     /// <param name="toolCalls">The tool calls.</param>
     /// <param name="functions">The functions the request offers.</param>
+    /// <param name="refusedCalls">The ids of the calls the gate refuses, or <see langword="null"/>.</param>
     /// <returns>The message.</returns>
-    private static Microsoft.Extensions.AI.ChatMessage CreateApprovalRequestMessage(IEnumerable<ChatToolCall> toolCalls, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
+    private static Microsoft.Extensions.AI.ChatMessage CreateApprovalRequestMessage(
+        IEnumerable<ChatToolCall> toolCalls,
+        IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
+        HashSet<string> refusedCalls = null)
     {
-        return new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, CreateApprovalRequests(toolCalls, functions));
+        return new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, CreateApprovalRequests(toolCalls, functions, refusedCalls));
     }
 
     /// <summary>

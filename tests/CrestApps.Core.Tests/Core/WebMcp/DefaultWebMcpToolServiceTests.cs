@@ -185,7 +185,10 @@ public sealed class DefaultWebMcpToolServiceTests
                 services.AddSingleton(tool);
             });
 
-        await service.InvokeAsync(_user, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
+        // The call is decided for the user it is given, who is also the caller the tool reads.
+        var caller = signedIn ? _user : new ClaimsPrincipal(new ClaimsIdentity());
+
+        await service.InvokeAsync(caller, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
 
         Assert.Equal(runs, tool.CallCount);
     }
@@ -363,10 +366,14 @@ public sealed class DefaultWebMcpToolServiceTests
         Assert.Equal(WebMcpToolInvocationStatus.NotFound, call.Status);
     }
 
+    /// <summary>
+    /// Verifies that a call is decided for the user it is given: a visitor is not offered a tool for signed-in users, so
+    /// the call does not reach it and the agent is told the tool is not found, an error.
+    /// </summary>
     [Theory]
-    [InlineData(false, WebMcpToolInvocationStatus.Failed)]
+    [InlineData(false, WebMcpToolInvocationStatus.NotFound)]
     [InlineData(true, WebMcpToolInvocationStatus.Succeeded)]
-    public async Task InvokeAsync_ACallTheToolRefuses_IsAFailure(bool signedIn, WebMcpToolInvocationStatus status)
+    public async Task InvokeAsync_IsDecidedForTheUserItIsGiven(bool signedIn, WebMcpToolInvocationStatus status)
     {
         var service = CreateService(
             new WebMcpOptions
@@ -375,9 +382,11 @@ public sealed class DefaultWebMcpToolServiceTests
             },
             services => services.AddAccessRuleTestTool(signedIn).Selectable());
 
-        var result = await service.InvokeAsync(_user, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
+        var caller = signedIn ? _user : new ClaimsPrincipal(new ClaimsIdentity());
+        var result = await service.InvokeAsync(caller, AccessRuleTestTool.TheName, null, TestContext.Current.CancellationToken);
 
         Assert.Equal(status, result.Status);
+        Assert.Equal(!signedIn, result.IsError);
     }
 
     [Fact]
@@ -491,6 +500,28 @@ public sealed class DefaultWebMcpToolServiceTests
         var service = CreateService(new WebMcpOptions { Tools = ["docs", "old-docs"] }, configure: services => AddToolInstance(services, instance, withoutRules));
 
         Assert.Empty(await service.GetToolsAsync(_user, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// Verifies that a WebMCP call runs as the user it was offered to, not as whoever the request's user accessor
+    /// holds, so the tool's own access check decides for the same principal as the offer.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_RunsTheToolAsTheUserItWasOfferedTo()
+    {
+        var accessor = TestAccessSubjects.Caller(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "someone-else")], "Test")));
+        var service = CreateService(
+            new WebMcpOptions { Tools = [UserProbeTestTool.TheName] },
+            services =>
+            {
+                services.AddSingleton(accessor);
+                services.AddCoreAITool<UserProbeTestTool>(UserProbeTestTool.TheName).AnonymousSafe().Selectable();
+            });
+
+        var result = await service.InvokeAsync(_user, UserProbeTestTool.TheName, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal("user-1", result.Text);
+        Assert.Equal("someone-else", accessor.User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
     }
 
     private static AIToolInstance CreateInstance()

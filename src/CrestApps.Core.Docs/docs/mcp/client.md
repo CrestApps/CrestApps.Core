@@ -224,7 +224,7 @@ builder.Services.AddSingleton<IOAuth2MtlsHandlerFactory, GuardedOAuth2MtlsHandle
 
 ### McpConnection
 
-MCP connections are stored as catalog entries via `McpConnection`:
+MCP connections are stored as catalog entries via `McpConnection`. Create, update and delete them through `ISourceCatalogManager<McpConnection>`, not `ICatalog<McpConnection>`: the manager runs the connection's handlers, which check its access rule and clear its cached tool listing. A host that writes the catalog directly keeps serving the old listing, and stores rules nobody checked. Accepting or revoking tools through `IMcpToolPinService` clears the cached listing too.
 
 ```csharp
 public sealed class McpConnection : SourceCatalogEntry, IDisplayTextAwareModel
@@ -396,7 +396,7 @@ This ensures the orchestrator knows which MCP connections to query for tools whe
 
 ## Who may call a connection's tools
 
-A connection says who may call its remote tools, what they do and whether each call needs an approval, in `McpConnectionAccessMetadata` (stored in `Properties`). It has the fields of every tool configured as data (`Callers`: `Default`, `Anyone`, `SignedInUsers` or `Permissions`, and `Permissions`), a `Kind` and `RequiresApproval`, plus `Tools`, settings that override the connection's for single tools, keyed by the remote tool name.
+A connection says who may call its remote tools, what they do and whether each call needs an approval, in `McpConnectionAccessMetadata` (stored in `Properties`). It has the fields of every tool configured as data (`Callers`: `Default`, `Anyone`, `SignedInUsers` or `Permissions`, and `Permissions`), a `Kind` and `RequiresApproval`, plus `Tools`, settings that override the connection's for single tools, keyed by the remote tool name. Look an override up with `GetToolSettings(toolName)`: it matches the name exactly, and otherwise ignoring case, so a server that renames a tool only by case keeps its rule.
 
 - A connection saved without it needs its **default permission** (the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `McpConnection` resource), is **`External`** and so **needs an approval** for each call.
 - An override with `Callers = Default` keeps the connection's callers, `Kind = Unspecified` keeps its kind, and an approval on either applies.
@@ -464,7 +464,7 @@ Remote descriptions are cut to 1,024 characters (`RemoteToolText.MaxDescriptionL
 
 ### Remote text and names
 
-A remote server writes the names, descriptions and input schemas the model reads, so `RemoteToolText` removes the characters a person reviewing them cannot see: Unicode tag characters (U+E0000 to U+E007F), zero-width characters (U+200B to U+200F, U+2060 to U+2064, U+FEFF), bidirectional controls (U+202A to U+202E, U+2066 to U+2069), variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF), the soft hyphen (U+00AD), the Mongolian vowel separator (U+180E), the combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the interlinear annotation characters (U+FFF9 to U+FFFB).
+A remote server writes the names, descriptions and input schemas the model reads, so `RemoteToolText` removes the characters a person reviewing them cannot see: Unicode tag characters (U+E0000 to U+E007F), zero-width characters (U+200B to U+200F, U+2060 to U+2064, U+FEFF), bidirectional controls (U+202A to U+202E, U+2066 to U+2069), variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF), the soft hyphen (U+00AD), the Arabic letter mark (U+061C), the Mongolian free variation selectors and vowel separator (U+180B to U+180F), the combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the Braille blank (U+2800), the interlinear annotation characters (U+FFF9 to U+FFFB) and the musical symbol formatting characters (U+1D173 to U+1D17A). A tool review page should show this cleaned text, cut where the model's copy is cut, so the reviewer approves what the model reads; the sample hosts do.
 
 - A remote tool's input schema reaches the model whole, so every string value and every key in it is cleaned the same way (`RemoteToolText.SanitizeSchema`): `$comment`, extension (`x-`) values, `format`, and the keys and strings of the values in `default` and `examples` included. A `description` is also cut like a description and a `title` like a name; nothing else is cut. What decides whether a call is valid is left exactly as the server wrote it, so cleaning never changes what the tool accepts: the names the schema defines and refers to (the keys of `properties`, `patternProperties`, `$defs`, `definitions`, `dependentSchemas`, `dependentRequired` and `dependencies`, the names listed in `required`, `dependentRequired` and `dependencies`, and the values of `$ref`, `$dynamicRef`, `$id`, `$anchor` and `$dynamicAnchor`), the values of `enum` and `const`, and `pattern`.
 - A tool whose schema hides characters in any of those is not offered at all, with a warning, and `mcp_invoke` answers that it is not available (`RemoteToolText.HasHiddenContractText`): a property name spelled in Unicode tag characters would otherwise carry text to the model that nobody reviewing the tool can see.

@@ -393,8 +393,8 @@ A client that signs in with a key, such as the A2A host's API key or the MCP ser
 
 - Every tool a request gets, whatever its source, is wrapped in one access check. The check is outside the approval wrapper, so a call the caller may not make is refused before the tool runs, and an earlier approval does not stand in for it. A tool the caller's rule does not allow is never offered, so no approval card is shown for it. A policy that decides per record can still refuse a call after a person approved it.
 - A refused call does not run the tool. The model gets a short text that says so, and the call is counted in `crestapps.core.ai.tool.denied`.
-- A check that cannot run refuses the call: the policy throws, or `AIFunctionArguments.Services` is not set. An offer check that throws does not offer the tool and logs the error.
-- The decision to offer is cached for the request, per tool and caller.
+- A check that cannot run refuses the call: the policy throws, or `AIFunctionArguments.Services` is not set. An offer check that throws does not offer the tool, logs the error and is not remembered, so the next offer check asks again.
+- The decision to offer is cached for the DI scope (one request), per tool, caller and rule. An offer may therefore depend only on those: a permission revoked during a request is still offered until the request ends, while each call is decided again. A long-lived scope, such as a background job's, should not hold offers across callers' permission changes.
 - A second rule on the same tool throws, and so does `.AnonymousSafe()` on a `Destructive` or `Security` tool.
 
 #### Tools that declare no rule
@@ -412,7 +412,7 @@ builder.Services.PostConfigure<AIToolDefinitionOptions>(options =>
     options.Tools["generate_image"].AccessRule = AIToolAccessRule.ForPermission(new StaffRequirement()));
 ```
 
-To decide differently, register your own `IAIToolAccessGate`, or derive from `DefaultAIToolAccessGate` and override `AuthorizePermissionAsync`, `OfferPolicyAsync` or `AuthorizePolicyAsync`. Both the offer and the call go through the gate, so they never disagree. `IAIToolCallAuthorizer` is obsolete. An authorizer a host still registers is asked about each call of a tool that needs a permission or a policy, after the gate allows it, and both must allow the call. It is not asked about offers, so move its logic into the gate.
+To decide differently, register your own `IAIToolAccessGate`, or derive from `DefaultAIToolAccessGate` and override `AuthorizePermissionAsync`, `OfferPolicyAsync` or `AuthorizePolicyAsync`. `AuthorizePermissionAsync(caller, resource, requirements, services, cancellationToken)` decides every permission check: a rule's requirement in code, and each check `IAIToolPermissionResolver` gives for permissions configured as data (`PermissionNames`, and a default permission), with the resource it names. Override it once and every permission rule follows. Both the offer and the call go through the gate, so they never disagree. `IAIToolCallAuthorizer` is obsolete. An authorizer a host still registers is asked about each call of a tool that needs a permission or a policy, after the gate allows it, and both must allow the call. It is not asked about offers, so move its logic into the gate.
 
 #### Tools that are not registered in code
 

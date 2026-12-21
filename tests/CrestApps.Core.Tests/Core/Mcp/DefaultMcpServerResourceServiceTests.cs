@@ -142,6 +142,26 @@ public sealed class DefaultMcpServerResourceServiceTests
         }
     }
 
+    /// <summary>
+    /// Verifies that a URI the list gives to a catalog resource is read from that resource, under its rule, as the list
+    /// decides: a resource registered in code with the same URI never stands in for it.
+    /// </summary>
+    [Fact]
+    public async Task AUriTheListGivesToACatalogResource_IsReadFromIt_NeverFromACodeResourceWithTheSameUri()
+    {
+        var restricted = CreateCatalogResource("duplicate", "resource://duplicate");
+        restricted.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.Permissions, Permissions = ["ManageEverything"] });
+
+        var service = CreateService([restricted], [CreateServerResource("duplicate", "resource://duplicate")], []);
+
+        Assert.Empty(await service.ListAsync());
+
+        var refused = await Assert.ThrowsAsync<McpException>(async () =>
+            await service.ReadAsync(CreateReadRequest("resource://duplicate"), TestContext.Current.CancellationToken));
+
+        Assert.Equal("Resource 'resource://duplicate' not found.", refused.Message);
+    }
+
     [Theory]
     [InlineData(null, "reports/q1.csv", "/reports/q1.csv")]
     [InlineData("/public/", "reports/q1.csv", "/public/reports/q1.csv")]

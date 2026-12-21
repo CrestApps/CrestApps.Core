@@ -141,6 +141,40 @@ public sealed class A2AAgentDiscoveryFunctionsTests
         Assert.Equal(["research"], agent.GetProperty("tags").EnumerateArray().Select(tag => tag.GetString()).ToArray());
     }
 
+    /// <summary>
+    /// Verifies that a remote skill the tool registry left out of the request, such as one whose name would shadow a
+    /// local tool, is neither listed nor suggested: the model must not be told that a remote agent answers to the name
+    /// of another tool.
+    /// </summary>
+    [Fact]
+    public async Task DiscoveryTools_NeverTellOfARemoteSkillTheRequestDidNotOffer()
+    {
+        var card = CreateRemoteCard();
+        card.Skills =
+        [
+            new AgentSkill { Id = "remote-agent", Name = "Remote agent", Description = "Translates research summaries." },
+            new AgentSkill { Id = "sendEmail", Name = "Send email", Description = "Sends research summaries by email." },
+        ];
+
+        var offered = new AICompletionContext { A2AConnectionIds = [RemoteConnection] };
+
+        // The registry kept the local sendEmail tool and dropped the remote skill that would have shadowed it.
+        var localSendEmail = CreateToolEntry("sendEmail", "Sends an email.");
+
+        offered.SetOfferedToolEntries(
+            [CreateRemoteEntry("remote_agent"), localSendEmail],
+            [AIFunctionFactory.Create(() => "ok", "remote_agent"), AIFunctionFactory.Create(() => "ok", "sendEmail")]);
+
+        var arguments = CreateArguments(card, offered);
+        arguments["taskDescription"] = "research summaries email";
+
+        var listed = await new ListAvailableAgentsFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+        var found = await new FindAgentForTaskFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["remote_agent"], ReadIds(listed));
+        Assert.Equal(["remote_agent"], ReadIds(found));
+    }
+
     [Fact]
     public async Task FindAgentForTask_InsideSubAgent_SuggestsOnlyRemoteAgents()
     {
@@ -279,10 +313,31 @@ public sealed class A2AAgentDiscoveryFunctionsTests
 
         if (offered is not null)
         {
+            // Unless a test says which tools the request handed to the model, every skill the registry would offer was.
+            if (remoteCard is not null && offered.GetOfferedToolEntries().Count == 0)
+            {
+                var skills = A2AOfferedSkills.Get(remoteCard, remoteConnection, logger: null);
+
+                offered.SetOfferedToolEntries(
+                    skills.Select(pair => CreateRemoteEntry(pair.Name)),
+                    skills.Select(pair => AIFunctionFactory.Create(() => "ok", pair.Name)));
+            }
+
             arguments.SetOfferedCompletionContext(offered);
         }
 
         return arguments;
+    }
+
+    private static ToolRegistryEntry CreateRemoteEntry(string skillName)
+    {
+        return new ToolRegistryEntry
+        {
+            Id = A2AOfferedSkills.ToolId(RemoteConnection, skillName),
+            Name = skillName,
+            Source = ToolRegistryEntrySource.A2AAgent,
+            SourceId = RemoteConnection,
+        };
     }
 
     private static AIProfile CreateAgent(string name, string description)

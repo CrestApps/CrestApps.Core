@@ -95,7 +95,9 @@ internal sealed class AgentProxyTool : AIFunction
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
             var profiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
-            var agentProfile = profiles?.FirstOrDefault(p => string.Equals(p.Name, _agentProfileName, StringComparison.OrdinalIgnoreCase));
+            // The agent of the exact name runs; another casing is a fallback only, so "Support" never runs "support".
+            var agentProfile = profiles?.FirstOrDefault(p => string.Equals(p.Name, _agentProfileName, StringComparison.Ordinal))
+                ?? profiles?.FirstOrDefault(p => string.Equals(p.Name, _agentProfileName, StringComparison.OrdinalIgnoreCase));
 
             if (agentProfile is null)
             {

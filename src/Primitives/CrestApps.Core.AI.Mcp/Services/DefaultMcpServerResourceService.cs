@@ -75,8 +75,18 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
 
         var services = request.Services ?? _services;
         var options = GetServerOptions(services);
+        var uri = request.Params.Uri;
 
-        // Try resources from registered providers first. One the settings do not expose is not found.
+        // The catalog is asked first, as the list asks it first: a URI the list gives to a catalog resource is read from
+        // that resource, under its rule, and never from a provider or SDK resource with the same URI, and the reverse.
+        var catalogEntry = await FindCatalogEntryAsync(uri, cancellationToken);
+
+        if (catalogEntry.Entry is not null && catalogEntry.Owns)
+        {
+            return await ReadCatalogResourceAsync(services, options, catalogEntry.Entry, uri, cancellationToken);
+        }
+
+        // Then resources from registered providers. One the settings do not expose is not found.
         foreach (var provider in _resourceProviders)
         {
             var skillResource = (await provider.GetResourcesAsync())
@@ -101,25 +111,54 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
                 : throw new McpException($"Resource '{request.Params.Uri}' not found.");
         }
 
-        // Try catalog-managed resources.
-        var uri = request.Params.Uri;
-        var schemeEnd = uri.IndexOf("://", StringComparison.Ordinal);
-        if (schemeEnd < 0)
+        // Last, a catalog resource whose item id the URI names, though its URI is not the one asked for.
+        if (catalogEntry.InvalidFormat)
         {
             throw new McpException($"Invalid resource URI format: '{uri}'. Expected format: scheme://itemId/path");
+        }
+
+        return await ReadCatalogResourceAsync(services, options, catalogEntry.Entry, uri, cancellationToken);
+    }
+
+    /// <summary>
+    /// Finds the catalog resource a URI names by its item id (<c>scheme://itemId/path</c>), and whether the URI is the
+    /// resource's own (its URI, or one its template matches), as the list gives it.
+    /// </summary>
+    private async Task<(McpResource Entry, bool Owns, bool InvalidFormat)> FindCatalogEntryAsync(string uri, CancellationToken cancellationToken)
+    {
+        var schemeEnd = uri?.IndexOf("://", StringComparison.Ordinal) ?? -1;
+
+        if (schemeEnd < 0)
+        {
+            return (null, false, true);
         }
 
         var afterScheme = uri[(schemeEnd + 3)..];
         var slashIndex = afterScheme.IndexOf('/');
         var itemId = slashIndex >= 0 ? afterScheme[..slashIndex] : afterScheme;
         var entry = (await _catalog.GetAllAsync(cancellationToken)).FirstOrDefault(resource => string.Equals(resource.ItemId, itemId, StringComparison.OrdinalIgnoreCase));
+
+        if (entry?.Resource?.Uri is null)
+        {
+            return (null, false, false);
+        }
+
+        var owns = McpResourceUri.IsTemplate(entry.Resource.Uri)
+            ? McpResourceUri.TryMatch(entry.Resource.Uri, uri, out _)
+            : string.Equals(entry.Resource.Uri, uri, StringComparison.Ordinal);
+
+        return (entry, owns, false);
+    }
+
+    private static async Task<ReadResourceResult> ReadCatalogResourceAsync(IServiceProvider services, McpServerOptions options, McpResource entry, string uri, CancellationToken cancellationToken)
+    {
         // A resource the settings do not expose, or that the client may not read, is not found.
         if (entry?.Resource?.Uri is null || !await IsCatalogResourceAvailableAsync(services, options, entry, use: true, cancellationToken))
         {
             throw new McpException($"Resource '{uri}' not found.");
         }
 
-        var handler = request.Services.GetKeyedService<IMcpResourceTypeHandler>(entry.Source);
+        var handler = services?.GetKeyedService<IMcpResourceTypeHandler>(entry.Source);
         if (handler is null)
         {
             throw new McpException($"No handler found for resource type '{entry.Source}'.");

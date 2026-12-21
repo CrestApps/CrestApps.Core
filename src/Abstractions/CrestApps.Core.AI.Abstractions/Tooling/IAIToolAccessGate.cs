@@ -14,19 +14,27 @@ namespace CrestApps.Core.AI.Tooling;
 /// <item><description>No rule: never offered, never called.</description></item>
 /// <item><description><see cref="AIToolAccessRule.AnonymousSafe"/>: offered to and called by anyone.</description></item>
 /// <item><description><see cref="AIToolAccessRule.SignedInUser"/>: only a signed-in person (<see cref="AIToolCallerTrust.User"/>).</description></item>
-/// <item><description>A permission: the application's authorization service decides, for visitors too.</description></item>
+/// <item><description>
+/// A permission (a requirement, permission names or a record's default permission): the application's authorization
+/// service decides, for visitors too, except that a permission never opens a <see cref="AIToolKind.Destructive"/> or
+/// <see cref="AIToolKind.Security"/> tool to a visitor.
+/// </description></item>
 /// <item><description>
 /// A policy: <see cref="IAIToolAccessPolicy.CanOfferAsync"/> to offer, <see cref="IAIToolAccessPolicy.AuthorizeAsync"/>
 /// to call. A visitor is refused first unless <see cref="IAIToolAccessPolicy.DecidesForVisitors"/>.
 /// </description></item>
 /// </list>
-/// <para>A host registers its own implementation, or derives from the default, to decide differently.</para>
+/// <para>
+/// A host registers its own implementation, or derives from the default, to decide differently. A host that derives
+/// overrides <c>DefaultAIToolAccessGate.AuthorizePermissionAsync</c>, which decides every permission check, the ones
+/// configured as data included.
+/// </para>
 /// </remarks>
 public interface IAIToolAccessGate
 {
     /// <summary>
-    /// Decides whether a tool may be offered to a caller. The answer is the same for the whole request, so the default
-    /// implementation caches it per request.
+    /// Decides whether a tool may be offered to a caller. The default implementation remembers the answer for the rest of
+    /// the DI scope, by tool, caller and rule, so an offer may depend only on those.
     /// </summary>
     /// <param name="tool">The tool.</param>
     /// <param name="caller">The caller.</param>

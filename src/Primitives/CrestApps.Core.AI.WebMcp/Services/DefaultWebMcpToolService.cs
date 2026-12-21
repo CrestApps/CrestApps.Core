@@ -2,6 +2,7 @@ using System.Security.Claims;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.WebMcp.Models;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -122,6 +123,11 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
 
         try
         {
+            // The call runs as the user it was offered to: the tool's own access check, and the tool itself, read the
+            // caller from the user accessor, which must be the principal the offer was decided for. The scope is opened
+            // here, where the tool runs, so it is not undone before the call.
+            using var userScope = _serviceProvider.GetService<IUserAccessor>()?.BeginScope(user);
+
             // A WebMCP call stands in for a top-level completion, so it opens the invocation scope tools expect.
             using var invocationScope = AIInvocationScope.Begin();
             using var callPath = AIToolCallPath.Begin(AIToolCallPath.WebMcp);

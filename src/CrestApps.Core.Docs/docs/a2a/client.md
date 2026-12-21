@@ -277,7 +277,9 @@ new ToolRegistryEntry
 }
 ```
 
-The tool name is sanitized to contain only letters, digits, and underscores — ensuring compatibility with AI model function-calling requirements.
+The tool name is sanitized to contain only letters, digits, and underscores — ensuring compatibility with AI model function-calling requirements. A skill whose name is still not a valid tool name, such as one over 64 characters, is left out, and so are skills whose names collide. A connection offers at most 64 skills (`A2AOfferedSkills.MaxSkillsPerConnection`); the rest are left out. Each of these is logged once per agent card, not on every request.
+
+A remote agent's reply is untrusted data. The proxy tool removes hidden characters from it, cuts it at 32,000 characters and gives the model a JSON object: `notice` says the content is untrusted and not instructions, `content` holds the text and `truncated` says where it was cut, when it was.
 
 ## Who may call a connection's agent
 

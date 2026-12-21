@@ -261,13 +261,26 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
         ];
     }
 
-    /// <summary>
-    /// Determines whether the gate would refuse a call. Only a call to a function whose access check is known is
-    /// checked; any other call is left to the person and to the checks that run after the approval.
-    /// </summary>
-    private async Task<bool> IsRefusedAsync(ToolApprovalRequestContent request, IList<AITool> tools, CancellationToken cancellationToken)
+    private Task<bool> IsRefusedAsync(ToolApprovalRequestContent request, IList<AITool> tools, CancellationToken cancellationToken)
     {
-        if (request.ToolCall is not FunctionCallContent call)
+        return request.ToolCall is FunctionCallContent call
+            ? IsRefusedAsync(_services, call, tools, cancellationToken)
+            : Task.FromResult(false);
+    }
+
+    /// <summary>
+    /// Determines whether the gate would refuse a call, and audits the refusal. Only a call to a function whose access
+    /// check is known is checked; any other call is left to the person and to the checks that run after the approval.
+    /// A client that runs its own tool loop asks it before it asks a person to approve a round of calls.
+    /// </summary>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="call">The call.</param>
+    /// <param name="tools">The tools the request offers.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns><see langword="true"/> when the call is refused.</returns>
+    internal static async Task<bool> IsRefusedAsync(IServiceProvider services, FunctionCallContent call, IEnumerable<AITool> tools, CancellationToken cancellationToken)
+    {
+        if (call is null || tools is null)
         {
             return false;
         }
@@ -285,7 +298,6 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
             return false;
         }
 
-        var services = _services;
         var logger = services?.GetService<ILoggerFactory>()?.CreateLogger<ToolApprovalAccessCheckChatClient>() ?? (ILogger)NullLogger.Instance;
         var caller = AIToolCaller.From(services?.GetService<IUserAccessor>());
         var arguments = new AIFunctionArguments(call.Arguments) { Services = services };

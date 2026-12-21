@@ -15,7 +15,7 @@ public sealed class McpConnectionControllerTests
     [Fact]
     public async Task Create_WithAnonymousSseAuthentication_CreatesConnection()
     {
-        var catalog = new Mock<ICatalog<McpConnection>>();
+        var catalog = new Mock<ISourceCatalogManager<McpConnection>>();
         McpConnection createdConnection = null;
         catalog.Setup(store => store.CreateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()))
             .Callback<McpConnection, CancellationToken>((connection, _) => createdConnection = connection);
@@ -47,7 +47,7 @@ public sealed class McpConnectionControllerTests
     [Fact]
     public async Task Create_WithUndefinedAuthenticationType_ReturnsValidationError()
     {
-        var catalog = new Mock<ICatalog<McpConnection>>();
+        var catalog = new Mock<ISourceCatalogManager<McpConnection>>();
         var controller = new McpConnectionController(catalog.Object, new PassthroughDataProtectionProvider(), TimeProvider.System, Mock.Of<IMcpServerMetadataCacheProvider>(), Mock.Of<IMcpToolPinService>());
         var model = new McpConnectionViewModel
         {

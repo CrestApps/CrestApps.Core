@@ -278,6 +278,27 @@ public sealed class DefaultToolMaterializerTests
     private static ClaimsPrincipal User(string role)
         => new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "test-user"), new Claim(ClaimTypes.Role, role)], "Test"));
 
+    /// <summary>
+    /// Verifies that a tool its provider already wrapped with an access check of another, possibly looser, subject is
+    /// wrapped again with its entry's subject, while one wrapped with the entry's own subject is kept as it is.
+    /// </summary>
+    [Fact]
+    public void WrapForAccess_AToolWrappedWithAnotherSubject_IsCheckedAgainstItsEntrysSubject()
+    {
+        var entry = CreateEntry("strict", "strict", ToolRegistryEntrySource.Local, new TestAIFunction("strict"));
+        entry.AccessSubject = TestAccessSubjects.ForRole("strict", "Administrator");
+
+        var looser = new TestAIFunction("strict").WithAccessCheck(TestAccessSubjects.Open("strict"));
+        var wrapped = Assert.IsType<AccessCheckedAIFunction>(DefaultToolMaterializer.WrapForAccess(looser, entry));
+
+        Assert.NotSame(looser, wrapped);
+        Assert.Same(entry.AccessSubject, wrapped.Subject);
+
+        var same = new TestAIFunction("strict").WithAccessCheck(entry.AccessSubject);
+
+        Assert.Same(same, DefaultToolMaterializer.WrapForAccess(same, entry));
+    }
+
     private static ToolRegistryEntry CreateEntry(string id, string name, ToolRegistryEntrySource source, AITool tool)
     {
         return new ToolRegistryEntry

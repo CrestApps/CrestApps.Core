@@ -52,6 +52,13 @@ public sealed class ChatTurnToolCall
     public bool NeedsNoApproval { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the access gate refused the call before anyone was asked to approve it.
+    /// Such a call also needs no approval (<see cref="NeedsNoApproval"/>) and is not shown to a person; the run that
+    /// resumes rejects it as refused instead of running it.
+    /// </summary>
+    public bool Refused { get; set; }
+
+    /// <summary>
     /// Gets or sets the name of the agent that made the call, when the call is one an agent the assistant
     /// delegated to made, and that waits or waited for an approval. It is <see langword="null"/> for a call the
     /// assistant made itself.

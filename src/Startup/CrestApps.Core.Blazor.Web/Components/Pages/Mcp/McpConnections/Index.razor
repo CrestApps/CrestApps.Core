@@ -2,7 +2,7 @@
 @attribute [Authorize(Policy = "Admin")]
 @using CrestApps.Core.AI.Mcp.Models
 @using CrestApps.Core.Services
-@inject ICatalog<McpConnection> Catalog
+@inject ISourceCatalogManager<McpConnection> Catalog
 @inject IStoreCommitter StoreCommitter
 @inject NavigationManager Navigation
 @inject IJSRuntime JS

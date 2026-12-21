@@ -79,7 +79,11 @@ public static class AIToolPickerSelection
     /// The evaluator of what the user may pick, or <see langword="null"/> when the host registers none: then no tool is
     /// pickable, the saved tools are kept as they are, and a warning is logged.
     /// </param>
-    /// <param name="user">The user who posted the selection, or <see langword="null"/> for a visitor.</param>
+    /// <param name="user">
+    /// The user who posted the selection, or <see langword="null"/> for a visitor. It must be the caller the request's
+    /// <see cref="Security.IUserAccessor"/> names: the other pickers of a form (<see cref="ApplyToolInstanceNamesAsync"/>
+    /// and <see cref="ApplyAgentNamesAsync"/>) read the caller from there, and one form must decide for one principal.
+    /// </param>
     /// <param name="savedToolNames">The tools saved before the post, or <see langword="null"/> for none.</param>
     /// <param name="postedToolNames">The tools the user posted, or <see langword="null"/> for none.</param>
     /// <param name="logger">

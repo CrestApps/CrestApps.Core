@@ -219,7 +219,9 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
             return tool;
         }
 
-        if (function is AccessCheckedAIFunction { Subject: not null })
+        // A function the provider already wrapped is kept only when it checks the entry's own subject: one wrapped with
+        // another subject, which may be looser, is wrapped again so the entry's rule is checked too.
+        if (function is AccessCheckedAIFunction { Subject: not null } checkedFunction && checkedFunction.Subject == entry.AccessSubject)
         {
             return function;
         }

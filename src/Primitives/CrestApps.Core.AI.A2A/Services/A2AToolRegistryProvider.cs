@@ -101,7 +101,7 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
 
                     entries.Add(new ToolRegistryEntry
                     {
-                        Id = $"a2a:{connectionId}:{skillName}",
+                        Id = A2AOfferedSkills.ToolId(connectionId, skillName),
                         Name = skillName,
                         Description = description,
                         Source = ToolRegistryEntrySource.A2AAgent,

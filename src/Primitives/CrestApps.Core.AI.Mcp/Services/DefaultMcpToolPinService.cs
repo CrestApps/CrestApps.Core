@@ -388,5 +388,15 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
         {
             await catalog.UpdateAsync(connection, cancellationToken);
         }
+
+        // The connection is saved through the catalog, which runs no catalog handlers, so the cached listing of its
+        // server (and the embeddings made from it) is forgotten here: what is offered next is the server's listing now,
+        // matched against the pins just stored.
+        var metadataProvider = _services.GetService<IMcpServerMetadataCacheProvider>();
+
+        if (metadataProvider is not null && !string.IsNullOrEmpty(connection.ItemId))
+        {
+            await metadataProvider.InvalidateAsync(connection.ItemId);
+        }
     }
 }

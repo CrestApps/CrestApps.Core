@@ -25,14 +25,14 @@ public sealed class McpConnectionController : Controller
     {
         WriteIndented = true
     };
-    private readonly ICatalog<McpConnection> _catalog;
+    private readonly ISourceCatalogManager<McpConnection> _catalog;
     private readonly IDataProtectionProvider _dataProtectionProvider;
     private readonly TimeProvider _timeProvider;
     private readonly IMcpServerMetadataCacheProvider _metadataProvider;
     private readonly IMcpToolPinService _pinService;
 
     public McpConnectionController(
-        ICatalog<McpConnection> catalog,
+        ISourceCatalogManager<McpConnection> catalog,
         IDataProtectionProvider dataProtectionProvider,
         TimeProvider timeProvider,
         IMcpServerMetadataCacheProvider metadataProvider,

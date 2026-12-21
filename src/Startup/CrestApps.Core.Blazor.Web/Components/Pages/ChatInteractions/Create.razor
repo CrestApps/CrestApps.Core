@@ -596,8 +596,8 @@
             .ToList();
 
         // AI Tools
-        // Only list tools the current user is authorized to select. The default IAIToolAccessEvaluator
-        // permits everything; replace it to enforce a real per-user tool permission model.
+        // Only list tools the current user may select: the default IAIToolAccessEvaluator asks the access gate,
+        // so a tool the user may not call is never listed or saved.
         var currentUser = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         var authorizedTools = await SelectableToolAccessFilter.GetAuthorizedSelectableToolsAsync(ToolOptionsAccessor.Value, ToolAccessEvaluator, currentUser);
         _model.AvailableTools = authorizedTools

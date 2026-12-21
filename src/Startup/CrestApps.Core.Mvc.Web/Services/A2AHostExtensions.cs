@@ -11,7 +11,6 @@ using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Builders;
 using CrestApps.Core.Startup.Shared.Services;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
@@ -37,16 +36,13 @@ internal static class A2AHostExtensions
     public static IServiceCollection AddA2AHost(this IServiceCollection services)
     {
         services.AddScoped<IAuthorizationHandler, A2AHostAuthorizationHandler>();
-        services.AddAuthentication()
-            .AddScheme<A2AApiKeyAuthenticationOptions, A2AApiKeyAuthenticationHandler>(
-                A2AApiKeyAuthenticationDefaults.AuthenticationScheme, _ => { });
+        services.AddAuthentication().AddA2AHostSchemes();
 
+        // One scheme that forwards to the scheme of the host's mode: a request is authenticated as one caller only.
         services.AddAuthorizationBuilder()
             .AddPolicy(A2AHostPolicyName, policy =>
             {
-                policy.AddAuthenticationSchemes(
-                    A2AApiKeyAuthenticationDefaults.AuthenticationScheme,
-                    CookieAuthenticationDefaults.AuthenticationScheme);
+                policy.AddAuthenticationSchemes(A2AHostAuthentication.SchemeName);
                 policy.AddRequirements(new A2AHostAuthorizationRequirement());
             });
 

@@ -63,6 +63,10 @@ internal static class AgentRunHistory
                     {
                         record.NeedsNoApproval = true;
 
+                        // A call the gate refused before anyone was asked stays refused when the run resumes: it is
+                        // rejected as refused, not approved as a call that only waited for its round.
+                        record.Refused = ToolApprovalRequests.IsRefused(approval);
+
                         break;
                     }
 
@@ -123,7 +127,8 @@ internal static class AgentRunHistory
 
             var requestId = call.ApprovalRequestId ?? call.CallId;
             var wasAnswered = resumption.Decisions.TryGetValue(AgentToolApprovals.ComposeId(run.CallId, requestId), out var decision);
-            var approved = waitedForItsRound || (wasAnswered && decision);
+            var refused = waitedForItsRound && call.Refused;
+            var approved = !refused && (waitedForItsRound || (wasAnswered && decision));
             var toolCall = new FunctionCallContent(call.CallId, call.Name, ParseArguments(call.Arguments));
 
             // The request of a call that needed no approval is marked, so the agent's completion client rejects it
@@ -132,12 +137,21 @@ internal static class AgentRunHistory
                 ? ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(requestId, toolCall)
                 : new ToolApprovalRequestContent(requestId, toolCall);
 
+            if (refused)
+            {
+                request.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
+            }
+
             call.Status = approved
                 ? ChatTurnToolCallStatus.Approved
                 : ChatTurnToolCallStatus.Rejected;
 
             requests.Add(request);
-            responses.Add(request.CreateResponse(approved, ToolApprovalRequests.GetRejectionReason(approved, wasAnswered)));
+
+            // A refused call was audited when the gate refused it; it is rejected with the refusal, not run again.
+            responses.Add(request.CreateResponse(approved, refused
+                ? ToolApprovalRequests.RefusedReason
+                : ToolApprovalRequests.GetRejectionReason(approved, wasAnswered)));
         }
 
         if (requests.Count > 0)

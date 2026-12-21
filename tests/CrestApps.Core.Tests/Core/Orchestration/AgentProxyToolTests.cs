@@ -165,6 +165,62 @@ public sealed class AgentProxyToolTests
         Assert.Equal(agentToolNames.Length + options.InitialToolCount, scoped.Count);
     }
 
+    /// <summary>
+    /// Verifies that the agent of the tool's exact name runs when another agent has the same name in other casing, even
+    /// when that one is listed first: each has its own access rule, so the wrong one must never run.
+    /// </summary>
+    [Fact]
+    public async Task TheAgentOfTheExactName_Runs_NotOneThatDiffersOnlyByCase()
+    {
+        var other = new AIProfile { Name = "Support", Type = AIProfileType.Agent };
+        var exact = new AIProfile { Name = "support", Type = AIProfileType.Agent };
+
+        foreach (var agent in new[] { other, exact })
+        {
+            agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+            agent.Put(new AgentMetadata { AllowToolInvocation = true });
+        }
+
+        var profiles = new Mock<IAIProfileManager>();
+        profiles.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([other, exact]);
+
+        AIProfile ran = null;
+        var contexts = new Mock<IOrchestrationContextBuilder>();
+        contexts.Setup(builder => builder.BuildAsync(It.IsAny<object>(), It.IsAny<Action<OrchestrationContext>>(), It.IsAny<CancellationToken>()))
+            .Returns((object profile, Action<OrchestrationContext> configure, CancellationToken _) =>
+            {
+                ran = (AIProfile)profile;
+                var built = new OrchestrationContext { CompletionContext = new AICompletionContext() };
+                configure(built);
+
+                return ValueTask.FromResult(built);
+            });
+
+        var orchestrator = new Mock<IOrchestrator>();
+        orchestrator.Setup(candidate => candidate.ExecuteStreamingAsync(It.IsAny<OrchestrationContext>(), It.IsAny<CancellationToken>()))
+            .Returns(Reply("done"));
+
+        var resolver = new Mock<IOrchestratorResolver>();
+        resolver.Setup(candidate => candidate.Resolve(It.IsAny<string>())).Returns(orchestrator.Object);
+
+        using var services = new ServiceCollection()
+            .AddSingleton(profiles.Object)
+            .AddSingleton(contexts.Object)
+            .AddSingleton(resolver.Object)
+            .AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance)
+            .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
+            .BuildServiceProvider();
+
+        using var scope = AIInvocationScope.Begin();
+        scope.Context.CompletionContext = new AICompletionContext();
+
+        var tool = new AgentProxyTool("support", "Answers support questions.");
+        await tool.InvokeAsync(new AIFunctionArguments(new Dictionary<string, object> { ["prompt"] = "help" }) { Services = services }, TestContext.Current.CancellationToken);
+
+        Assert.Same(exact, ran);
+    }
+
     private static async Task<OrchestrationContext> RunAgentAsync(AIProfile agent, Action<IServiceCollection> configure = null)
     {
         var profiles = new Mock<IAIProfileManager>();

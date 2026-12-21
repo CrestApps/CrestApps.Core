@@ -10,11 +10,22 @@ namespace CrestApps.Core.AI.Tooling;
 /// The default <see cref="IAIToolAccessGate"/>. Offer mode and call mode go through one decision, which reads the
 /// tool's rule: a tool without a rule is refused, an anonymous-safe tool is allowed, a tool for signed-in users needs a
 /// signed-in person, the application's authorization service decides about a permission, and a policy decides about
-/// its tool. Offer decisions are cached for the lifetime of the instance, which is registered per request (scoped).
+/// its tool. Offer decisions are cached for the lifetime of the instance, which is registered per DI scope (a request,
+/// but also a Blazor circuit, a realtime voice session or a background worker's scope).
 /// </summary>
 /// <remarks>
-/// A host derives from this class to change how a permission is checked (<see cref="AuthorizePermissionAsync"/>) or how
-/// a policy is asked (<see cref="OfferPolicyAsync"/> and <see cref="AuthorizePolicyAsync"/>), and keeps the rest.
+/// <para>
+/// A host derives from this class to change how a permission is checked (<see cref="AuthorizePermissionAsync"/>, which
+/// decides every permission check: a rule's requirement and the permissions a rule names as data alike) or how a policy
+/// is asked (<see cref="OfferPolicyAsync"/> and <see cref="AuthorizePolicyAsync"/>), and keeps the rest.
+/// </para>
+/// <para>
+/// An offer decision is remembered by tool, caller and rule for the rest of the scope, so whether a tool is offered may
+/// depend only on those: a policy's <see cref="IAIToolAccessPolicy.CanOfferAsync"/> must not read conversation state,
+/// and a permission revoked during a long scope stays offered until the scope ends. Every call is checked again, so
+/// such a tool is still refused when it is called. A check that throws is not remembered: the tool is left out of that
+/// offer only.
+/// </para>
 /// </remarks>
 public class DefaultAIToolAccessGate : IAIToolAccessGate
 {
@@ -85,10 +96,11 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
         }
         catch (Exception ex)
         {
-            // A check that fails leaves the tool out: it would refuse every call too.
+            // A check that fails leaves the tool out: it would refuse every call too. It is not remembered, so an error
+            // that passes does not hide the tool for the rest of a long scope.
             _logger.LogError(ex, "The AI tool '{ToolName}' is not offered because whether the caller may use it could not be checked.", tool.Name);
 
-            offered = false;
+            return false;
         }
 
         lock (_offers)
@@ -170,25 +182,30 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
     }
 
     /// <summary>
-    /// Checks a permission for a caller. The default asks the application's authorization service, for a visitor too:
-    /// an application can grant a permission to callers who are not signed in.
+    /// Checks a permission for a caller: every permission check of the gate comes here, a rule's
+    /// <see cref="AIToolAccessRule.Requirement"/> (with no resource) and each check a rule's permission names or default
+    /// permission resolve to (see <see cref="AuthorizeConfiguredPermissionAsync"/>). The default asks the application's
+    /// authorization service, for a visitor too: an application can grant a permission to callers who are not signed in.
     /// </summary>
     /// <param name="caller">The caller.</param>
-    /// <param name="requirement">The requirement of the permission.</param>
+    /// <param name="resource">The resource the permission is checked on, or <see langword="null"/>.</param>
+    /// <param name="requirements">The requirements of the permission, all of which must be met.</param>
     /// <param name="services">The services of the request or of the call.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns><see langword="true"/> when the caller has the permission.</returns>
     protected virtual async ValueTask<bool> AuthorizePermissionAsync(
         AIToolCaller caller,
-        IAuthorizationRequirement requirement,
+        object resource,
+        IEnumerable<IAuthorizationRequirement> requirements,
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(caller);
+        ArgumentNullException.ThrowIfNull(requirements);
         ArgumentNullException.ThrowIfNull(services);
 
         var authorizationService = services.GetRequiredService<IAuthorizationService>();
-        var result = await authorizationService.AuthorizeAsync(caller.Principal, resource: null, requirement);
+        var result = await authorizationService.AuthorizeAsync(caller.Principal, resource, requirements);
 
         return result.Succeeded;
     }
@@ -293,7 +310,7 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
 
         if (rule.Requirement is not null)
         {
-            return await AuthorizePermissionAsync(caller, rule.Requirement, services, cancellationToken)
+            return await AuthorizePermissionAsync(caller, resource: null, [rule.Requirement], services, cancellationToken)
                 ? AIToolAccessDecision.Allow()
                 : AIToolAccessDecision.Refuse();
         }
@@ -310,8 +327,9 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
 
     /// <summary>
     /// Checks the permission of a tool configured as data: any of its permission names, or its record's default
-    /// permission, as <see cref="IAIToolPermissionResolver"/> resolves them. A name or a default the resolver does not
-    /// know lets nobody in, and so does a host without a resolver.
+    /// permission, as <see cref="IAIToolPermissionResolver"/> resolves them, each resolved check decided by
+    /// <see cref="AuthorizePermissionAsync"/>. A name or a default the resolver does not know lets nobody in, and so does
+    /// a host without a resolver.
     /// </summary>
     /// <param name="caller">The caller.</param>
     /// <param name="rule">The rule, with <see cref="AIToolAccessRule.PermissionNames"/> or <see cref="AIToolAccessRule.DefaultPermissionResource"/>.</param>
@@ -368,13 +386,9 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
             return false;
         }
 
-        var authorizationService = services.GetRequiredService<IAuthorizationService>();
-
         foreach (var check in checks)
         {
-            var result = await authorizationService.AuthorizeAsync(caller.Principal, check.Resource, check.Requirements);
-
-            if (result.Succeeded)
+            if (await AuthorizePermissionAsync(caller, check.Resource, check.Requirements, services, cancellationToken))
             {
                 return true;
             }
