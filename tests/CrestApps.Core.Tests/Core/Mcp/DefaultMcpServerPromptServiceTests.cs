@@ -3,6 +3,7 @@ using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -207,6 +208,24 @@ public sealed class DefaultMcpServerPromptServiceTests
                 Assert.Equal($"Prompt '{name}' not found.", refused.Message);
             }
         }
+    }
+
+    /// <summary>
+    /// Verifies that one listing records the prompts it left out in one entry, not one entry per prompt, so a client that
+    /// lists often does not multiply the audit trail.
+    /// </summary>
+    [Fact]
+    public async Task AListing_RecordsThePromptsItLeftOut_InOneEntry()
+    {
+        var sink = new RecordingAIToolAuditSink();
+        var service = CreateService([], [CreateServerPrompt("provider")], [CreateServerPrompt("sdk")], McpExposureTestServices.Create(McpExposureTestServices.Principal("visitor"), auditSink: sink));
+
+        Assert.Empty(await service.ListAsync());
+
+        var record = Assert.Single(sink.Records);
+        Assert.Equal(AIToolAuditOutcome.NotOffered, record.Outcome);
+        Assert.Equal(["provider", "sdk"], record.DeniedTools.Order(StringComparer.Ordinal));
+        Assert.Equal(AIToolCallPath.Mcp, record.Path);
     }
 
     [Fact]

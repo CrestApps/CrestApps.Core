@@ -493,7 +493,7 @@ The default `BeginScope` on the interface sets `User` and puts the earlier princ
 
 ### Auditing tool calls
 
-Every call of a tool that writes, deletes, reaches outside the application or touches security (`Write`, `Destructive`, `External`, `Security`) goes to `IAIToolAuditSink` when it ends, with its outcome (`Succeeded` or `Failed`). So does every call the gate refuses, whatever the tool's kind (`Denied`), and, once per request, the tools the gate did not offer to the caller (`NotOffered`, one record that names them all). The default sink, `LoggingAIToolAuditSink`, writes each record to the log at `Information`, with the names of the arguments but not their values: arguments often hold personal data. Set `AIToolAuditOptions.LogArgumentValues` to log the redacted values too.
+Every call of a tool that writes, deletes, reaches outside the application or touches security (`Write`, `Destructive`, `External`, `Security`) goes to `IAIToolAuditSink` when it ends, with its outcome (`Succeeded` or `Failed`). So does every call the gate refuses, whatever the tool's kind (`Denied`), and, once per request, the tools the gate did not offer to the caller (`NotOffered`, one record that names them all). The default sink, `LoggingAIToolAuditSink`, writes each record to the log at `Information`, with the names of the arguments but not their values: arguments often hold personal data. Set `AIToolAuditOptions.LogArgumentValues` to log the redacted values too; a refused call then also keeps the rule's own reason (`call_access: <reason>`), which can quote the arguments, rather than `call_access` alone. Every value the sink logs has its line breaks removed.
 
 An `AIToolAuditRecord` holds:
 

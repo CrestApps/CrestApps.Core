@@ -9,6 +9,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
+using CrestApps.Core.Support;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -83,21 +84,35 @@ public sealed class AIToolAuditForensicsTests
         Assert.Equal(AIToolCallPath.Mcp, record.EntryPath);
     }
 
-    [Fact]
-    public async Task ARefusedCall_KeepsTheGatesOwnReason()
+    /// <summary>
+    /// Verifies that a refused call keeps the rule's own reason only where argument values are kept, since a rule's
+    /// reason can quote them, and never with a line break that could forge a log line.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "call_access: Order 42\r\nAI tool audit: forged")]
+    [InlineData(false, "call_access")]
+    public async Task ARefusedCall_KeepsTheGatesOwnReason_OnlyWhereArgumentValuesAreKept(bool logArgumentValues, string expected)
     {
         // Arrange
         var sink = new RecordingAIToolAuditSink();
         var gate = new Mock<IAIToolAccessGate>();
         gate.Setup(instance => instance.CanCallAsync(It.IsAny<AIToolAccessSubject>(), It.IsAny<AIToolCaller>(), It.IsAny<AIFunctionArguments>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(AIToolAccessDecision.Refuse("Orders over 500 need a manager."));
-        using var services = new ServiceCollection().AddLogging().AddSingleton(gate.Object).AddSingleton<IAIToolAuditSink>(sink).BuildServiceProvider();
+            .ReturnsAsync(AIToolAccessDecision.Refuse("Order 42\r\nAI tool audit: forged"));
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .Configure<AIToolAuditOptions>(options => options.LogArgumentValues = logArgumentValues)
+            .AddSingleton(gate.Object)
+            .AddSingleton<IAIToolAuditSink>(sink)
+            .BuildServiceProvider();
 
         // Act
         await CreateFunction(AIToolKind.Write, AIToolAccessRule.SignedInUser).InvokeAsync(new AIFunctionArguments { Services = services }, CancellationToken);
 
         // Assert
-        Assert.Equal("call_access: Orders over 500 need a manager.", Assert.Single(sink.Records).Reason);
+        var reason = Assert.Single(sink.Records).Reason;
+        Assert.Equal(expected.SanitizeForLog(), reason);
+        Assert.DoesNotContain('\n', reason);
+        Assert.DoesNotContain('\r', reason);
     }
 
     [Fact]

@@ -51,6 +51,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         var catalogEntries = await _catalog.GetAllAsync();
         var prompts = new List<Prompt>(catalogEntries.Count);
         var promptNames = new HashSet<string>(StringComparer.Ordinal);
+        var denied = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         var options = GetServerOptions(_services);
 
@@ -63,7 +64,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
 
             // A name is taken by the catalog entry whether or not this client may see it, so a provider prompt of the
             // same name never stands in for it.
-            if (promptNames.Add(entry.Prompt.Name) && await IsCatalogPromptAvailableAsync(_services, options, entry, use: false, CancellationToken.None))
+            if (promptNames.Add(entry.Prompt.Name) && await IsCatalogPromptAvailableAsync(_services, options, entry, use: false, CancellationToken.None, denied))
             {
                 prompts.Add(entry.Prompt);
             }
@@ -74,7 +75,7 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         {
             foreach (var skillPrompt in await provider.GetPromptsAsync())
             {
-                if (promptNames.Add(skillPrompt.ProtocolPrompt.Name) && await IsCodePromptAvailableAsync(_services, options, skillPrompt.ProtocolPrompt.Name, use: false, CancellationToken.None))
+                if (promptNames.Add(skillPrompt.ProtocolPrompt.Name) && await IsCodePromptAvailableAsync(_services, options, skillPrompt.ProtocolPrompt.Name, use: false, CancellationToken.None, denied))
                 {
                     prompts.Add(skillPrompt.ProtocolPrompt);
                 }
@@ -84,11 +85,13 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         // Include prompts registered via the MCP C# SDK.
         foreach (var sdkPrompt in _sdkPrompts)
         {
-            if (promptNames.Add(sdkPrompt.ProtocolPrompt.Name) && await IsCodePromptAvailableAsync(_services, options, sdkPrompt.ProtocolPrompt.Name, use: false, CancellationToken.None))
+            if (promptNames.Add(sdkPrompt.ProtocolPrompt.Name) && await IsCodePromptAvailableAsync(_services, options, sdkPrompt.ProtocolPrompt.Name, use: false, CancellationToken.None, denied))
             {
                 prompts.Add(sdkPrompt.ProtocolPrompt);
             }
         }
+
+        await McpServerCapabilityAccess.RecordListingDenialsAsync(_services, denied, CancellationToken.None);
 
         return prompts;
     }
@@ -159,16 +162,16 @@ public sealed class DefaultMcpServerPromptService : IMcpServerPromptService
         return services?.GetService<IOptionsMonitor<McpServerOptions>>()?.CurrentValue;
     }
 
-    private static async ValueTask<bool> IsCatalogPromptAvailableAsync(IServiceProvider services, McpServerOptions options, McpPrompt entry, bool use, CancellationToken cancellationToken)
+    private static async ValueTask<bool> IsCatalogPromptAvailableAsync(IServiceProvider services, McpServerOptions options, McpPrompt entry, bool use, CancellationToken cancellationToken, IDictionary<string, string> denied = null)
     {
         return McpServerCapabilityAccess.IsPromptExposed(options, entry.Prompt.Name) &&
-            await McpServerCapabilityAccess.IsAllowedAsync(services, entry.CreateAccessSubject(), use, cancellationToken);
+            await McpServerCapabilityAccess.IsAllowedAsync(services, entry.CreateAccessSubject(), use, cancellationToken, denied);
     }
 
-    private static async ValueTask<bool> IsCodePromptAvailableAsync(IServiceProvider services, McpServerOptions options, string name, bool use, CancellationToken cancellationToken)
+    private static async ValueTask<bool> IsCodePromptAvailableAsync(IServiceProvider services, McpServerOptions options, string name, bool use, CancellationToken cancellationToken, IDictionary<string, string> denied = null)
     {
         return McpServerCapabilityAccess.IsPromptExposed(options, name) &&
-            await McpServerCapabilityAccess.IsAllowedAsync(services, McpServerCapabilityAccess.CreateCodeAccessSubject(AIToolAccessSubjectType.McpPrompt, name), use, cancellationToken);
+            await McpServerCapabilityAccess.IsAllowedAsync(services, McpServerCapabilityAccess.CreateCodeAccessSubject(AIToolAccessSubjectType.McpPrompt, name), use, cancellationToken, denied);
     }
 
     private static List<PromptMessage> BuildMessages(McpPrompt entry, IDictionary<string, JsonElement> arguments)

@@ -40,11 +40,15 @@ public static class McpServerCapabilityAccess
     /// <param name="subject">The prompt or resource.</param>
     /// <param name="use">Whether the caller gets or reads it, rather than lists it.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="denied">
+    /// When listing, the capabilities left out, by name with their reason, recorded once for the listing by
+    /// <see cref="RecordListingDenialsAsync"/>; without it, each one left out is recorded on its own.
+    /// </param>
     /// <returns>
     /// <see langword="true"/> when the caller may. Without services or a gate, only a capability every caller may use is
     /// allowed.
     /// </returns>
-    internal static async ValueTask<bool> IsAllowedAsync(IServiceProvider services, AIToolAccessSubject subject, bool use, CancellationToken cancellationToken)
+    internal static async ValueTask<bool> IsAllowedAsync(IServiceProvider services, AIToolAccessSubject subject, bool use, CancellationToken cancellationToken, IDictionary<string, string> denied = null)
     {
         var gate = services?.GetService<IAIToolAccessGate>();
 
@@ -65,6 +69,10 @@ public static class McpServerCapabilityAccess
             if (use)
             {
                 await AIToolAuditor.RecordCallAsync(services, subject, caller, AIToolAuditOutcome.Denied, "not_offered", null, logger, cancellationToken);
+            }
+            else if (denied is not null)
+            {
+                denied[subject.Name] = services.GetService<AIToolOfferNotes>()?.GetReason(subject) ?? AIToolOfferNotes.NotAllowed;
             }
             else
             {
@@ -103,6 +111,29 @@ public static class McpServerCapabilityAccess
             cancellationToken);
 
         return false;
+    }
+
+    /// <summary>
+    /// Records, in one entry, the prompts or resources one listing left out, as the tool registry records the tools a
+    /// request left out: a client that lists often does not write an entry per capability hidden from it.
+    /// </summary>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="denied">The capabilities left out, by name with their reason.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task.</returns>
+    internal static async ValueTask RecordListingDenialsAsync(IServiceProvider services, IReadOnlyDictionary<string, string> denied, CancellationToken cancellationToken)
+    {
+        if (services is null || denied is null || denied.Count == 0)
+        {
+            return;
+        }
+
+        var caller = AIToolCaller.From(services.GetService<IUserAccessor>());
+        var logger = services.GetService<ILoggerFactory>()?.CreateLogger(typeof(McpServerCapabilityAccess));
+
+        using var callPath = AIToolCallPath.Begin(AIToolCallPath.Mcp);
+
+        await AIToolAuditor.RecordOfferDenialsAsync(services, caller, denied, logger, cancellationToken);
     }
 
     /// <summary>

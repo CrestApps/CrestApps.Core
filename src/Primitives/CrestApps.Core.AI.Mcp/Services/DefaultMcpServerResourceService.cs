@@ -200,6 +200,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         var catalogEntries = await _catalog.GetAllAsync();
         var resources = new List<Resource>(catalogEntries.Count);
         var resourceUris = new HashSet<string>(StringComparer.Ordinal);
+        var denied = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var options = GetServerOptions(_services);
 
         foreach (var entry in catalogEntries)
@@ -209,7 +210,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
                 continue;
             }
 
-            if (resourceUris.Add(entry.Resource.Uri) && await IsCatalogResourceAvailableAsync(_services, options, entry, use: false, CancellationToken.None))
+            if (resourceUris.Add(entry.Resource.Uri) && await IsCatalogResourceAvailableAsync(_services, options, entry, use: false, CancellationToken.None, denied))
             {
                 resources.Add(entry.Resource);
             }
@@ -223,7 +224,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
                 if (skillResource.ProtocolResource is not null &&
                     resourceUris.Add(skillResource.ProtocolResource.Uri) &&
                     McpServerCapabilityAccess.IsResourceExposed(options, skillResource.ProtocolResource) &&
-                    await IsCodeResourceAvailableAsync(_services, skillResource.ProtocolResource.Uri, use: false, CancellationToken.None))
+                    await IsCodeResourceAvailableAsync(_services, skillResource.ProtocolResource.Uri, use: false, CancellationToken.None, denied))
                 {
                     resources.Add(skillResource.ProtocolResource);
                 }
@@ -236,11 +237,13 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
             if (sdkResource.ProtocolResource is not null &&
                 resourceUris.Add(sdkResource.ProtocolResource.Uri) &&
                 McpServerCapabilityAccess.IsResourceExposed(options, sdkResource.ProtocolResource) &&
-                await IsCodeResourceAvailableAsync(_services, sdkResource.ProtocolResource.Uri, use: false, CancellationToken.None))
+                await IsCodeResourceAvailableAsync(_services, sdkResource.ProtocolResource.Uri, use: false, CancellationToken.None, denied))
             {
                 resources.Add(sdkResource.ProtocolResource);
             }
         }
+
+        await McpServerCapabilityAccess.RecordListingDenialsAsync(_services, denied, CancellationToken.None);
 
         return resources;
     }
@@ -250,13 +253,13 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         return services?.GetService<IOptionsMonitor<McpServerOptions>>()?.CurrentValue;
     }
 
-    private static async ValueTask<bool> IsCatalogResourceAvailableAsync(IServiceProvider services, McpServerOptions options, McpResource entry, bool use, CancellationToken cancellationToken)
+    private static async ValueTask<bool> IsCatalogResourceAvailableAsync(IServiceProvider services, McpServerOptions options, McpResource entry, bool use, CancellationToken cancellationToken, IDictionary<string, string> denied = null)
     {
         return McpServerCapabilityAccess.IsResourceExposed(options, entry.Resource, entry.ItemId) &&
-            await McpServerCapabilityAccess.IsAllowedAsync(services, entry.CreateAccessSubject(), use, cancellationToken);
+            await McpServerCapabilityAccess.IsAllowedAsync(services, entry.CreateAccessSubject(), use, cancellationToken, denied);
     }
 
     // A resource registered in code carries no rule of its own: only a signed-in client may list or read it.
-    private static ValueTask<bool> IsCodeResourceAvailableAsync(IServiceProvider services, string uri, bool use, CancellationToken cancellationToken)
-        => McpServerCapabilityAccess.IsAllowedAsync(services, McpServerCapabilityAccess.CreateCodeAccessSubject(AIToolAccessSubjectType.McpResource, uri), use, cancellationToken);
+    private static ValueTask<bool> IsCodeResourceAvailableAsync(IServiceProvider services, string uri, bool use, CancellationToken cancellationToken, IDictionary<string, string> denied = null)
+        => McpServerCapabilityAccess.IsAllowedAsync(services, McpServerCapabilityAccess.CreateCodeAccessSubject(AIToolAccessSubjectType.McpResource, uri), use, cancellationToken, denied);
 }

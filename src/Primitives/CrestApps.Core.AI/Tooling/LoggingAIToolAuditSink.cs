@@ -1,3 +1,4 @@
+using CrestApps.Core.Support;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -41,15 +42,15 @@ public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
                 "AI tool audit: {ToolCount} tool(s) not offered to {CallerTrust} '{CallerName}' ({CallerId}) on {Path} by {EntryPath} (profile '{ProfileId}', interaction '{InteractionId}', session '{SessionId}', trace '{TraceId}'): {DeniedTools}.",
                 Math.Max(record.DeniedToolCount, record.DeniedTools?.Count ?? 0),
                 record.CallerTrust,
-                record.CallerName,
-                record.CallerId,
+                record.CallerName.SanitizeForLog(),
+                record.CallerId.SanitizeForLog(),
                 record.Path,
                 record.EntryPath,
-                record.ProfileId,
-                record.InteractionId,
-                record.SessionId,
+                record.ProfileId.SanitizeForLog(),
+                record.InteractionId.SanitizeForLog(),
+                record.SessionId.SanitizeForLog(),
                 record.TraceId,
-                FormatDenied(record));
+                FormatDenied(record).SanitizeForLog());
 
             return Task.CompletedTask;
         }
@@ -62,23 +63,23 @@ public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
         _logger.LogInformation(
             "AI tool audit: {Outcome} call {CallId} of {SubjectType} '{ToolName}' ({Kind}) by {CallerTrust} '{CallerName}' ({CallerId}) on {Path} by {EntryPath}, approval {Approval} by '{Approver}' (profile '{ProfileId}', interaction '{InteractionId}', session '{SessionId}', trace '{TraceId}'). Reason: {Reason}. Arguments: {Arguments}.",
             record.Outcome,
-            record.CallId,
+            record.CallId.SanitizeForLog(),
             record.SubjectType,
-            record.ToolName,
+            record.ToolName.SanitizeForLog(),
             record.Kind,
             record.CallerTrust,
-            record.CallerName,
-            record.CallerId,
+            record.CallerName.SanitizeForLog(),
+            record.CallerId.SanitizeForLog(),
             record.Path,
             record.EntryPath,
             record.Approval,
-            record.Approver,
-            record.ProfileId,
-            record.InteractionId,
-            record.SessionId,
+            record.Approver.SanitizeForLog(),
+            record.ProfileId.SanitizeForLog(),
+            record.InteractionId.SanitizeForLog(),
+            record.SessionId.SanitizeForLog(),
             record.TraceId,
-            record.Reason,
-            FormatArguments(record.Arguments, _options?.CurrentValue.LogArgumentValues == true));
+            record.Reason.SanitizeForLog(),
+            FormatArguments(record.Arguments, _options?.CurrentValue.LogArgumentValues == true).SanitizeForLog());
 
         return Task.CompletedTask;
     }

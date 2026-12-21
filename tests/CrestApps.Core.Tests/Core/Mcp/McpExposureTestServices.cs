@@ -25,8 +25,9 @@ internal static class McpExposureTestServices
     /// </summary>
     /// <param name="caller">The principal of the caller.</param>
     /// <param name="configure">Sets the server's exposure settings; by default every prompt and resource is exposed.</param>
+    /// <param name="auditSink">The audit sink, or <see langword="null"/> for none.</param>
     /// <returns>The services.</returns>
-    public static ServiceProvider Create(ClaimsPrincipal caller, Action<ServerOptions> configure = null)
+    public static ServiceProvider Create(ClaimsPrincipal caller, Action<ServerOptions> configure = null, IAIToolAuditSink auditSink = null)
     {
         var services = new ServiceCollection();
 
@@ -34,6 +35,11 @@ internal static class McpExposureTestServices
         services.AddAuthorizationCore();
         services.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
         services.AddSingleton<IUserAccessor>(new Caller(caller));
+
+        if (auditSink is not null)
+        {
+            services.AddSingleton(auditSink);
+        }
         services.Configure(configure ?? (options =>
         {
             options.ExposeAllPrompts = true;

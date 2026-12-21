@@ -58,7 +58,9 @@ public sealed class McpServerCapabilityAccessTests
         gate.Setup(instance => instance.CanOfferAsync(It.IsAny<AIToolAccessSubject>(), It.IsAny<AIToolCaller>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
         gate.Setup(instance => instance.CanCallAsync(It.IsAny<AIToolAccessSubject>(), It.IsAny<AIToolCaller>(), It.IsAny<Microsoft.Extensions.AI.AIFunctionArguments>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(AIToolAccessDecision.Refuse("Outside office hours."));
-        using var services = new ServiceCollection().AddLogging().AddSingleton(gate.Object).AddSingleton<IAIToolAuditSink>(sink).BuildServiceProvider();
+
+        // The rule's own reason is kept where argument values are.
+        using var services = new ServiceCollection().AddLogging().Configure<AIToolAuditOptions>(options => options.LogArgumentValues = true).AddSingleton(gate.Object).AddSingleton<IAIToolAuditSink>(sink).BuildServiceProvider();
         var subject = McpServerCapabilityAccess.CreateCodeAccessSubject(AIToolAccessSubjectType.McpResource, "file://notes.md");
 
         // Act

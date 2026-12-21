@@ -21,10 +21,10 @@ public sealed class McpConnectionAccessMetadata : AIToolConnectionAccessSettings
     /// Gets the settings a tool overrides the connection's with: the ones stored under its exact name; else the ones
     /// stored under its name in other casing. A tool the server renames by case only is accepted again as the same tool,
     /// so it keeps its own rule instead of falling back to the connection's. When several names match in other casing
-    /// (settings saved before such names were refused), the strictest caller choice wins: a permission choice
-    /// (<see cref="AIToolCallers.Permissions"/> or <see cref="AIToolCallers.Default"/>) over
-    /// <see cref="AIToolCallers.SignedInUsers"/>, which wins over <see cref="AIToolCallers.Anyone"/>; between equally
-    /// strict ones, the first name in ordinal order.
+    /// (settings saved before such names were refused), the strictest caller choice wins: a permission choice over
+    /// <see cref="AIToolCallers.SignedInUsers"/>, which wins over <see cref="AIToolCallers.Anyone"/>. A rule left on
+    /// <see cref="AIToolCallers.Default"/> takes the connection's callers and ranks as them. Between equally strict ones,
+    /// one that asks for an approval wins, then the first name in ordinal order.
     /// </summary>
     /// <param name="toolName">The name of the tool on the remote server.</param>
     /// <returns>The tool's own settings, or <see langword="null"/> when it has none.</returns>
@@ -92,11 +92,22 @@ public sealed class McpConnectionAccessMetadata : AIToolConnectionAccessSettings
             .ToList();
     }
 
-    private static int GetStrictness(AIToolConnectionAccessSettings settings)
-        => settings?.Callers switch
+    // A tool's rule left on Default takes the connection's callers, so it is ranked as the connection's own choice:
+    // ranking Default as the strictest would pick, for a connection open to anyone, the rule that lets anyone in. An
+    // approval the rule asks for breaks a tie.
+    private int GetStrictness(AIToolConnectionAccessSettings settings)
+    {
+        var callers = settings is null || settings.Callers == AIToolCallers.Default
+            ? Callers
+            : settings.Callers;
+
+        var rank = callers switch
         {
             AIToolCallers.Anyone => 0,
             AIToolCallers.SignedInUsers => 1,
             _ => 2,
         };
+
+        return (rank * 2) + (settings?.RequiresApproval == true ? 1 : 0);
+    }
 }

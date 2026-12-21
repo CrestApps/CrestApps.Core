@@ -80,10 +80,12 @@ public sealed class McpConnectionToolRuleTests
     public void WithoutARuleUnderTheExactName_TheStrictestRuleInOtherCasingApplies()
     {
         // Arrange
+        // The loosest rule sorts first in ordinal order ("LOOKUP" before "LookUp" before "lookup"), so taking the first
+        // casing would let anyone in.
         var connection = CreateConnection(new Dictionary<string, AIToolConnectionAccessSettings>
         {
-            ["lookup"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.Anyone },
-            ["LOOKUP"] = new() { Kind = AIToolKind.Destructive, Callers = AIToolCallers.Permissions, Permissions = ["Strict"] },
+            ["LOOKUP"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.Anyone },
+            ["lookup"] = new() { Kind = AIToolKind.Destructive, Callers = AIToolCallers.Permissions, Permissions = ["Strict"] },
             ["LookUp"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.SignedInUsers },
         });
 
@@ -92,6 +94,34 @@ public sealed class McpConnectionToolRuleTests
 
         // Assert
         Assert.Equal(["Strict"], subject.Rule.PermissionNames);
+    }
+
+    /// <summary>
+    /// Verifies that a rule left on Default ranks as the connection's own callers, not as the strictest: on a connection
+    /// open to anyone, a Default rule lets anyone in, so a rule for signed-in users in another casing is the stricter.
+    /// </summary>
+    [Fact]
+    public void ARuleLeftOnDefault_RanksAsTheConnectionsCallers()
+    {
+        // Arrange
+        var connection = new McpConnection { ItemId = "connection-1", DisplayText = "Records" };
+        connection.Put(new McpConnectionAccessMetadata
+        {
+            Kind = AIToolKind.Read,
+            Callers = AIToolCallers.Anyone,
+            Tools = new Dictionary<string, AIToolConnectionAccessSettings>
+            {
+                ["LOOKUP"] = new() { Callers = AIToolCallers.Default, Kind = AIToolKind.Read },
+                ["lookup"] = new() { Callers = AIToolCallers.SignedInUsers },
+            },
+        });
+
+        // Act
+        var subject = connection.CreateToolAccessSubject("Lookup");
+
+        // Assert
+        Assert.False(subject.Rule.IsAnonymousSafe);
+        Assert.True(subject.Rule.RequiresSignedInUser);
     }
 
     [Fact]

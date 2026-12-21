@@ -2,9 +2,11 @@ using System.Diagnostics;
 using System.Security.Claims;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.Support;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling;
 
@@ -66,7 +68,7 @@ public static class AIToolAuditor
         record.ToolName = subject.Name;
         record.SubjectType = subject.Type;
         record.Kind = subject.Kind;
-        record.Reason = reason;
+        record.Reason = GetReason(reason, LogsArgumentValues(services));
         record.Arguments = AIToolAuditArguments.Redact(arguments);
         record.Approval = approval;
         record.Approver = approval == AIToolApproval.Person ? record.CallerName : null;
@@ -151,6 +153,17 @@ public static class AIToolAuditor
     /// <see cref="AIToolAuditRecord.DeniedToolCount"/>.
     /// </summary>
     public const int MaxDeniedTools = 100;
+
+    /// <summary>
+    /// The reason of a call a tool's rule refused. A rule's own reason follows it after a colon, and is kept only where
+    /// argument values are (see <see cref="GetReason"/>).
+    /// </summary>
+    public const string CallAccessReason = "call_access";
+
+    /// <summary>
+    /// The longest reason a record keeps.
+    /// </summary>
+    public const int MaxReasonLength = 256;
 
     /// <summary>
     /// Records, in one entry, the tools one request did not offer to its caller, with the reason for each.
@@ -292,6 +305,35 @@ public static class AIToolAuditor
 
         return record;
     }
+
+    /// <summary>
+    /// Gets the reason an audit record keeps. A rule's own reason (<c>call_access: ...</c>) can quote the call's
+    /// arguments, such as an id or a path, so it is kept only where argument values are
+    /// (<see cref="AIToolAuditOptions.LogArgumentValues"/>); otherwise the record keeps <c>call_access</c>. Line breaks
+    /// are removed, so a reason cannot forge a log line, and the reason is cut to <see cref="MaxReasonLength"/>.
+    /// </summary>
+    /// <param name="reason">The reason given.</param>
+    /// <param name="withDetails">Whether argument values are kept.</param>
+    /// <returns>The reason to record.</returns>
+    internal static string GetReason(string reason, bool withDetails)
+    {
+        if (string.IsNullOrEmpty(reason))
+        {
+            return reason;
+        }
+
+        if (!withDetails && reason.StartsWith(CallAccessReason + ":", StringComparison.Ordinal))
+        {
+            return CallAccessReason;
+        }
+
+        reason = reason.SanitizeForLog();
+
+        return reason.Length > MaxReasonLength ? reason[..MaxReasonLength] : reason;
+    }
+
+    private static bool LogsArgumentValues(IServiceProvider services)
+        => services?.GetService<IOptionsMonitor<AIToolAuditOptions>>()?.CurrentValue.LogArgumentValues == true;
 
     private static void LogWithoutSink(AIToolAuditRecord record, ILogger logger)
     {
