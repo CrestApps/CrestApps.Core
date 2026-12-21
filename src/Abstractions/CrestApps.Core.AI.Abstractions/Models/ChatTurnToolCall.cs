@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using CrestApps.Core.AI.Tooling;
+
 namespace CrestApps.Core.AI.Models;
 
 /// <summary>
@@ -75,4 +78,18 @@ public sealed class ChatTurnToolCall
     /// Gets or sets the id of the assistant's call to the agent named by <see cref="AgentName"/>.
     /// </summary>
     public string AgentCallId { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the tool is, for a call that waits or waited for an approval, so that the audit record of a
+    /// rejected call says it. <see langword="null"/> when it is not known.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AIToolAccessSubjectType? ToolType { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the tool does, for a call that waits or waited for an approval. <see langword="null"/> when it
+    /// is not known.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AIToolKind? ToolKind { get; set; }
 }

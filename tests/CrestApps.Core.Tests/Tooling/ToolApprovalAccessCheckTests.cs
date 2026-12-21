@@ -103,6 +103,12 @@ public sealed class ToolApprovalAccessCheckTests
         var request = Assert.Single(contents.OfType<ToolApprovalRequestContent>());
         Assert.False(ToolApprovalRequests.NeedsNoApproval(request));
         Assert.Empty(sink.Records);
+
+        // The request carries what the tool is, for the record of a call the person rejects.
+        var stored = new CrestApps.Core.AI.Models.ChatTurnToolCall();
+        ToolApprovalRequests.CopyTool(request, stored);
+        Assert.NotNull(stored.ToolType);
+        Assert.NotNull(stored.ToolKind);
     }
 
     /// <summary>

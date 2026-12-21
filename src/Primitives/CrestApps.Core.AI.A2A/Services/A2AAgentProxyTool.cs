@@ -15,7 +15,7 @@ namespace CrestApps.Core.AI.A2A.Services;
 /// When the AI model invokes this tool, it sends a message to the remote agent
 /// and returns the response.
 /// </summary>
-internal sealed class A2AAgentProxyTool : AIFunction
+internal sealed class A2AAgentProxyTool : AIFunction, ICurrentAccessSubject
 {
     /// <summary>
     /// The most characters of a remote agent's reply that reach the model. A longer reply is cut, and the model is told
@@ -90,6 +90,21 @@ internal sealed class A2AAgentProxyTool : AIFunction
         ["Strict"] = false,
     };
 
+    /// <inheritdoc/>
+    public async ValueTask<AIToolAccessSubject> GetCurrentSubjectAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var connection = await services.GetRequiredService<ICatalog<A2AConnection>>().FindByIdAsync(_connectionId, cancellationToken);
+
+        return IsSameHost(connection)
+            ? connection.CreateAccessSubject(_agentName)
+            : null;
+    }
+
+    // An agent whose connection was removed or points to another host now is not the one that was offered: the
+    // credentials the connection holds now belong to the other host.
+    private bool IsSameHost(A2AConnection connection)
+        => connection is not null && string.Equals(connection.Endpoint, _endpoint, StringComparison.Ordinal);
+
     /// <summary>
     /// Invokes core.
     /// </summary>
@@ -124,7 +139,15 @@ internal sealed class A2AAgentProxyTool : AIFunction
                 var connectionStore = arguments.Services.GetRequiredService<ICatalog<A2AConnection>>();
 
                 var connection = await connectionStore.FindByIdAsync(_connectionId, cancellationToken);
-                if (connection is not null && connection.TryGet<A2AConnectionMetadata>(out var metadata))
+
+                if (!IsSameHost(connection))
+                {
+                    AIToolInvocation.ReportFailure();
+
+                    return $"The remote agent '{_agentName}' is no longer available.";
+                }
+
+                if (connection.TryGet<A2AConnectionMetadata>(out var metadata))
                 {
                     await authService.ConfigureHttpClientAsync(httpClient, connection, metadata, cancellationToken);
                 }

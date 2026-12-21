@@ -22,7 +22,8 @@ namespace CrestApps.Core.AI.Tooling;
 /// <para>
 /// A tool registered in code is checked against the rule it has when the call runs, so a rule that changed since the
 /// tool was offered is caught. When the outer form has already checked a call, the inner form of the same tool does not
-/// check it again.
+/// check it again. A tool of an MCP or A2A connection is checked against the rule its connection has when the call runs,
+/// in the same way (see <see cref="ICurrentAccessSubject"/>).
 /// </para>
 /// </remarks>
 internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
@@ -103,7 +104,29 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
         // read as this one's.
         arguments.SetAuthorizedRecord(null);
 
-        var subject = ResolveSubject(arguments);
+        AIToolAccessSubject subject;
+
+        try
+        {
+            subject = await ResolveSubjectAsync(arguments, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "The AI tool '{ToolName}' was not run because the rule it has now could not be read.", _toolName);
+
+            return await RefuseUncheckedAsync(_subject, arguments, cancellationToken);
+        }
+
+        if (subject is null && _subject is not null && _subject.Type != AIToolAccessSubjectType.CodeTool)
+        {
+            await AuditAsync(_subject, arguments, AIToolAuditOutcome.Denied, "no_longer_offered", cancellationToken);
+
+            return Refuse("no_longer_offered", $"The tool '{Name}' was not run. It is no longer available. Do not call it again. Tell the user that this action was not done.");
+        }
 
         if (subject?.Rule is null)
         {
@@ -114,6 +137,13 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
             await AuditAsync(subject ?? _subject, arguments, AIToolAuditOutcome.Denied, "no_rule", cancellationToken);
 
             return Refuse("no_rule", $"The tool '{Name}' was not run. It is not set up for use on this site. Do not call it again. Tell the user that this action was not done.");
+        }
+
+        if (NeedsAnApprovalItWasNotOfferedWith(subject))
+        {
+            await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, "approval", cancellationToken);
+
+            return Refuse("approval", $"The tool '{Name}' was not run. It needs a person's approval since this conversation began. Tell the user that this action was not done, and that they can ask for it in a new conversation.");
         }
 
         if (subject.Rule.IsAnonymousSafe)
@@ -135,9 +165,7 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
         {
             _logger.LogError(ex, "The AI tool '{ToolName}' was not run because the access of its caller could not be checked.", _toolName);
 
-            await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, "access_error", cancellationToken);
-
-            return Refuse("access_error", $"The tool '{Name}' was not run. Whether the user may use it could not be checked. Tell the user that this action was not done and that the details are in the site's log.");
+            return await RefuseUncheckedAsync(subject, arguments, cancellationToken);
         }
 
         if (!decision.IsAllowed)
@@ -187,6 +215,9 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            // What the tool did before it was stopped is not known, so the call is recorded.
+            await AuditAsync(subject, arguments, AIToolAuditOutcome.Failed, AIToolAuditor.CancelledReason, cancellationToken);
+
             throw;
         }
         catch (Exception ex)
@@ -235,11 +266,35 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
     }
 #pragma warning restore MEAI001
 
-    private AIToolAccessSubject ResolveSubject(AIFunctionArguments arguments)
+    private async ValueTask<string> RefuseUncheckedAsync(AIToolAccessSubject subject, AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, "access_error", cancellationToken);
+
+        return Refuse("access_error", $"The tool '{Name}' was not run. Whether the user may use it could not be checked. Tell the user that this action was not done and that the details are in the site's log.");
+    }
+
+    /// <summary>
+    /// Determines whether an administrator asked for an approval of this tool after it was offered, which nobody is asked
+    /// for here: the function was wrapped for the rule it had then.
+    /// </summary>
+    private bool NeedsAnApprovalItWasNotOfferedWith(AIToolAccessSubject subject)
+    {
+        if (_subject is null || ReferenceEquals(subject, _subject) || _subject.Type == AIToolAccessSubjectType.CodeTool)
+        {
+            return false;
+        }
+
+        return (subject.RequiresApproval && !_subject.RequiresApproval) ||
+            (subject.ApprovalFloor is not null && _subject.ApprovalFloor is null && GetApproval() != AIToolApproval.Person);
+    }
+
+    private async ValueTask<AIToolAccessSubject> ResolveSubjectAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         if (_subject is not null && _subject.Type != AIToolAccessSubjectType.CodeTool)
         {
-            return _subject;
+            return arguments.Services is not null && InnerFunction.GetService<ICurrentAccessSubject>() is { } current
+                ? await current.GetCurrentSubjectAsync(arguments.Services, cancellationToken)
+                : _subject;
         }
 
         // A tool registered in code is checked against the rule it has now, not the one it had when it was offered.

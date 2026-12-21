@@ -464,6 +464,71 @@ public sealed class McpInvokeFunctionTests
         Assert.Equal(AIToolApproval.Policy, record.Approval);
     }
 
+    /// <summary>
+    /// Verifies that "always ask" on a connection covers its prompts and resources, which mcp_invoke cannot ask about,
+    /// and that a connection without it still lets them be read.
+    /// </summary>
+    [Theory]
+    [InlineData("prompt", true)]
+    [InlineData("resource", true)]
+    [InlineData("prompt", false)]
+    [InlineData("resource", false)]
+    public async Task APromptOrResource_OfAConnectionThatAlwaysAsks_IsRefused(string type, bool alwaysAsks)
+    {
+        // Arrange
+        using var services = CreateInvocationServices(out var connection);
+        connection.Put(new McpConnectionAccessMetadata { Kind = AIToolKind.External, RequiresApproval = alwaysAsks });
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        // Act
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, type, "file://any", offered), TestContext.Current.CancellationToken);
+
+        // Assert
+        using var document = JsonDocument.Parse(Assert.IsType<string>(result));
+        var error = document.RootElement.GetProperty("error").GetString();
+        var record = Assert.Single(Sink(services).Records);
+
+        if (alwaysAsks)
+        {
+            Assert.Equal(McpInvokeFunction.ContentNeedsApprovalMessage, error);
+            Assert.Equal((AIToolAuditOutcome.Denied, "approval"), (record.Outcome, record.Reason));
+        }
+        else
+        {
+            // It passed every check and went on to connect: no transport is registered here.
+            Assert.StartsWith("Failed to connect", error, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task ACallStoppedWhileItRuns_IsRecorded()
+    {
+        // Arrange
+        using var stop = new CancellationTokenSource();
+        var transport = new Mock<IMcpClientTransportProvider>();
+        transport.Setup(provider => provider.CanHandle(It.IsAny<McpConnection>())).Returns(true);
+        transport
+            .Setup(provider => provider.GetAsync(It.IsAny<McpConnection>()))
+            .Returns(() =>
+            {
+                stop.Cancel();
+
+                return Task.FromException<ModelContextProtocol.Client.IClientTransport>(new OperationCanceledException(stop.Token));
+            });
+        using var services = CreateInvocationServices(out _, out _, inputSchema: null, caller: null, transport.Object, "search");
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), stop.Token));
+
+        // Assert
+        var record = Assert.Single(Sink(services).Records);
+        Assert.Equal((AIToolAuditOutcome.Failed, "cancelled"), (record.Outcome, record.Reason));
+    }
+
     [Fact]
     public async Task AConnectionThatIsGone_IsRecordedAsFailed()
     {
@@ -560,6 +625,9 @@ public sealed class McpInvokeFunctionTests
     /// The caller, checked by the real access gate; <see langword="null"/> for a gate that allows every caller.
     /// </param>
     private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, JsonElement? inputSchema, ClaimsPrincipal caller, params string[] toolNames)
+        => CreateInvocationServices(out connection, out catalog, inputSchema, caller, transport: null, toolNames);
+
+    private static ServiceProvider CreateInvocationServices(out McpConnection connection, out Mock<ISourceCatalog<McpConnection>> catalog, JsonElement? inputSchema, ClaimsPrincipal caller, IMcpClientTransportProvider transport, params string[] toolNames)
     {
         var listed = toolNames.Select(name => new McpServerCapability { Name = name, Description = "Searches.", InputSchema = inputSchema }).ToList();
 
@@ -595,6 +663,12 @@ public sealed class McpInvokeFunctionTests
         services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
 
         services.AddSingleton<McpService>();
+
+        if (transport is not null)
+        {
+            services.AddSingleton(transport);
+        }
+
         services.AddSingleton<IAIToolAuditSink, CrestApps.Core.Tests.Tooling.RecordingAIToolAuditSink>();
         if (caller is null)
         {

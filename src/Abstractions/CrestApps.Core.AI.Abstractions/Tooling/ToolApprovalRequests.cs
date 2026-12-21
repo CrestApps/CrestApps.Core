@@ -58,6 +58,16 @@ public static class ToolApprovalRequests
     public const string RefusedProperty = "crestapps.refused";
 
     /// <summary>
+    /// The key of the additional property that holds what the tool of a request is.
+    /// </summary>
+    private const string ToolTypeProperty = "crestapps.tool_type";
+
+    /// <summary>
+    /// The key of the additional property that holds what the tool of a request does.
+    /// </summary>
+    private const string ToolKindProperty = "crestapps.tool_kind";
+
+    /// <summary>
     /// The reason given to the model for a call the access gate refused before anyone was asked to approve it.
     /// </summary>
     public const string RefusedReason = "The current user does not have access to make this call, so it was not run and nobody was asked to allow it. Do not make this call again in this reply. Tell the user that this action was not done because they do not have access to it.";
@@ -241,6 +251,46 @@ public static class ToolApprovalRequests
         return request?.AdditionalProperties is not null &&
             request.AdditionalProperties.TryGetValue(RefusedProperty, out var value) &&
             value is true;
+    }
+
+    /// <summary>
+    /// Keeps with an approval request the tool it asks about, for the audit record of a call a person rejects.
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <param name="subject">The tool.</param>
+    public static void SetTool(ToolApprovalRequestContent request, AIToolAccessSubject subject)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(subject);
+
+        request.AdditionalProperties ??= [];
+        request.AdditionalProperties[ToolTypeProperty] = subject.Type;
+        request.AdditionalProperties[ToolKindProperty] = subject.Kind;
+    }
+
+    /// <summary>
+    /// Copies the tool an approval request asks about (see <see cref="SetTool"/>) to the stored call.
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <param name="call">The stored call.</param>
+    public static void CopyTool(ToolApprovalRequestContent request, ChatTurnToolCall call)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+
+        if (request?.AdditionalProperties is not { } properties)
+        {
+            return;
+        }
+
+        if (properties.TryGetValue(ToolTypeProperty, out var type) && type is AIToolAccessSubjectType toolType)
+        {
+            call.ToolType = toolType;
+        }
+
+        if (properties.TryGetValue(ToolKindProperty, out var kind) && kind is AIToolKind toolKind)
+        {
+            call.ToolKind = toolKind;
+        }
     }
 
     /// <summary>

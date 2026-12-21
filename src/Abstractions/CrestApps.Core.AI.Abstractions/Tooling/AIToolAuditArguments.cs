@@ -16,6 +16,11 @@ public static class AIToolAuditArguments
     public const int MaxValueLength = 256;
 
     /// <summary>
+    /// The longest text read as JSON to leave its secrets out. A longer one is not kept at all.
+    /// </summary>
+    private const int MaxJsonTextLength = 65_536;
+
+    /// <summary>
     /// The most arguments kept.
     /// </summary>
     public const int MaxArguments = 32;
@@ -117,11 +122,41 @@ public static class AIToolAuditArguments
         return value switch
         {
             null => "null",
-            string text => text,
-            JsonElement element => element.ValueKind == JsonValueKind.String ? element.GetString() : WithoutSecrets(element),
+            string text => FormatText(text, 0),
+            JsonElement element => element.ValueKind == JsonValueKind.String ? FormatText(element.GetString(), 0) : WithoutSecrets(element),
             IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
             _ => SerializeOrName(value),
         };
+    }
+
+    /// <summary>
+    /// Formats a text. A model often passes an object as JSON text, whose secrets are left out as an object's are.
+    /// </summary>
+    private static string FormatText(string text, int depth)
+    {
+        var start = text.AsSpan().TrimStart();
+
+        if (start.IsEmpty || start[0] is not ('{' or '['))
+        {
+            return text;
+        }
+
+        if (text.Length > MaxJsonTextLength)
+        {
+            return "…";
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+
+            return WithoutSecrets(document.RootElement, depth);
+        }
+        catch (JsonException)
+        {
+            // Text that only starts like JSON is a text.
+            return text;
+        }
     }
 
     private static string SerializeOrName(object value)
@@ -137,13 +172,13 @@ public static class AIToolAuditArguments
         }
     }
 
-    private static string WithoutSecrets(JsonElement element)
+    private static string WithoutSecrets(JsonElement element, int depth = 0)
     {
         using var stream = new MemoryStream();
 
         using (var writer = new Utf8JsonWriter(stream))
         {
-            WriteWithoutSecrets(writer, element, 0);
+            WriteWithoutSecrets(writer, element, depth);
         }
 
         return Encoding.UTF8.GetString(stream.ToArray());
@@ -187,6 +222,10 @@ public static class AIToolAuditArguments
                 }
 
                 writer.WriteEndArray();
+                break;
+
+            case JsonValueKind.String:
+                writer.WriteStringValue(FormatText(element.GetString(), depth + 1));
                 break;
 
             default:

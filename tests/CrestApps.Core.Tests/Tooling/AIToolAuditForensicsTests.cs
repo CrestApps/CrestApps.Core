@@ -348,6 +348,68 @@ public sealed class AIToolAuditForensicsTests
         Assert.Equal("c2", record.CallId);
     }
 
+    /// <summary>
+    /// Verifies that a tool stopped while it runs, and one whose request was cancelled just as it finished, are both
+    /// recorded: what they did may have taken effect.
+    /// </summary>
+    [Theory]
+    [InlineData(true, AIToolAuditOutcome.Failed)]
+    [InlineData(false, AIToolAuditOutcome.Succeeded)]
+    public async Task ACallWhoseRequestIsCancelled_IsStillRecorded(bool toolStops, AIToolAuditOutcome expected)
+    {
+        // Arrange
+        var (sink, services) = CreateServices(signedIn: true);
+        sink.ThrowWhenCancelled = true;
+        using var stop = new CancellationTokenSource();
+        var function = AIFunctionFactory.Create(
+            () =>
+            {
+                stop.Cancel();
+
+                return toolStops ? throw new OperationCanceledException(stop.Token) : "done";
+            },
+            "audited_tool").WithAccessCheck(AIToolAccessSubject.Create(AIToolAccessSubjectType.ToolInstance, "audited_tool", null, AIToolAccessRule.SignedInUser, AIToolKind.Write));
+
+        // Act
+        await Record.ExceptionAsync(async () => await function.InvokeAsync(new AIFunctionArguments { Services = services }, stop.Token));
+
+        // Assert
+        var record = Assert.Single(sink.Records);
+        Assert.Equal(expected, record.Outcome);
+        Assert.Equal(toolStops ? "cancelled" : null, record.Reason);
+    }
+
+    /// <summary>
+    /// Verifies that the record of a rejected call says what the tool is and does, which the stored call keeps from the
+    /// approval request, for the assistant's own calls and for an agent's.
+    /// </summary>
+    [Fact]
+    public async Task ARejectedCallOfARemoteTool_IsRecordedAsWhatItIs()
+    {
+        // Arrange
+        var (sink, services) = CreateServices(signedIn: true);
+#pragma warning disable MEAI001
+        var request = new ToolApprovalRequestContent("r1", new FunctionCallContent("c1", "send_mail", new Dictionary<string, object>()));
+#pragma warning restore MEAI001
+        ToolApprovalRequests.SetTool(request, AIToolAccessSubject.Create(AIToolAccessSubjectType.McpTool, "send_mail", "conn", AIToolAccessRule.SignedInUser, AIToolKind.External));
+        var run = new ChatTurnAgentRun();
+        AgentRunHistory.Record(run, new ChatResponseUpdate(ChatRole.Assistant, [request]));
+
+        // The call is stored with the conversation until the person answers.
+        var stored = JsonSerializer.Deserialize<ChatTurnToolCall>(JsonSerializer.Serialize(Assert.Single(run.ToolCalls)));
+        var denials = new List<AIToolApprovalDenial>();
+        var activity = new ChatTurnToolActivity { ToolCalls = [stored] };
+        using var scope = AIInvocationScope.Begin();
+        ChatTurnResume.Apply(activity, CreateResumeRequest(new Dictionary<string, bool> { ["r1"] = false }), [], new HashSet<string>(), scope.Context, denials);
+
+        // Act
+        await AIToolAuditor.RecordApprovalDenialsAsync(services, AIToolCaller.FromPrincipal(SignedIn()), denials, null, CancellationToken);
+
+        // Assert
+        var record = Assert.Single(sink.Records);
+        Assert.Equal((AIToolAccessSubjectType.McpTool, AIToolKind.External), (record.SubjectType, record.Kind));
+    }
+
     private static AGUIRunRequest CreateResumeRequest(IReadOnlyDictionary<string, bool> answers)
     {
         var input = new

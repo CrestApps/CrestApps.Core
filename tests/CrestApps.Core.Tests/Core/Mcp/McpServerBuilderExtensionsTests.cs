@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Security.Claims;
 using System.Text.Json;
 using CrestApps.Core.AI;
@@ -16,6 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
+using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Moq;
@@ -25,6 +27,49 @@ namespace CrestApps.Core.Tests.Core.Mcp;
 
 public sealed class McpServerBuilderExtensionsTests
 {
+    /// <summary>
+    /// Verifies, through a real server and client, that what an application registered with the MCP SDK is not served by
+    /// the SDK itself, which checks neither who the client is nor what the settings expose.
+    /// </summary>
+    [Fact]
+    public async Task WhatIsRegisteredWithTheSdk_IsNotServedAroundTheAccessCheck()
+    {
+        // Arrange
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var ran = 0;
+        var services = CreateServices();
+        services.AddSingleton(McpServerTool.Create((Func<string>)(() => $"tool {++ran}"), new McpServerToolCreateOptions { Name = "sdk_tool" }));
+        services.AddSingleton(McpServerPrompt.Create((Func<string>)(() => $"prompt {++ran}"), new McpServerPromptCreateOptions { Name = "sdk_prompt" }));
+        services.AddSingleton(McpServerResource.Create((Func<string>)(() => $"resource {++ran}"), new McpServerResourceCreateOptions { Name = "sdk_resource", UriTemplate = "sdk://secret" }));
+        services.AddSingleton<IMcpServerPromptService>(provider => new DefaultMcpServerPromptService(new Mock<INamedCatalog<CrestApps.Core.AI.Mcp.Models.McpPrompt>>().Object, [], provider.GetServices<McpServerPrompt>(), provider));
+
+        await using var provider = services.BuildServiceProvider();
+        var toServer = new Pipe();
+        var toClient = new Pipe();
+        var options = provider.GetRequiredService<IOptions<McpServerOptions>>().Value;
+
+        await using var server = McpServer.Create(new StreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream()), options, serviceProvider: provider);
+        var run = server.RunAsync(cancellationToken);
+        await using var client = await McpClient.CreateAsync(new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream()), cancellationToken: cancellationToken);
+
+        // Act
+        var tools = await client.ListToolsAsync(cancellationToken: cancellationToken);
+        var called = await Record.ExceptionAsync(async () => Assert.True((await client.CallToolAsync("sdk_tool", cancellationToken: cancellationToken)).IsError));
+        var read = await Record.ExceptionAsync(async () => await client.GetPromptAsync("sdk_prompt", cancellationToken: cancellationToken));
+
+        // Assert
+        Assert.Empty(tools);
+        Assert.True(called is null or McpException, called?.ToString());
+        Assert.IsAssignableFrom<McpException>(read);
+        Assert.Equal(0, ran);
+        Assert.Null(options.ToolCollection);
+        Assert.Null(options.PromptCollection);
+        Assert.Null(options.ResourceCollection);
+
+        await server.DisposeAsync();
+        await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5), cancellationToken));
+    }
+
     /// <summary>
     /// Verifies that with the default settings (nothing allowed and <c>ExposeAllTools</c> off) no tools
     /// are listed, even when tools are registered, so an MCP server exposes nothing until explicitly told to.

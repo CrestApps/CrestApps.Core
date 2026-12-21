@@ -123,7 +123,7 @@ internal static class ChatTurnResume
                     rejectedCallIds.Add(call.CallId);
 
                     // The person's answer is audited: a call rejected, or not answered, never runs.
-                    denials?.Add(AIToolApprovalDenial.Create(call.Name, call.CallId, functionCall.Arguments, wasAnswered));
+                    denials?.Add(AIToolApprovalDenial.Create(call, functionCall.Arguments, wasAnswered));
                 }
 
                 approvalRequests.Add(approvalRequest);

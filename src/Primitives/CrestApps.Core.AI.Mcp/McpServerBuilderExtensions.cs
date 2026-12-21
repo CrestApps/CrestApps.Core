@@ -12,6 +12,7 @@ using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using McpServerOptions = CrestApps.Core.AI.Mcp.Models.McpServerOptions;
+using SdkServerOptions = ModelContextProtocol.Server.McpServerOptions;
 
 namespace CrestApps.Core.AI.Mcp;
 
@@ -46,6 +47,8 @@ public static class McpServerBuilderExtensions
     /// Agent profiles named in <see cref="McpServerOptions.Agents"/> are exposed as tools too, under their
     /// own switch so enabling every tool never silently enables every agent. Invoking one runs that agent
     /// with the tools its own profile configures, which the tool allow-list neither grants nor restricts.
+    /// Tools registered with the MCP SDK (<see cref="McpServerTool"/>) have no access rule, so they are not exposed.
+    /// Prompts and resources registered with it are served by the two services above, which check them.
     /// </summary>
     /// <param name="builder">The builder.</param>
     public static IMcpServerBuilder WithCrestAppsHandlers(this IMcpServerBuilder builder)
@@ -57,6 +60,11 @@ public static class McpServerBuilderExtensions
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<HttpServerTransportOptions>, McpTransportOptionsValidator>());
         builder.Services.AddOptions<HttpServerTransportOptions>().ValidateOnStart();
         builder.Services.AddHttpContextAccessor();
+
+        // The SDK copies the tools, prompts and resources registered in the services into collections of its own, and
+        // answers from them before it asks the handlers below. Nothing would check who the client is, what the settings
+        // expose or record the call, so the collections are emptied and the handlers are the only way in.
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<SdkServerOptions>, McpSdkCollectionsPostConfigure>());
 
         return builder
             .WithListToolsHandler(async (request, cancellationToken) =>

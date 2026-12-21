@@ -81,7 +81,8 @@ public static class AIToolAuditor
             return;
         }
 
-        await RecordAsync(sink, record, logger, cancellationToken);
+        // A call that ran, or was refused, is recorded even when its request was cancelled in the meantime.
+        await RecordAsync(sink, record, logger, CancellationToken.None);
     }
 
     /// <summary>
@@ -110,9 +111,10 @@ public static class AIToolAuditor
 
         foreach (var denial in denials)
         {
-            var subject = toolDefinitions is not null && toolDefinitions.TryGetTool(denial.ToolName, out var definition)
+            // The type and kind were kept with the call when it was asked about. A call stored without them is looked up.
+            var subject = denial.SubjectType is null && toolDefinitions is not null && toolDefinitions.TryGetTool(denial.ToolName, out var definition)
                 ? AIToolAccessSubject.ForDefinition(definition)
-                : AIToolAccessSubject.Create(AIToolAccessSubjectType.CodeTool, denial.ToolName, null, null, AIToolKind.Unspecified, false);
+                : AIToolAccessSubject.Create(denial.SubjectType ?? AIToolAccessSubjectType.CodeTool, denial.ToolName, null, null, denial.Kind ?? AIToolKind.Unspecified, false);
 
             await RecordCallAsync(
                 services,
@@ -159,6 +161,11 @@ public static class AIToolAuditor
     /// argument values are (see <see cref="GetReason"/>).
     /// </summary>
     public const string CallAccessReason = "call_access";
+
+    /// <summary>
+    /// The reason of a call that was stopped while it ran.
+    /// </summary>
+    internal const string CancelledReason = "cancelled";
 
     /// <summary>
     /// The longest reason a record keeps.

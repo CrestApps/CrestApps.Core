@@ -207,6 +207,10 @@ public interface IMcpServerPromptService
 
 The `DefaultMcpServerPromptService` merges both sources, with catalog prompts taking precedence when names collide.
 
+:::note Tools registered with the MCP SDK are not exposed
+The SDK would answer from the `McpServerTool`, `McpServerPrompt` and `McpServerResource` instances in the services by itself, without checking who the client is or what the settings expose. `WithCrestAppsHandlers()` turns that off. Prompts and resources registered that way are served by the services above, which check them. A tool registered that way says nothing about who may call it, so it is not exposed and a warning names it: register it with `AddCoreAITool<T>()` instead.
+:::
+
 ### McpPrompt Model
 
 ```csharp

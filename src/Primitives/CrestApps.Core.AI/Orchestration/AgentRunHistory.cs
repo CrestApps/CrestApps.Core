@@ -72,6 +72,7 @@ internal static class AgentRunHistory
 
                     record.Status = ChatTurnToolCallStatus.AwaitingApproval;
                     record.ApprovalRequestId = approval.RequestId;
+                    ToolApprovalRequests.CopyTool(approval, record);
                     break;
             }
         }
@@ -152,7 +153,7 @@ internal static class AgentRunHistory
             // The person's answer is audited: a call rejected, or not answered, never runs. A refused call is not.
             if (!approved && !refused)
             {
-                denials?.Add(AIToolApprovalDenial.Create(call.Name, call.CallId, toolCall.Arguments, wasAnswered));
+                denials?.Add(AIToolApprovalDenial.Create(call, toolCall.Arguments, wasAnswered));
             }
 
             // A refused call was audited when the gate refused it; it is rejected with the refusal, not run again.

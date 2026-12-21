@@ -168,17 +168,16 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
 
             var keywordCandidates = KeywordMatch(prompt, entries);
 
-            // The embeddings are cached per connection, not per caller, so they may hold tools this caller is not offered:
-            // a tool is resolved only when it is one of this caller's entries.
+            // The embeddings are cached per connection, not per caller, so they may hold capabilities this caller is not
+            // offered: one is resolved only when it is one of this caller's entries. They are left out before the merge,
+            // where one could take the place of an offered capability with its name or a better match's place in the top.
             // Candidates are merged ignoring case, so they are matched to the entries the same way.
-            var offeredTools = entries
-                .Where(entry => entry.Type == McpCapabilityType.Tool)
-                .Select(entry => $"{entry.ConnectionId}\n{entry.Name}")
+            var offered = entries
+                .Select(entry => $"{entry.Type}\n{entry.ConnectionId}\n{entry.Name}")
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var mergedCandidates = MergeCandidates(embeddingCandidates, keywordCandidates)
-                .Where(candidate => candidate.CapabilityType != McpCapabilityType.Tool ||
-                    offeredTools.Contains($"{candidate.ConnectionId}\n{candidate.CapabilityName}"))
-                .ToList();
+            embeddingCandidates?.RemoveAll(candidate => !offered.Contains($"{candidate.CapabilityType}\n{candidate.ConnectionId}\n{candidate.CapabilityName}"));
+
+            var mergedCandidates = MergeCandidates(embeddingCandidates, keywordCandidates);
 
             if (mergedCandidates.Count > 0)
             {
@@ -480,14 +479,21 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
             tools = offered;
         }
 
+        // The connection's own rule decides who may use its prompts and resources: a caller who may use the connection
+        // only for one of its tools does not learn about them.
+        var connectionSubject = connection.CreateConnectionAccessSubject();
+        var canReadContent = _accessGate is null
+            ? connectionSubject.Rule?.IsAnonymousSafe == true
+            : await _accessGate.CanOfferAsync(connectionSubject, caller, cancellationToken);
+
         return new McpServerCapabilities
         {
             ConnectionId = capabilities.ConnectionId,
             ConnectionDisplayText = capabilities.ConnectionDisplayText,
             Tools = tools,
-            Prompts = capabilities.Prompts,
-            Resources = capabilities.Resources,
-            ResourceTemplates = capabilities.ResourceTemplates,
+            Prompts = canReadContent ? capabilities.Prompts : [],
+            Resources = canReadContent ? capabilities.Resources : [],
+            ResourceTemplates = canReadContent ? capabilities.ResourceTemplates : [],
             FetchedUtc = capabilities.FetchedUtc,
             IsHealthy = capabilities.IsHealthy,
         };

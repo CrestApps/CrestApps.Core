@@ -190,6 +190,11 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
 
         foreach (var request in requests)
         {
+            if (request.ToolCall is FunctionCallContent call && GetCheckedTool(call, tools) is { } subject)
+            {
+                ToolApprovalRequests.SetTool(request, subject);
+            }
+
             if (!ToolApprovalRequests.NeedsNoApproval(request) &&
                 await IsRefusedAsync(request, tools, cancellationToken))
             {
@@ -285,10 +290,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
             return false;
         }
 
-        var namedTools = tools.Where(tool => string.Equals(tool.Name, call.Name, StringComparison.Ordinal)).ToArray();
-
-        // A name more than one tool shares is left alone: which of them answers the call is not known here.
-        if (namedTools.Length != 1 || namedTools[0] is not AccessCheckedAIFunction { Subject: { } subject })
+        if (GetCheckedTool(call, tools) is not { } subject)
         {
             return false;
         }
@@ -349,6 +351,19 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
         await AIToolAuditor.RecordCallAsync(services, subject, caller, AIToolAuditOutcome.Denied, reason, arguments, logger, cancellationToken);
 
         return true;
+    }
+
+    /// <summary>
+    /// Gets the tool a call is for, or <see langword="null"/> when its access check is not known. A name more than one
+    /// tool shares is left alone: which of them answers the call is not known here.
+    /// </summary>
+    private static AIToolAccessSubject GetCheckedTool(FunctionCallContent call, IEnumerable<AITool> tools)
+    {
+        var namedTools = tools.Where(tool => string.Equals(tool.Name, call.Name, StringComparison.Ordinal)).Take(2).ToArray();
+
+        return namedTools.Length == 1 && namedTools[0] is AccessCheckedAIFunction { Subject: { } subject }
+            ? subject
+            : null;
     }
 
     private static List<ToolApprovalRequestContent> GetApprovalRequests(IEnumerable<AIContent> contents)

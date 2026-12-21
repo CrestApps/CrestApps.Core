@@ -410,7 +410,7 @@ public sealed class AGUIRunEventWriter
 
             case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent approvalCall:
                 await WriteApprovalRequestAsync(
-                    approval.RequestId,
+                    approval,
                     approvalCall,
                     GetAdditionalProperty<FunctionCallContent>(approval, AgentToolApprovalProperties.AgentCall),
                     GetAdditionalProperty<ChatTurnAgentRun>(approval, AgentToolApprovalProperties.AgentRun),
@@ -548,7 +548,7 @@ public sealed class AGUIRunEventWriter
     /// assistant delegated to made the call, the assistant's call to the agent waits too, the agent's paused run is
     /// kept for the resume, and the interrupt names the agent.
     /// </summary>
-    /// <param name="requestId">The id of the approval request, which becomes the id of the interrupt.</param>
+    /// <param name="request">The approval request, whose id becomes the id of the interrupt.</param>
     /// <param name="call">The tool call that waits.</param>
     /// <param name="agentCall">The assistant's call to the agent that made the tool call, or <see langword="null"/> when the assistant made it.</param>
     /// <param name="agentRun">The agent's paused run, or <see langword="null"/>.</param>
@@ -556,13 +556,15 @@ public sealed class AGUIRunEventWriter
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the events are written.</returns>
     private async ValueTask WriteApprovalRequestAsync(
-        string requestId,
+        ToolApprovalRequestContent request,
         FunctionCallContent call,
         FunctionCallContent agentCall,
         ChatTurnAgentRun agentRun,
         string messageId,
         CancellationToken cancellationToken)
     {
+        var requestId = request.RequestId;
+
         if (string.IsNullOrEmpty(agentCall?.CallId))
         {
             agentCall = null;
@@ -609,6 +611,7 @@ public sealed class AGUIRunEventWriter
         record.AgentName = agentCall?.Name;
         record.AgentDisplayText = agentDisplayText;
         record.AgentCallId = agentCall?.CallId;
+        ToolApprovalRequests.CopyTool(request, record);
 
         var metadata = new Dictionary<string, object>
         {

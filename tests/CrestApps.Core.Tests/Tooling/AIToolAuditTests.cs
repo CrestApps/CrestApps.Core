@@ -37,6 +37,31 @@ public sealed class AIToolAuditTests
         Assert.Equal("one two", redacted["multiline"]);
     }
 
+    /// <summary>
+    /// Verifies that a secret in an object passed as JSON text is left out as an object's is, and that ordinary text is
+    /// kept as it is.
+    /// </summary>
+    [Fact]
+    public void Arguments_LeaveOutSecretsInJsonPassedAsText()
+    {
+        var nested = System.Text.Json.JsonSerializer.Serialize(new { body = """{"password":"hunter2","name":"ana"}""" });
+        var arguments = new AIFunctionArguments(new Dictionary<string, object>
+        {
+            ["text"] = """ {"password":"hunter2","name":"ana"}""",
+            ["element"] = System.Text.Json.JsonSerializer.SerializeToElement("""[{"apiKey":"hunter2"}]"""),
+            ["nested"] = nested,
+            ["huge"] = "{\"password\":\"hunter2\",\"pad\":\"" + new string('x', 70_000) + "\"}",
+            ["plain"] = "{not json}",
+        });
+
+        var values = AIToolAuditArguments.Redact(arguments);
+
+        Assert.DoesNotContain(values, pair => pair.Value.Contains("hunter2", StringComparison.Ordinal));
+        Assert.Contains("ana", values["text"], StringComparison.Ordinal);
+        Assert.Contains("ana", values["nested"], StringComparison.Ordinal);
+        Assert.Equal("{not json}", values["plain"]);
+    }
+
     [Fact]
     public void Arguments_LeaveOutSecretsAtAnyDepth()
     {

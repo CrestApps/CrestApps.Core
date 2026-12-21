@@ -173,6 +173,56 @@ public sealed class DefaultMcpCapabilityResolverTests
     }
 
     /// <summary>
+    /// Verifies that a caller who may use a connection only for one of its tools does not learn about its prompts and
+    /// resources, whichever way the capabilities are matched.
+    /// </summary>
+    /// <param name="includeAllThreshold">The include-all threshold: 20 lists every capability, 0 matches the prompt.</param>
+    /// <param name="embeddings">Whether the capabilities are matched by embeddings too.</param>
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    public async Task ResolveAsync_LeavesOutPromptsAndResources_WhenTheCallerMayUseOnlyATool(int includeAllThreshold, bool embeddings)
+    {
+        // Arrange
+        var gate = new Mock<CrestApps.Core.AI.Tooling.IAIToolAccessGate>();
+        gate.Setup(instance => instance.CanOfferAsync(It.IsAny<CrestApps.Core.AI.Tooling.AIToolAccessSubject>(), It.IsAny<CrestApps.Core.AI.Tooling.AIToolCaller>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((CrestApps.Core.AI.Tooling.AIToolAccessSubject subject, CrestApps.Core.AI.Tooling.AIToolCaller _, CancellationToken _) => subject.Name == "search-records");
+        var connection = CreateConnection("server-a");
+        var access = new McpConnectionAccessMetadata();
+        access.Tools["search-records"] = new CrestApps.Core.AI.Tooling.AIToolConnectionAccessSettings { Callers = CrestApps.Core.AI.Tooling.AIToolCallers.SignedInUsers };
+        connection.Put(access);
+        var harness = CreateHarness(
+            [connection],
+            [CreateServer(
+                "server-a",
+                tools: [CreateCapability("search-records")],
+                prompts: [CreateCapability("payroll-prompt"), CreateCapability("search-records")],
+                resources: [CreateCapability("payroll-file", uri: "file://payroll")],
+                resourceTemplates: [CreateCapability("payroll-template", uriTemplate: "file://payroll/{id}")])],
+            options: new McpCapabilityResolverOptions { IncludeAllThreshold = includeAllThreshold },
+            embeddings: embeddings
+                ? [
+                    CreateEmbedding("server-a", "search-records", McpCapabilityType.Tool, 0.9f),
+                    CreateEmbedding("server-a", "search-records", McpCapabilityType.Prompt, 1f),
+                    CreateEmbedding("server-a", "payroll-prompt", McpCapabilityType.Prompt, 1f),
+                    CreateEmbedding("server-a", "payroll-file", McpCapabilityType.Resource, 1f),
+                    CreateEmbedding("server-a", "payroll-template", McpCapabilityType.ResourceTemplate, 1f),
+                ]
+                : null,
+            embeddingDeploymentAvailable: embeddings,
+            gate: gate.Object);
+
+        // Act
+        var result = await harness.Resolver.ResolveAsync("search records payroll prompt file template", "client", ["server-a"], TestContext.Current.CancellationToken);
+
+        // Assert
+        // A prompt left out does not take the place of the tool with its name either.
+        var candidate = Assert.Single(result.Candidates);
+        Assert.Equal(("search-records", McpCapabilityType.Tool), (candidate.CapabilityName, candidate.CapabilityType));
+    }
+
+    /// <summary>
     /// Verifies that invalid names are skipped while descriptions retain their established normalization.
     /// </summary>
     [Fact]
@@ -727,7 +777,8 @@ public sealed class DefaultMcpCapabilityResolverTests
             [
                 CreateCapability("first"),
                 CreateCapability("second"),
-            ]);
+            ],
+            prompts: [CreateCapability("first")]);
         var embeddings = new[]
         {
             CreateEmbedding("server", "first", McpCapabilityType.Tool, 0.5f, "first-low"),

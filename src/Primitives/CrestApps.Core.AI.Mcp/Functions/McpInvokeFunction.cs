@@ -27,6 +27,8 @@ internal sealed class McpInvokeFunction : AIFunction
     /// </summary>
     internal const string NeedsApprovalMessage = "This MCP tool needs a person's approval before it runs, and mcp_invoke cannot ask for one. Do not call it again through mcp_invoke; tell the user that it needs an approval.";
 
+    internal const string ContentNeedsApprovalMessage = "This MCP server's prompts and resources need a person's approval before they are read, and mcp_invoke cannot ask for one. Do not call it again through mcp_invoke; tell the user that it needs an approval.";
+
     private static readonly JsonElement _jsonSchema = JsonSerializer.Deserialize<JsonElement>(
     """
     {
@@ -180,7 +182,7 @@ internal sealed class McpInvokeFunction : AIFunction
         {
             if (logger.IsEnabled(LogLevel.Information))
             {
-                logger.LogInformation("AI tool '{ToolName}' refused an MCP tool that needs a person's approval, which it cannot ask for.", Name);
+                logger.LogInformation("AI tool '{ToolName}' refused an MCP capability that needs a person's approval, which it cannot ask for.", Name);
             }
 
             await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Denied, "approval", arguments, logger, cancellationToken);
@@ -188,7 +190,7 @@ internal sealed class McpInvokeFunction : AIFunction
 
             return JsonSerializer.Serialize(new
             {
-                error = NeedsApprovalMessage,
+                error = string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase) ? NeedsApprovalMessage : ContentNeedsApprovalMessage,
             });
         }
 
@@ -198,24 +200,25 @@ internal sealed class McpInvokeFunction : AIFunction
         }
 
         var mcpService = arguments.Services.GetRequiredService<McpService>();
-        var client = await mcpService.GetOrCreateClientAsync(connection);
-
         var approval = access == McpInvokeAccess.AutoApproved
             ? AIToolApproval.Policy
             : AIToolApproval.NotRequired;
 
-        if (client is null)
-        {
-            logger.LogWarning("AI tool '{ToolName}' failed: could not connect to MCP server '{ClientId}'.", Name, clientId);
-            AIToolInvocation.ReportFailure();
-
-            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Failed, "connection_failed", arguments, logger, cancellationToken, approval);
-
-            return JsonSerializer.Serialize(new { error = $"Failed to connect to MCP server '{clientId}'." });
-        }
-
+        // Connecting is part of the call: stopping or failing it is recorded like the rest.
         try
         {
+            var client = await mcpService.GetOrCreateClientAsync(connection);
+
+            if (client is null)
+            {
+                logger.LogWarning("AI tool '{ToolName}' failed: could not connect to MCP server '{ClientId}'.", Name, clientId);
+                AIToolInvocation.ReportFailure();
+
+                await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Failed, "connection_failed", arguments, logger, cancellationToken, approval);
+
+                return JsonSerializer.Serialize(new { error = $"Failed to connect to MCP server '{clientId}'." });
+            }
+
             object content;
 
             switch (type.ToLowerInvariant())
@@ -250,6 +253,9 @@ internal sealed class McpInvokeFunction : AIFunction
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            // What the server did before the call was stopped is not known, so the call is recorded.
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Failed, AIToolAuditor.CancelledReason, arguments, logger, cancellationToken, approval);
+
             throw;
         }
         catch (Exception ex)
@@ -341,7 +347,12 @@ internal sealed class McpInvokeFunction : AIFunction
 
         if (!isTool)
         {
-            return (McpInvokeAccess.Allowed, null);
+            // An administrator's "always ask" on the connection covers its prompts and resources too: the model chooses
+            // what is asked of the server, with the connection's stored credentials. The approval every remote tool needs
+            // by its kind alone does not: reading a prompt or a resource is not a call of a tool.
+            return subject.ApprovalFloor is null
+                ? (McpInvokeAccess.Allowed, null)
+                : (McpInvokeAccess.NeedsApproval, null);
         }
 
         // The name is an argument, not a function name of the model provider, so any name MCP allows is accepted,
