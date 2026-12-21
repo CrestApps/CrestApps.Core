@@ -17,4 +17,15 @@ public sealed class McpConnectionToolPins
     /// Gets or sets when the tools were accepted, in UTC.
     /// </summary>
     public DateTime? AcceptedUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets the identity name of whoever last changed the pins, or <see langword="null"/> when nobody was named
+    /// (a recipe, or pins stored before who changed them was kept).
+    /// </summary>
+    public string AcceptedBy { get; set; }
+
+    /// <summary>
+    /// Gets or sets the stable id (the name identifier claim) of whoever last changed the pins, or <see langword="null"/>.
+    /// </summary>
+    public string AcceptedById { get; set; }
 }

@@ -4,6 +4,7 @@ using CrestApps.Core.Security;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using McpServerOptions = CrestApps.Core.AI.Mcp.Models.McpServerOptions;
@@ -53,15 +54,55 @@ public static class McpServerCapabilityAccess
         }
 
         var caller = AIToolCaller.From(services.GetService<IUserAccessor>());
+        var logger = services.GetService<ILoggerFactory>()?.CreateLogger(typeof(McpServerCapabilityAccess));
+
+        // Listing and reading prompts and resources are requests of MCP clients, recorded on the MCP path.
+        using var callPath = AIToolCallPath.Begin(AIToolCallPath.Mcp);
+
+        if (!await gate.CanOfferAsync(subject, caller, cancellationToken))
+        {
+            // A listing leaves the capability out; a read of it is refused. Both are recorded.
+            if (use)
+            {
+                await AIToolAuditor.RecordCallAsync(services, subject, caller, AIToolAuditOutcome.Denied, "not_offered", null, logger, cancellationToken);
+            }
+            else
+            {
+                await AIToolAuditor.RecordOfferDenialsAsync(
+                    services,
+                    caller,
+                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [subject.Name] = services.GetService<AIToolOfferNotes>()?.GetReason(subject) ?? AIToolOfferNotes.NotAllowed },
+                    logger,
+                    cancellationToken);
+            }
+
+            return false;
+        }
 
         if (!use)
         {
-            return await gate.CanOfferAsync(subject, caller, cancellationToken);
+            return true;
         }
 
         // Using it is offered first: a call check alone never stands in for the rule that decides who sees it.
-        return await gate.CanOfferAsync(subject, caller, cancellationToken) &&
-            (await gate.CanCallAsync(subject, caller, new AIFunctionArguments { Services = services }, cancellationToken)).IsAllowed;
+        var decision = await gate.CanCallAsync(subject, caller, new AIFunctionArguments { Services = services }, cancellationToken);
+
+        if (decision?.IsAllowed == true)
+        {
+            return true;
+        }
+
+        await AIToolAuditor.RecordCallAsync(
+            services,
+            subject,
+            caller,
+            AIToolAuditOutcome.Denied,
+            decision?.Reason is null ? "call_access" : $"call_access: {decision.Reason}",
+            null,
+            logger,
+            cancellationToken);
+
+        return false;
     }
 
     /// <summary>

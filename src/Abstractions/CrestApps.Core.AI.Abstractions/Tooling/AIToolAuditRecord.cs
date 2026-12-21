@@ -76,4 +76,48 @@ public sealed class AIToolAuditRecord
     /// <see cref="AIToolAuditOutcome.NotOffered"/>.
     /// </summary>
     public IReadOnlyList<string> DeniedTools { get; set; }
+
+    /// <summary>
+    /// Gets or sets the reason given for each tool in <see cref="DeniedTools"/>, by tool name, such as
+    /// <c>not_allowed</c> or <c>offer_error</c>, when <see cref="Outcome"/> is <see cref="AIToolAuditOutcome.NotOffered"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> DeniedToolReasons { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of tools left out when <see cref="DeniedTools"/> holds only the first of them.
+    /// </summary>
+    public int DeniedToolCount { get; set; }
+
+    /// <summary>
+    /// Gets or sets who let the call run, or decided against it.
+    /// </summary>
+    public AIToolApproval Approval { get; set; }
+
+    /// <summary>
+    /// Gets or sets the identity name of the person who answered the approval request, when <see cref="Approval"/> is
+    /// <see cref="AIToolApproval.Person"/>: the caller that resumed the turn with the answer.
+    /// </summary>
+    public string Approver { get; set; }
+
+    /// <summary>
+    /// Gets or sets the id the model gave the call, or <see langword="null"/>.
+    /// </summary>
+    public string CallId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the stable id of the caller (its name identifier claim), or <see langword="null"/> for a visitor.
+    /// </summary>
+    public string CallerId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the trace id of the request, from the current <see cref="System.Diagnostics.Activity"/>, or
+    /// <see langword="null"/>.
+    /// </summary>
+    public string TraceId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the protocol the request came in by, such as <see cref="AIToolCallPath.Mcp"/>, even when the call
+    /// was made by an agent the request delegated to and <see cref="Path"/> is <see cref="AIToolCallPath.Agent"/>.
+    /// </summary>
+    public string EntryPath { get; set; }
 }

@@ -26,7 +26,9 @@ public static class ServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.AddHttpClient(A2AConstants.HttpClientName)
+        // A remote host's answer is read into memory: its size is capped, so a host cannot exhaust the application's
+        // memory with an agent card or a reply. Streamed replies are read event by event and are not buffered whole.
+        services.AddHttpClient(A2AConstants.HttpClientName, client => client.MaxResponseContentBufferSize = A2AConstants.MaxResponseContentBytes)
             .AddStandardResilienceHandler();
 
         services.AddMemoryCache();

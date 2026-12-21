@@ -44,6 +44,11 @@ public static class AIToolCallPath
     public const string Agent = "agent";
 
     /// <summary>
+    /// A run of the AG-UI protocol over HTTP.
+    /// </summary>
+    public const string AGUI = "ag-ui";
+
+    /// <summary>
     /// The key in <see cref="AIInvocationContext.Items"/> under which a long-lived invocation scope, such as a voice
     /// session's, names its path.
     /// </summary>
@@ -65,6 +70,22 @@ public static class AIToolCallPath
             {
                 return Agent;
             }
+
+            return Entry;
+        }
+    }
+
+    /// <summary>
+    /// Gets the path the request came in by, even inside an agent: the path the code that started the work named with
+    /// <see cref="Begin"/> or in its invocation scope, else <see cref="Chat"/>. An audit record keeps it beside
+    /// <see cref="Current"/>, so a call an agent made still shows whether an MCP client, an A2A client or a chat user
+    /// started it.
+    /// </summary>
+    public static string Entry
+    {
+        get
+        {
+            var invocation = AIInvocationScope.Current;
 
             if (!string.IsNullOrEmpty(_current.Value))
             {

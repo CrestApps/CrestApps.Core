@@ -115,7 +115,7 @@ internal sealed class AgentProxyTool : AIFunction
                     logger.LogInformation("The caller may not call the agent '{AgentName}'.", _agentProfileName);
                 }
 
-                AIToolInvocation.ReportFailure();
+                AIToolInvocation.ReportRefusal("agent_access");
 
                 return $"Agent '{_agentProfileName}' is not available.";
             }
@@ -134,6 +134,9 @@ internal sealed class AgentProxyTool : AIFunction
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to execute agent '{AgentName}'.", _agentProfileName);
+
+            // The error becomes the agent's answer, so the call is marked failed: its audit record and telemetry say so.
+            AIToolInvocation.ReportFailure();
 
             return $"An error occurred while executing agent '{_agentProfileName}'.";
         }
@@ -340,7 +343,18 @@ internal sealed class AgentProxyTool : AIFunction
             {
                 // The agent goes on from what it did before it paused: the calls that ran are in the conversation
                 // with their results, so they are not made again, and the waiting calls come with the answers.
-                orchestrationContext.ConversationHistory = AgentRunHistory.BuildResumeHistory(task, resumption);
+                var denials = new List<AIToolApprovalDenial>();
+
+                orchestrationContext.ConversationHistory = AgentRunHistory.BuildResumeHistory(task, resumption, denials);
+
+                // What the person rejected, or did not answer, in the agent's paused run is audited like the assistant's
+                // own calls: by the caller that resumed the turn.
+                await AIToolAuditor.RecordApprovalDenialsAsync(
+                    services,
+                    AIToolCaller.From(services.GetService<IUserAccessor>()),
+                    denials,
+                    services.GetService<ILogger<AgentProxyTool>>(),
+                    cancellationToken);
 
                 // That conversation is one task of the agent, not past messages of a chat: a limit on past messages
                 // must not cut the task or the agent's earlier calls off.

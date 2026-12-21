@@ -100,6 +100,8 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
             // that passes does not hide the tool for the rest of a long scope.
             _logger.LogError(ex, "The AI tool '{ToolName}' is not offered because whether the caller may use it could not be checked.", tool.Name);
 
+            _services?.GetService<AIToolOfferNotes>()?.NoteFailure(tool);
+
             return false;
         }
 

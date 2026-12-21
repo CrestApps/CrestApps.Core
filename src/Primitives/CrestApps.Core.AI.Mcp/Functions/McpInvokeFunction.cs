@@ -117,9 +117,21 @@ internal sealed class McpInvokeFunction : AIFunction
         var store = arguments.Services.GetRequiredService<ISourceCatalog<McpConnection>>();
         var connection = await store.FindByIdAsync(clientId, cancellationToken);
 
+        var caller = AIToolCaller.From(arguments.Services.GetService<CrestApps.Core.Security.IUserAccessor>());
+
         if (connection is null)
         {
             logger.LogWarning("AI tool '{ToolName}' failed: a selected MCP connection was not found.", Name);
+
+            await AIToolAuditor.RecordCallAsync(
+                arguments.Services,
+                AIToolAccessSubject.Create(AIToolAccessSubjectType.McpTool, id, clientId, null, AIToolKind.External),
+                caller,
+                AIToolAuditOutcome.Failed,
+                "connection_not_found",
+                arguments,
+                logger,
+                cancellationToken);
 
             return NotAvailable();
         }
@@ -129,18 +141,37 @@ internal sealed class McpInvokeFunction : AIFunction
         var subject = string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase)
             ? connection.CreateToolAccessSubject(id)
             : connection.CreateConnectionAccessSubject();
-        var caller = AIToolCaller.From(arguments.Services.GetService<CrestApps.Core.Security.IUserAccessor>());
 
-        var access = await GetAccessAsync(arguments, connection, subject, caller, type, id, cancellationToken);
+        McpInvokeAccess access;
+        string accessReason;
+
+        try
+        {
+            (access, accessReason) = await GetAccessAsync(arguments, connection, subject, caller, type, id, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // A check that cannot be made refuses: the capability is not used, and the refusal is recorded.
+            logger.LogError(ex, "AI tool '{ToolName}' refused an MCP capability because whether the caller may use it could not be checked.", Name);
+
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Denied, "access_error", arguments, logger, cancellationToken);
+            AIToolInvocation.ReportFailure();
+
+            return NotAvailable();
+        }
 
         if (access == McpInvokeAccess.NotAvailable)
         {
             if (logger.IsEnabled(LogLevel.Information))
             {
-                logger.LogInformation("AI tool '{ToolName}' refused an MCP capability the caller may not use or that was not accepted.", Name);
+                logger.LogInformation("AI tool '{ToolName}' refused an MCP capability ({Reason}).", Name, accessReason);
             }
 
-            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Denied, "call_access", arguments, logger, cancellationToken);
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Denied, accessReason, arguments, logger, cancellationToken);
 
             return NotAvailable();
         }
@@ -169,10 +200,16 @@ internal sealed class McpInvokeFunction : AIFunction
         var mcpService = arguments.Services.GetRequiredService<McpService>();
         var client = await mcpService.GetOrCreateClientAsync(connection);
 
+        var approval = access == McpInvokeAccess.AutoApproved
+            ? AIToolApproval.Policy
+            : AIToolApproval.NotRequired;
+
         if (client is null)
         {
             logger.LogWarning("AI tool '{ToolName}' failed: could not connect to MCP server '{ClientId}'.", Name, clientId);
             AIToolInvocation.ReportFailure();
+
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Failed, "connection_failed", arguments, logger, cancellationToken, approval);
 
             return JsonSerializer.Serialize(new { error = $"Failed to connect to MCP server '{clientId}'." });
         }
@@ -207,7 +244,7 @@ internal sealed class McpInvokeFunction : AIFunction
             }
 
             // A remote capability reaches outside the application, so its call is audited.
-            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Succeeded, null, arguments, logger, cancellationToken);
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Succeeded, null, arguments, logger, cancellationToken, approval);
 
             return content;
         }
@@ -220,7 +257,7 @@ internal sealed class McpInvokeFunction : AIFunction
             logger.LogError(ex, "Error invoking MCP capability '{Type}/{Id}' on server '{ClientId}'.", type, id, clientId);
             AIToolInvocation.ReportFailure();
 
-            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Failed, ex.GetType().Name, arguments, logger, cancellationToken);
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Failed, ex.GetType().Name, arguments, logger, cancellationToken, approval);
 
             return JsonSerializer.Serialize(new { error = "Error invoking MCP capability." });
         }
@@ -271,7 +308,7 @@ internal sealed class McpInvokeFunction : AIFunction
     /// the tool's own registry entry (see <see cref="ToolApprovalPolicy.RunsWithoutAsking"/>). Nobody can be asked for
     /// an approval here.
     /// </summary>
-    private static async Task<McpInvokeAccess> GetAccessAsync(
+    private static async Task<(McpInvokeAccess Access, string Reason)> GetAccessAsync(
         AIFunctionArguments arguments,
         McpConnection connection,
         AIToolAccessSubject subject,
@@ -289,7 +326,7 @@ internal sealed class McpInvokeFunction : AIFunction
         {
             if (subject.Rule?.IsAnonymousSafe != true)
             {
-                return McpInvokeAccess.NotAvailable;
+                return (McpInvokeAccess.NotAvailable, "call_access");
             }
         }
         else
@@ -298,20 +335,20 @@ internal sealed class McpInvokeFunction : AIFunction
 
             if (decision?.IsAllowed != true)
             {
-                return McpInvokeAccess.NotAvailable;
+                return (McpInvokeAccess.NotAvailable, decision?.Reason is null ? "call_access" : $"call_access: {decision.Reason}");
             }
         }
 
         if (!isTool)
         {
-            return McpInvokeAccess.Allowed;
+            return (McpInvokeAccess.Allowed, null);
         }
 
         // The name is an argument, not a function name of the model provider, so any name MCP allows is accepted,
         // dotted names included; nothing else, such as letters of other alphabets that look like another tool's name.
         if (!RemoteToolText.IsValidMcpToolName(id))
         {
-            return McpInvokeAccess.NotAvailable;
+            return (McpInvokeAccess.NotAvailable, "invalid_name");
         }
 
         var metadataProvider = services.GetService<IMcpServerMetadataCacheProvider>();
@@ -319,7 +356,7 @@ internal sealed class McpInvokeFunction : AIFunction
 
         if (metadataProvider is null || pinService is null)
         {
-            return McpInvokeAccess.NotAvailable;
+            return (McpInvokeAccess.NotAvailable, "not_accepted");
         }
 
         var capabilities = await metadataProvider.GetCapabilitiesAsync(connection);
@@ -327,17 +364,27 @@ internal sealed class McpInvokeFunction : AIFunction
 
         var acceptedTool = accepted.FirstOrDefault(tool => string.Equals(tool.Name, id, StringComparison.Ordinal));
 
+        if (acceptedTool is null)
+        {
+            // A tool the server lists under a name an administrator accepted, whose description changed since, is a
+            // changed pin; any other tool was never accepted.
+            var pinned = connection.TryGet<McpConnectionToolPins>(out var pins) &&
+                pins.Tools?.ContainsKey(id) == true &&
+                capabilities?.Tools?.Any(tool => string.Equals(tool.Name, id, StringComparison.Ordinal)) == true;
+
+            return (McpInvokeAccess.NotAvailable, pinned ? "pin_changed" : "not_accepted");
+        }
+
         // A tool the tool registry would not offer, because its schema hides characters in what a call must match, is
         // not called this way either.
-        if (acceptedTool is null ||
-            (acceptedTool.InputSchema is JsonElement inputSchema && RemoteToolText.HasHiddenContractText(inputSchema, out _)))
+        if (acceptedTool.InputSchema is JsonElement inputSchema && RemoteToolText.HasHiddenContractText(inputSchema, out _))
         {
-            return McpInvokeAccess.NotAvailable;
+            return (McpInvokeAccess.NotAvailable, "hidden_schema");
         }
 
         if (!subject.RequiresApproval)
         {
-            return McpInvokeAccess.Allowed;
+            return (McpInvokeAccess.Allowed, null);
         }
 
         // The entry the tool registry offers for the tool directly, so the policy decides both alike.
@@ -353,8 +400,8 @@ internal sealed class McpInvokeFunction : AIFunction
         };
 
         return arguments.GetOfferedCompletionContext()?.GetToolApprovalPolicy()?.RunsWithoutAsking(entry) == true
-            ? McpInvokeAccess.AutoApproved
-            : McpInvokeAccess.NeedsApproval;
+            ? (McpInvokeAccess.AutoApproved, null)
+            : (McpInvokeAccess.NeedsApproval, null);
     }
 
     /// <summary>
@@ -411,7 +458,7 @@ internal sealed class McpInvokeFunction : AIFunction
             return RemoteToolText.IsValidMcpToolName(id);
         }
 
-        return id.Length <= MaxCapabilityIdLength && !id.Any(char.IsControl);
+        return id.Length <= MaxCapabilityIdLength && !id.Any(char.IsControl) && !RemoteToolText.HasHiddenText(id);
     }
 
     internal static string MarkUntrusted(object result)

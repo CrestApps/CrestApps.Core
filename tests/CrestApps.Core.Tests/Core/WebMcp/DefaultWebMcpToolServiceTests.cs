@@ -483,9 +483,14 @@ public sealed class DefaultWebMcpToolServiceTests
         Assert.Equal(AIToolCallPath.WebMcp, offer.Path);
         Assert.Contains(instance.GetFunctionName(), offer.DeniedTools);
 
-        await service.InvokeAsync(visitor, instance.GetFunctionName(), null, TestContext.Current.CancellationToken);
+        await service.InvokeAsync(visitor, instance.GetFunctionName(), new Dictionary<string, object> { ["query"] = "cats" }, TestContext.Current.CancellationToken);
 
-        Assert.Equal(AIToolAuditOutcome.Denied, sink.Records[^1].Outcome);
+        // The refused call is recorded on the WebMCP path, with the arguments it was sent.
+        var call = sink.Records[^1];
+        Assert.Equal(AIToolAuditOutcome.Denied, call.Outcome);
+        Assert.Equal(AIToolCallPath.WebMcp, call.Path);
+        Assert.Equal(AIToolCallPath.WebMcp, call.EntryPath);
+        Assert.Equal("cats", call.Arguments["query"]);
     }
 
     [Fact]

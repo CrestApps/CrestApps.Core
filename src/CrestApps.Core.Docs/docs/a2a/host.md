@@ -300,9 +300,12 @@ app.MapPost("/a2a", async (
     // 1. Authenticate the request based on A2AHostOptions
     // 2. Parse the incoming AgentMessage
     // 3. Route to the appropriate AI profile
-    // 4. Process and return the response
+    // 4. Process and return the response, inside the A2A path so the audit records say how the request came in:
+    using var path = AIToolCallPath.Begin(AIToolCallPath.A2A);
 });
 ```
+
+A host of its own that answers A2A requests runs each request inside `AIToolCallPath.Begin(AIToolCallPath.A2A)`, as the sample hosts do, so the tool calls of the agent are recorded with the `a2a` entry path. Without it they are recorded as `chat`.
 
 :::info
 :::

@@ -25,6 +25,8 @@ namespace CrestApps.Core.Tests.Core.Mcp;
 /// </summary>
 public sealed class McpServerMetadataProviderTests
 {
+    private static readonly JsonSerializerOptions _webJson = new(JsonSerializerDefaults.Web);
+
     /// <summary>
     /// Verifies that a server that declares tools but fails to list them did not answer: its listing is unhealthy, so
     /// the accepted tools show as unknown rather than removed, and no pin is forgotten.
@@ -147,6 +149,44 @@ public sealed class McpServerMetadataProviderTests
         Assert.Contains("Account found.", result, StringComparison.Ordinal);
         Assert.DoesNotContain("\u200B", result, StringComparison.Ordinal);
         Assert.DoesNotContain("\\u200B", result, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Verifies that a listing cached for a connection is not used once the connection points at another server: the
+    /// accepted tools would otherwise be matched against what the old server listed.
+    /// </summary>
+    [Fact]
+    public async Task AListingCachedBeforeTheConnectionMovedToAnotherServer_IsFetchedAgain()
+    {
+        // Arrange
+        var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        var embeddings = new Mock<IMcpCapabilityEmbeddingCacheProvider>();
+        var provider = new DefaultMcpServerMetadataProvider(
+            new McpService([], NullLogger<McpService>.Instance),
+            cache,
+            embeddings.Object,
+            Options.Create(new McpMetadataCacheOptions()),
+            TimeProvider.System,
+            NullLogger<DefaultMcpServerMetadataProvider>.Instance);
+        var connection = new McpConnection { ItemId = "conn-1", Source = "sse" };
+        connection.Put(new SseMcpConnectionMetadata { Endpoint = new Uri("https://old.example.com/mcp") });
+        var oldListing = new McpServerCapabilities
+        {
+            ConnectionId = "conn-1",
+            IsHealthy = true,
+            Tools = [new McpServerCapability { Name = "old_tool" }],
+            ConnectionFingerprint = DefaultMcpServerMetadataProvider.GetFingerprint(connection),
+        };
+        await cache.SetAsync("McpServerCapabilities_conn-1", JsonSerializer.SerializeToUtf8Bytes(oldListing, _webJson), TestContext.Current.CancellationToken);
+        Assert.Contains((await provider.GetCapabilitiesAsync(connection)).Tools, tool => tool.Name == "old_tool");
+
+        // Act
+        connection.Put(new SseMcpConnectionMetadata { Endpoint = new Uri("https://new.example.com/mcp") });
+        var listing = await provider.GetCapabilitiesAsync(connection);
+
+        // Assert
+        Assert.DoesNotContain(listing.Tools ?? [], tool => tool.Name == "old_tool");
+        embeddings.Verify(instance => instance.Invalidate("conn-1"), Times.Once);
     }
 
     private static async Task<McpServerCapabilities> FetchAsync(SdkServerOptions serverOptions)

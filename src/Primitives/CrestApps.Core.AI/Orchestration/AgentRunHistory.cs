@@ -84,8 +84,9 @@ internal static class AgentRunHistory
     /// </summary>
     /// <param name="task">The task the assistant gave the agent.</param>
     /// <param name="resumption">The paused run and the answers.</param>
+    /// <param name="denials">Receives the calls the person rejected or did not answer, for the audit, or <see langword="null"/>.</param>
     /// <returns>The conversation: the task, the calls that ran with their results, the approval requests and the answers.</returns>
-    public static List<ChatMessage> BuildResumeHistory(string task, AgentRunResumption resumption)
+    public static List<ChatMessage> BuildResumeHistory(string task, AgentRunResumption resumption, ICollection<AIToolApprovalDenial> denials = null)
     {
         ArgumentNullException.ThrowIfNull(resumption);
 
@@ -147,6 +148,12 @@ internal static class AgentRunHistory
                 : ChatTurnToolCallStatus.Rejected;
 
             requests.Add(request);
+
+            // The person's answer is audited: a call rejected, or not answered, never runs. A refused call is not.
+            if (!approved && !refused)
+            {
+                denials?.Add(AIToolApprovalDenial.Create(call.Name, call.CallId, toolCall.Arguments, wasAnswered));
+            }
 
             // A refused call was audited when the gate refused it; it is rejected with the refusal, not run again.
             responses.Add(request.CreateResponse(approved, refused

@@ -1,7 +1,9 @@
 using CrestApps.Core.AI.Mcp;
+using CrestApps.Core.AI.Mcp.Handlers;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Models;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -68,6 +70,113 @@ public sealed class McpConnectionToolRuleTests
         await pinService.RevokeToolsAsync(connection, ["lookup"], TestContext.Current.CancellationToken);
 
         metadata.Verify(provider => provider.InvalidateAsync("connection-1"), Times.Exactly(2));
+    }
+
+    /// <summary>
+    /// Verifies that when no rule is saved under a tool's exact name, the strictest of the rules saved under its name in
+    /// other casings is the one that applies, whatever order they were saved in.
+    /// </summary>
+    [Fact]
+    public void WithoutARuleUnderTheExactName_TheStrictestRuleInOtherCasingApplies()
+    {
+        // Arrange
+        var connection = CreateConnection(new Dictionary<string, AIToolConnectionAccessSettings>
+        {
+            ["lookup"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.Anyone },
+            ["LOOKUP"] = new() { Kind = AIToolKind.Destructive, Callers = AIToolCallers.Permissions, Permissions = ["Strict"] },
+            ["LookUp"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.SignedInUsers },
+        });
+
+        // Act
+        var subject = connection.CreateToolAccessSubject("Lookup");
+
+        // Assert
+        Assert.Equal(["Strict"], subject.Rule.PermissionNames);
+    }
+
+    [Fact]
+    public async Task RulesSavedUnderNamesThatDifferOnlyByCase_AreRefused()
+    {
+        // Arrange
+        var connection = CreateConnection(new Dictionary<string, AIToolConnectionAccessSettings>
+        {
+            ["lookup"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.Anyone },
+            ["LOOKUP"] = new() { Kind = AIToolKind.Destructive, Callers = AIToolCallers.Permissions, Permissions = ["Strict"] },
+            ["other"] = new() { Kind = AIToolKind.Read, Callers = AIToolCallers.SignedInUsers },
+        });
+        var handler = new McpConnectionAccessCatalogHandler(new PassThroughLocalizer<McpConnectionAccessCatalogHandler>());
+        var context = new ValidatingContext<McpConnection>(connection);
+
+        // Act
+        await handler.ValidatingAsync(context, TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.False(context.Result.Succeeded);
+        Assert.Contains(context.Result.Errors, error => error.ErrorMessage.Contains("differ only by case", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Verifies that accepting a tool and revoking one each write a change record naming the tool, the connection and the
+    /// person who did it, and that the pins remember who accepted them.
+    /// </summary>
+    [Fact]
+    public async Task AcceptingAndRevokingTools_IsRecordedWithWhoDidIt()
+    {
+        // Arrange
+        var changes = new RecordingChangeSink();
+        var user = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "admin"), new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, "admin-id")], "test"));
+        var pinService = new DefaultMcpToolPinService(
+            new ServiceCollection()
+                .AddSingleton(new Mock<ISourceCatalog<McpConnection>>().Object)
+                .AddSingleton(new Mock<IMcpServerMetadataCacheProvider>().Object)
+                .AddSingleton<IAIToolAccessChangeSink>(changes)
+                .AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Caller(user))
+                .BuildServiceProvider(),
+            TimeProvider.System,
+            NullLogger<DefaultMcpToolPinService>.Instance);
+        var connection = new McpConnection { ItemId = "connection-1" };
+
+        // Act
+        await pinService.AcceptToolsAsync(connection, [new McpServerCapability { Name = "lookup" }], TestContext.Current.CancellationToken);
+        await pinService.RevokeToolsAsync(connection, ["lookup"], TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(
+            [(AIToolAccessChangeTypes.Accepted, true), (AIToolAccessChangeTypes.Revoked, false)],
+            changes.Records.Select(record => (record.Change, record.Loosened)));
+        Assert.All(changes.Records, record =>
+        {
+            Assert.Equal(AIToolAccessChangeTypes.McpToolPin, record.ResourceType);
+            Assert.Equal("connection-1", record.ResourceId);
+            Assert.Equal("lookup", record.ResourceName);
+            Assert.Equal("admin", record.ChangedBy);
+            Assert.Equal("admin-id", record.ChangedById);
+        });
+        Assert.True(connection.TryGet<McpConnectionToolPins>(out var pins));
+        Assert.Equal("admin", pins.AcceptedBy);
+        Assert.Equal("admin-id", pins.AcceptedById);
+    }
+
+    private sealed class RecordingChangeSink : IAIToolAccessChangeSink
+    {
+        public List<AIToolAccessChangeRecord> Records { get; } = [];
+
+        public Task RecordAsync(AIToolAccessChangeRecord record, CancellationToken cancellationToken = default)
+        {
+            Records.Add(record);
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class PassThroughLocalizer<T> : Microsoft.Extensions.Localization.IStringLocalizer<T>
+    {
+        public Microsoft.Extensions.Localization.LocalizedString this[string name] => new(name, name);
+
+        public Microsoft.Extensions.Localization.LocalizedString this[string name, params object[] arguments] => new(name, string.Format(System.Globalization.CultureInfo.InvariantCulture, name, arguments));
+
+        public IEnumerable<Microsoft.Extensions.Localization.LocalizedString> GetAllStrings(bool includeParentCultures) => [];
     }
 
     private static McpConnection CreateConnection(Dictionary<string, AIToolConnectionAccessSettings> tools)

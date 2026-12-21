@@ -1,4 +1,8 @@
+using System.Diagnostics;
+using System.Security.Claims;
 using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -367,12 +371,19 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
         // The pins of tools a change does not name are kept: accepting one tool never unpins another. Accepting one tool
         // of a connection without stored pins stores that tool alone, and the others wait for review.
         var existing = GetStoredPins(connection);
+        var user = _services.GetService<IUserAccessor>()?.User;
+        var userName = user?.Identity?.IsAuthenticated == true ? user.Identity.Name : null;
+        var userId = userName is null ? null : user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
         var pins = new McpConnectionToolPins
         {
             Tools = CopyPins(existing?.Tools),
             AcceptedUtc = _timeProvider.GetUtcNow().UtcDateTime,
+            AcceptedBy = userName,
+            AcceptedById = userId,
         };
+
+        var before = new Dictionary<string, string>(pins.Tools, StringComparer.OrdinalIgnoreCase);
 
         update(pins.Tools);
 
@@ -398,5 +409,87 @@ public sealed class DefaultMcpToolPinService : IMcpToolPinService
         {
             await metadataProvider.InvalidateAsync(connection.ItemId);
         }
+
+        // Each tool accepted, accepted again after it changed, or revoked is recorded: who may reach a remote tool changed.
+        await RecordChangesAsync(connection, before, pins.Tools, userName, userId, cancellationToken);
     }
+
+    private async Task RecordChangesAsync(
+        McpConnection connection,
+        Dictionary<string, string> before,
+        Dictionary<string, string> after,
+        string userName,
+        string userId,
+        CancellationToken cancellationToken)
+    {
+        var sink = _services.GetService<IAIToolAccessChangeSink>();
+
+        if (sink is null)
+        {
+            return;
+        }
+
+        var traceId = Activity.Current?.TraceId.ToString();
+        var records = new List<AIToolAccessChangeRecord>();
+
+        foreach (var (name, hash) in after)
+        {
+            before.TryGetValue(name, out var previous);
+
+            if (!string.Equals(previous, hash, StringComparison.Ordinal))
+            {
+                records.Add(CreateRecord(connection, name, AIToolAccessChangeTypes.Accepted, previous, hash, userName, userId, traceId));
+            }
+        }
+
+        foreach (var (name, hash) in before)
+        {
+            if (!after.ContainsKey(name))
+            {
+                records.Add(CreateRecord(connection, name, AIToolAccessChangeTypes.Revoked, hash, null, userName, userId, traceId));
+            }
+        }
+
+        foreach (var record in records)
+        {
+            try
+            {
+                await sink.RecordAsync(record, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // The pins are saved: the audit trail failing does not undo the change.
+                _logger.LogError(ex, "The change of the accepted tool '{ToolName}' of MCP connection '{ConnectionId}' could not be recorded.", record.ResourceName, record.ResourceId);
+            }
+        }
+    }
+
+    private static AIToolAccessChangeRecord CreateRecord(
+        McpConnection connection,
+        string toolName,
+        string change,
+        string before,
+        string after,
+        string userName,
+        string userId,
+        string traceId)
+        => new()
+        {
+            ResourceType = AIToolAccessChangeTypes.McpToolPin,
+            ResourceId = connection.ItemId,
+            ResourceName = toolName,
+            Change = change,
+            Before = before,
+            After = after,
+            ChangedBy = userName,
+            ChangedById = userId,
+
+            // Accepting a tool, or a changed description of it, lets callers reach what they could not before.
+            Loosened = after is not null,
+            TraceId = traceId,
+        };
 }

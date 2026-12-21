@@ -405,7 +405,7 @@ public sealed class AGUIRunEventWriter
 
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
             case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent approvalCall && ToolApprovalRequests.NeedsNoApproval(approval):
-                await WriteCallThatNeedsNoApprovalAsync(approvalCall, messageId, cancellationToken);
+                await WriteCallThatNeedsNoApprovalAsync(approvalCall, ToolApprovalRequests.IsRefused(approval), messageId, cancellationToken);
                 break;
 
             case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent approvalCall:
@@ -527,10 +527,12 @@ public sealed class AGUIRunEventWriter
     /// never takes it for an interrupt to answer.
     /// </summary>
     /// <param name="call">The tool call.</param>
+    /// <param name="refused">Whether the access gate refused the call before anyone was asked: it stays refused when
+    /// the run resumes, instead of being approved as a call that only waited for its round.</param>
     /// <param name="messageId">The id of the assistant message.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the events are written.</returns>
-    private async ValueTask WriteCallThatNeedsNoApprovalAsync(FunctionCallContent call, string messageId, CancellationToken cancellationToken)
+    private async ValueTask WriteCallThatNeedsNoApprovalAsync(FunctionCallContent call, bool refused, string messageId, CancellationToken cancellationToken)
     {
         if (!_toolCallsById.TryGetValue(call.CallId, out var record))
         {
@@ -538,6 +540,7 @@ public sealed class AGUIRunEventWriter
         }
 
         record.NeedsNoApproval = true;
+        record.Refused = refused;
     }
 
     /// <summary>

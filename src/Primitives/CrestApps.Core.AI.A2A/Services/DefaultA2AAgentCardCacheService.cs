@@ -45,11 +45,14 @@ internal sealed class DefaultA2AAgentCardCacheService : IA2AAgentCardCacheServic
     public async Task<AgentCard> GetAgentCardAsync(string connectionId, A2AConnection connection, CancellationToken cancellationToken = default)
     {
         var cacheKey = GetCacheKey(connectionId);
-        if (_memoryCache.TryGetValue(cacheKey, out AgentCard cachedCard))
+
+        // A card cached for the connection before it was pointed at another host is not used.
+        if (_memoryCache.TryGetValue(cacheKey, out CachedCard cachedCard) &&
+            string.Equals(cachedCard.Endpoint, connection.Endpoint, StringComparison.Ordinal))
         {
             CountLookup("hit");
 
-            return cachedCard;
+            return cachedCard.Card;
         }
 
         CountLookup("miss");
@@ -76,7 +79,7 @@ internal sealed class DefaultA2AAgentCardCacheService : IA2AAgentCardCacheServic
             var agentCard = await resolver.GetAgentCardAsync(cancellationToken);
             if (agentCard is not null)
             {
-                _memoryCache.Set(cacheKey, agentCard, _cacheDuration);
+                _memoryCache.Set(cacheKey, new CachedCard(connection.Endpoint, agentCard), _cacheDuration);
             }
 
             return agentCard;
@@ -115,4 +118,6 @@ internal sealed class DefaultA2AAgentCardCacheService : IA2AAgentCardCacheServic
     {
         return $"A2AAgentCard:{connectionId}";
     }
+
+    private sealed record CachedCard(string Endpoint, AgentCard Card);
 }

@@ -782,7 +782,21 @@ public sealed class CopilotOrchestrator : IOrchestrator
     {
         if (allowAll)
         {
-            return PermissionHandler.ApproveAll;
+            // Every request is approved by the profile's policy, not by a person: each one is written to the log, so
+            // what the session was allowed to do, the runtime's own tools included, can be traced.
+            return async (request, invocation) =>
+            {
+                if (logger?.IsEnabled(LogLevel.Warning) == true)
+                {
+                    logger.LogWarning(
+                        "CopilotOrchestrator: Approved a Copilot permission request of kind '{Kind}' for the tool '{ToolName}' without asking, because the AI profile allows every request (approval: {Approval}).",
+                        request?.Kind.SanitizeForLog(),
+                        (request as PermissionRequestCustomTool)?.ToolName.SanitizeForLog(),
+                        AIToolApproval.Policy);
+                }
+
+                return await PermissionHandler.ApproveAll(request, invocation);
+            };
         }
 
         var toolNames = new HashSet<string>(providedToolNames ?? [], StringComparer.Ordinal);

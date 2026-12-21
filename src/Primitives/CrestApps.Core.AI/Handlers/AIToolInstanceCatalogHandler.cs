@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tooling.Parameters;
@@ -299,6 +298,6 @@ internal sealed class AIToolInstanceCatalogHandler : CatalogEntryHandlerBase<AIT
         AIPropertiesMergeHelper.Merge(currentJson, properties);
         AIPropertiesMergeHelper.MergeNamedEntries(currentJson, existingPropertiesSnapshot);
 
-        instance.Properties = JsonSerializer.Deserialize<Dictionary<string, object>>(currentJson, ExtensibleEntityExtensions.JsonSerializerOptions) ?? [];
+        instance.Properties = AIPropertiesMergeHelper.ToDictionary(currentJson);
     }
 }

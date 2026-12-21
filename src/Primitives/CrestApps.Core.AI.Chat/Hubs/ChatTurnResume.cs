@@ -53,7 +53,8 @@ internal static class ChatTurnResume
         AGUIRunRequest request,
         List<ChatMessage> conversationHistory,
         ISet<string> rejectedCallIds,
-        AIInvocationContext invocation)
+        AIInvocationContext invocation,
+        ICollection<AIToolApprovalDenial> denials = null)
     {
         ArgumentNullException.ThrowIfNull(pausedActivity);
         ArgumentNullException.ThrowIfNull(request);
@@ -120,10 +121,26 @@ internal static class ChatTurnResume
                 if (!approved)
                 {
                     rejectedCallIds.Add(call.CallId);
+
+                    // The person's answer is audited: a call rejected, or not answered, never runs.
+                    denials?.Add(AIToolApprovalDenial.Create(call.Name, call.CallId, functionCall.Arguments, wasAnswered));
                 }
 
                 approvalRequests.Add(approvalRequest);
                 approvalResponses.Add(approvalRequest.CreateResponse(approved, ToolApprovalRequests.GetRejectionReason(approved, wasAnswered)));
+            }
+            else if (call.Status == ChatTurnToolCallStatus.Requested && call.NeedsNoApproval && call.Refused)
+            {
+                // A call the gate refused before anyone was asked stays refused: it is rejected with the refusal, not
+                // approved as a call that only waited for its round. The gate audited it when it refused it.
+                var refusedRequest = ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(call.CallId, functionCall);
+
+                refusedRequest.AdditionalProperties ??= [];
+                refusedRequest.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
+                call.Status = ChatTurnToolCallStatus.Rejected;
+                rejectedCallIds.Add(call.CallId);
+                approvalRequests.Add(refusedRequest);
+                approvalResponses.Add(refusedRequest.CreateResponse(approved: false, reason: ToolApprovalRequests.RefusedReason));
             }
             else if (call.Status == ChatTurnToolCallStatus.Requested && call.NeedsNoApproval)
             {

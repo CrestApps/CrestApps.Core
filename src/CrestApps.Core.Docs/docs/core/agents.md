@@ -118,7 +118,7 @@ An agent profile says who may call it in `AIAgentAccessMetadata` (stored in `Pro
 The gate checks the rule:
 
 - when the agent is offered, whether it is ticked on the profile or always available, and when the system prompt lists it;
-- when it is called (`AgentProxyTool`), whatever path reached it: a profile chat, the MCP server or an A2A host. A caller who may not call it gets the same answer as for a missing agent;
+- when it is called (`AgentProxyTool`), whatever path reached it: a profile chat, the MCP server or an A2A host. A caller who may not call it gets the same answer as for a missing agent, and the call is recorded in the audit sink as `Denied` (`agent_access`), not as a failure. An agent that fails is recorded as `Failed`. A call the agent makes is recorded with the path `agent` and, in `EntryPath`, the protocol the request came in by;
 - in the A2A discovery tools (`listAvailableAgents`, `findAgentForTask`). They tell the model of a remote agent's skill only when the request was offered that skill (its `a2a:{connectionId}:{skill}` entry), so they never name a remote skill the caller may not call.
 
 An agent is of kind `External` (open world for MCP clients): it runs its own tools, which can reach anything. It needs no approval of its own, because each of its tools is offered, checked and approved for the same caller when the agent calls it. An agent that names tools, none of which its caller may use, and that has no data source, documents, MCP or A2A connections, could do nothing for that caller: it is not offered to them. An agent that names no tools is offered as before.

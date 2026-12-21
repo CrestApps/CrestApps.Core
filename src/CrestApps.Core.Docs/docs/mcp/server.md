@@ -239,10 +239,12 @@ public interface IMcpServerResourceService
 
 **How resource reading works:**
 
-1. The service checks if any registered `McpServerResource` matches the URI
-2. If not, it parses the URI to extract the resource `ItemId` (from the path segment after `://`)
-3. Looks up the `McpResource` catalog entry and resolves the `IMcpResourceTypeHandler` by the entry's `Source` (type key)
-4. For template URIs, extracts variables using `McpResourceUri.TryMatch()` and passes them to the handler
+1. The catalog is asked first, as the list asks it first: the `McpResource` whose URI is exactly the URI asked for, else the one whose URI template matches it, owns the read, whatever the URI's host. It is read under its own access rule, never by a provider or SDK resource with the same URI.
+2. If no catalog resource owns the URI, the resources of registered providers, then the `McpServerResource` instances registered with the SDK, are matched against it.
+3. Last, a catalog resource the URI names by its `ItemId` (the segment after `://`) is read, when the URI matches its URI or template.
+4. The entry's `IMcpResourceTypeHandler` is resolved by its `Source` (type key); for a template URI, the variables `McpResourceUri.TryMatch()` extracts are passed to it.
+
+A read the caller may not make is refused as `not found` and recorded in the audit trail as `Denied`; a listing records the resources it leaves out as `NotOffered`.
 
 ### McpResource Model
 
@@ -315,8 +317,8 @@ services.Configure<McpServerOptions>(options =>
 | Type | Description |
 |------|-------------|
 | `OpenId` | **(Default)** Uses OpenID Connect authentication via the `"Api"` scheme. Most secure option for production. |
-| `ApiKey` | Uses a predefined API key provided via the `Authorization` header. Configure the key in `McpServerOptions.ApiKey`. |
-| `None` | Disables authentication. **Only for local development.** |
+| `ApiKey` | Uses a predefined API key provided via the `Authorization` header (`Bearer` or `ApiKey` scheme), compared in fixed time. Configure the key in `McpServerOptions.ApiKey`. The key lets the client in and grants no tools: the client is a visitor, offered only anonymous-safe tools, unless the application maps the key to a service identity (`AIServiceIdentityKind.McpKey`). It is never a signed-in person. |
+| `None` | Disables authentication. Every caller is a visitor and is offered only anonymous-safe tools, prompts and resources. **Only for local development.** |
 
 ### Permission Control
 

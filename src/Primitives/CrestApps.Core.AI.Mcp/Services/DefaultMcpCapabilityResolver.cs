@@ -122,7 +122,7 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
 
                     if (capabilities is not null)
                     {
-                        capabilitiesList.Add(await WithAcceptedToolsAsync(connection, capabilities, cancellationToken));
+                        capabilitiesList.Add(await WithAcceptedToolsAsync(connection, capabilities, caller, cancellationToken));
                     }
                 }
                 catch (Exception ex)
@@ -167,7 +167,18 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
                 cancellationToken);
 
             var keywordCandidates = KeywordMatch(prompt, entries);
-            var mergedCandidates = MergeCandidates(embeddingCandidates, keywordCandidates);
+
+            // The embeddings are cached per connection, not per caller, so they may hold tools this caller is not offered:
+            // a tool is resolved only when it is one of this caller's entries.
+            // Candidates are merged ignoring case, so they are matched to the entries the same way.
+            var offeredTools = entries
+                .Where(entry => entry.Type == McpCapabilityType.Tool)
+                .Select(entry => $"{entry.ConnectionId}\n{entry.Name}")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var mergedCandidates = MergeCandidates(embeddingCandidates, keywordCandidates)
+                .Where(candidate => candidate.CapabilityType != McpCapabilityType.Tool ||
+                    offeredTools.Contains($"{candidate.ConnectionId}\n{candidate.CapabilityName}"))
+                .ToList();
 
             if (mergedCandidates.Count > 0)
             {
@@ -437,13 +448,36 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
     /// Gets a copy of a server's capabilities with only the tools an administrator accepted, as the tool registry offers
     /// them: a tool nobody accepted, or one that changed since it was accepted, is neither resolved nor embedded.
     /// </summary>
-    private async Task<McpServerCapabilities> WithAcceptedToolsAsync(McpConnection connection, McpServerCapabilities capabilities, CancellationToken cancellationToken)
+    private async Task<McpServerCapabilities> WithAcceptedToolsAsync(McpConnection connection, McpServerCapabilities capabilities, AIToolCaller caller, CancellationToken cancellationToken)
     {
         IReadOnlyList<McpServerCapability> tools = [];
 
         if (_pinService is not null && capabilities.Tools is { Count: > 0 })
         {
-            tools = await _pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+            var accepted = await _pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+            var offered = new List<McpServerCapability>(accepted.Count);
+
+            // A tool is resolved for a caller only when the caller is offered it, by its own rule or the connection's:
+            // a connection may be usable for one tool and not for the others.
+            foreach (var tool in accepted)
+            {
+                // A tool without a name is never resolved, and has no rule to check.
+                if (string.IsNullOrWhiteSpace(tool.Name))
+                {
+                    continue;
+                }
+
+                var subject = connection.CreateToolAccessSubject(tool.Name);
+
+                if (_accessGate is null
+                    ? subject.Rule?.IsAnonymousSafe == true
+                    : await _accessGate.CanOfferAsync(subject, caller, cancellationToken))
+                {
+                    offered.Add(tool);
+                }
+            }
+
+            tools = offered;
         }
 
         return new McpServerCapabilities

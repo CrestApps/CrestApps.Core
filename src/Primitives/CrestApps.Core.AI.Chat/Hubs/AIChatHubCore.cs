@@ -23,6 +23,7 @@ using CrestApps.Core.AI.Realtime;
 using CrestApps.Core.AI.ResponseHandling;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.AI.Services;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.WebMcp;
 using CrestApps.Core.Extensions;
 using CrestApps.Core.Security;
@@ -3535,7 +3536,17 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         // The answers go to the assistant's own calls and, for an agent that paused, back to the agent: its call is
         // made again and it continues from its paused run.
-        ChatTurnResume.Apply(pausedActivity, request, conversationHistory, turn.Events.RejectedCallIds, invocationScope.Context);
+        var approvalDenials = new List<AIToolApprovalDenial>();
+
+        ChatTurnResume.Apply(pausedActivity, request, conversationHistory, turn.Events.RejectedCallIds, invocationScope.Context, approvalDenials);
+
+        // What the person rejected, or did not answer, is audited: the caller that resumed the turn answered.
+        await AIToolAuditor.RecordApprovalDenialsAsync(
+            services,
+            AIToolCaller.From(services.GetService<IUserAccessor>()),
+            approvalDenials,
+            Logger,
+            CancellationToken.None);
 
         pausedPrompt.Put(pausedActivity);
         await promptStore.UpdateAsync(pausedPrompt, CancellationToken.None);

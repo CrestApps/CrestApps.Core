@@ -392,7 +392,7 @@ A client that signs in with a key, such as the A2A host's API key or the MCP ser
 #### How a call is checked
 
 - Every tool a request gets, whatever its source, is wrapped in one access check. The check is outside the approval wrapper, so a call the caller may not make is refused before the tool runs, and an earlier approval does not stand in for it. A tool the caller's rule does not allow is never offered, so no approval card is shown for it. A policy that decides per record can still refuse a call after a person approved it.
-- A refused call does not run the tool. The model gets a short text that says so, and the call is counted in `crestapps.core.ai.tool.denied`.
+- A refused call does not run the tool. The model gets a short text that says so, the call is counted in `crestapps.core.ai.tool.denied`, and it is recorded in the audit sink as `Denied`, with the gate's reason (`call_access`, `no_rule`, `access_error`...) and whatever approval it had. A call a person rejected, or did not answer, is recorded as `Denied` too (`rejected` or `not_answered`), with the approval `Person`.
 - A check that cannot run refuses the call: the policy throws, or `AIFunctionArguments.Services` is not set. An offer check that throws does not offer the tool, logs the error and is not remembered, so the next offer check asks again.
 - The decision to offer is cached for the DI scope (one request), per tool, caller and rule. An offer may therefore depend only on those: a permission revoked during a request is still offered until the request ends, while each call is decided again. A long-lived scope, such as a background job's, should not hold offers across callers' permission changes.
 - A second rule on the same tool throws, and so does `.AnonymousSafe()` on a `Destructive` or `Security` tool.
@@ -501,11 +501,13 @@ An `AIToolAuditRecord` holds:
 | --- | --- |
 | `ToolName`, `SubjectType`, `Kind` | The tool, what it is (code tool, instance, MCP tool, agent...) and what it does. |
 | `Outcome`, `Reason` | What became of the call, and a short code for a refusal or a failure, such as `call_access`. |
-| `CallerTrust`, `CallerName` | Visitor, user or service, and the identity name (never claims or tokens). |
-| `Path` | `chat`, `mcp`, `webmcp`, `a2a`, `voice`, `post-session` or `agent` (`AIToolCallPath`). |
+| `CallerTrust`, `CallerName`, `CallerId` | Visitor, user or service, the identity name and the stable id of a signed-in caller (never claims or tokens). |
+| `Approval`, `Approver` | Who let the call run (`AIToolApproval`): `NotRequired`, a `Person` (named in `Approver`) or the profile's `Policy`. A call a person rejected, or left unanswered, is `Denied` with `Person` and the reason `rejected` or `not_answered`. |
+| `Path`, `EntryPath` | The path of the call: `chat`, `ag-ui`, `mcp`, `webmcp`, `a2a`, `voice`, `post-session` or `agent` (`AIToolCallPath`); and the protocol the request came in by, which differs from `Path` for a call an agent makes. |
+| `CallId`, `TraceId` | The model's id of the call and the trace of the request, to join records with logs and traces. |
 | `ProfileId`, `InteractionId`, `SessionId` | What the call ran under, when known. |
 | `Arguments` | The arguments, redacted by `AIToolAuditArguments.Redact`: names that look like secrets (password, token, key, auth, bearer, session, otp, pin, cvv, ssn, cookie, signature...) are left out at any depth of a JSON value or object, values are cut to 256 characters, and line breaks are replaced. A sink that keeps the values should treat them as personal data. |
-| `DeniedTools` | The tools a request did not offer. |
+| `DeniedTools`, `DeniedToolReasons`, `DeniedToolCount` | The tools a request did not offer, at most 100 of them, why each was left out (`not_allowed`, `no_rule`, `offer_error`, `connection_access`) and how many there were. |
 
 Replace the sink to keep an audit trail:
 
@@ -513,7 +515,9 @@ Replace the sink to keep an audit trail:
 services.AddSingleton<IAIToolAuditSink, MyAuditTrailSink>();
 ```
 
-Code that starts tool calls on a path of its own names it with `AIToolCallPath.Begin(path)` (or, for a scope that lives as long as a voice session, `AIInvocationContext.Items[AIToolCallPath.ItemKey]`). A host that checks access itself records with `AIToolAuditor.RecordCallAsync` and `AIToolAuditor.RecordOfferDenialsAsync`. A sink that throws does not stop the call; the failure is logged.
+Code that starts tool calls on a path of its own names it with `AIToolCallPath.Begin(path)` (or, for a scope that lives as long as a voice session, `AIInvocationContext.Items[AIToolCallPath.ItemKey]`). A host that checks access itself records with `AIToolAuditor.RecordCallAsync` and `AIToolAuditor.RecordOfferDenialsAsync`. A sink that throws does not stop the call; the failure is logged. A call that carries no services, so no sink can be reached, is written to the log instead: a refused or failed call as a warning.
+
+A change that widens or narrows who may reach a tool is recorded too: accepting or revoking the tools of an MCP connection writes an `AIToolAccessChangeRecord` (what changed, who changed it, before and after, and whether it loosened access) to `IAIToolAccessChangeSink`. The default, `LoggingAIToolAccessChangeSink`, logs it at `Information`.
 
 ## Custom Tool Registry Provider
 

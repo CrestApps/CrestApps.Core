@@ -22,6 +22,7 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
     private readonly IAIToolAccessGate _accessGate;
     private readonly IUserAccessor _userAccessor;
     private readonly ILogger<McpToolRegistryProvider> _logger;
+    private readonly AIToolOfferNotes _offerNotes;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="McpToolRegistryProvider"/> class.
@@ -41,8 +42,10 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
         IMcpToolPinService pinService,
         ILogger<McpToolRegistryProvider> logger,
         IAIToolAccessGate accessGate = null,
-        IUserAccessor userAccessor = null)
+        IUserAccessor userAccessor = null,
+        AIToolOfferNotes offerNotes = null)
     {
+        _offerNotes = offerNotes;
         _metadataProvider = metadataProvider;
         _store = store;
         _pinService = pinService;
@@ -88,6 +91,9 @@ internal sealed class McpToolRegistryProvider : IToolRegistryProvider
             // when the gate offers it.
             if (!await McpConnectionAccess.CanUseAsync(_accessGate, connection, caller, cancellationToken))
             {
+                // Recorded with the tools the request did not offer, under the connection's name.
+                _offerNotes?.NoteRefused(connection.DisplayText ?? connection.ItemId, AIToolOfferNotes.ConnectionAccess);
+
                 continue;
             }
 

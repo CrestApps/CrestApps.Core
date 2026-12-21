@@ -407,6 +407,131 @@ public sealed class McpInvokeFunctionTests
         AssertNotAvailable(result);
     }
 
+    /// <summary>
+    /// Verifies that a remote tool mcp_invoke refuses is recorded with why: not accepted, accepted before it changed, or
+    /// a schema that hides characters, each its own reason instead of one for every refusal.
+    /// </summary>
+    /// <param name="reason">The reason expected.</param>
+    [Theory]
+    [InlineData("not_accepted")]
+    [InlineData("pin_changed")]
+    [InlineData("hidden_schema")]
+    public async Task ARefusedRemoteTool_IsRecordedWithWhyItWasRefused(string reason)
+    {
+        // Arrange
+        var schema = reason == "hidden_schema"
+            ? JsonElement.Parse("""{"type":"object","properties":{"query\uDB40\uDC49":{"type":"string"}}}""")
+            : (JsonElement?)null;
+        using var services = CreateInvocationServices(out var connection, out _, schema, "search");
+
+        if (reason == "not_accepted")
+        {
+            connection.Put(new McpConnectionToolPins { Tools = new(StringComparer.Ordinal) { ["other"] = "hash" } });
+        }
+        else if (reason == "pin_changed")
+        {
+            connection.Put(new McpConnectionToolPins { Tools = new(StringComparer.Ordinal) { ["search"] = "an-older-hash" } });
+        }
+
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        // Act
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        // Assert
+        AssertNotAvailable(result);
+        var record = Assert.Single(Sink(services).Records);
+        Assert.Equal(AIToolAuditOutcome.Denied, record.Outcome);
+        Assert.Equal(reason, record.Reason);
+    }
+
+    [Fact]
+    public async Task ACallThePolicyLetRun_ThatCannotConnect_IsRecordedAsFailed_WithThePolicyApproval()
+    {
+        // Arrange
+        using var services = CreateInvocationServices(out _);
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+        offered.SetToolApprovalPolicy(RunExternalToolsWithoutAsking());
+
+        // Act
+        await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        // Assert
+        var record = Assert.Single(Sink(services).Records);
+        Assert.Equal(AIToolAuditOutcome.Failed, record.Outcome);
+        Assert.Equal("connection_failed", record.Reason);
+        Assert.Equal(AIToolApproval.Policy, record.Approval);
+    }
+
+    [Fact]
+    public async Task AConnectionThatIsGone_IsRecordedAsFailed()
+    {
+        // Arrange
+        using var services = CreateInvocationServices(out _, out var catalog, "search");
+        catalog
+            .Setup(store => store.FindByIdAsync(SelectedConnection, It.IsAny<CancellationToken>()))
+            .Returns(() => new ValueTask<McpConnection>((McpConnection)null));
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+
+        // Act
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        // Assert
+        AssertNotAvailable(result);
+        var record = Assert.Single(Sink(services).Records);
+        Assert.Equal(AIToolAuditOutcome.Failed, record.Outcome);
+        Assert.Equal("connection_not_found", record.Reason);
+    }
+
+    [Fact]
+    public async Task AnAccessCheckThatThrows_RefusesTheCall_AndIsRecordedAsAnAccessError()
+    {
+        // Arrange
+        var connection = new McpConnection { ItemId = SelectedConnection };
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store.Setup(catalog => catalog.FindByIdAsync(SelectedConnection, It.IsAny<CancellationToken>())).ReturnsAsync(connection);
+        var gate = new Mock<IAIToolAccessGate>();
+        gate.Setup(instance => instance.CanCallAsync(It.IsAny<AIToolAccessSubject>(), It.IsAny<AIToolCaller>(), It.IsAny<AIFunctionArguments>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("The permission store is down."));
+        var sink = new CrestApps.Core.Tests.Tooling.RecordingAIToolAuditSink();
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(store.Object)
+            .AddSingleton(gate.Object)
+            .AddSingleton<IAIToolAuditSink>(sink)
+            .BuildServiceProvider();
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+
+        // Act
+        var result = await new McpInvokeFunction().InvokeAsync(Arguments(services, SelectedConnection, "tool", "search", offered), TestContext.Current.CancellationToken);
+
+        // Assert
+        AssertNotAvailable(result);
+        var record = Assert.Single(sink.Records);
+        Assert.Equal(AIToolAuditOutcome.Denied, record.Outcome);
+        Assert.Equal("access_error", record.Reason);
+    }
+
+    [Fact]
+    public async Task AnIdWithAHiddenCharacter_IsRefusedBeforeTheConnectionIsLookedUp()
+    {
+        // Arrange
+        var (function, store) = Create();
+        using var services = CreateRegisteredServices(store);
+        var offered = new AICompletionContext { McpConnectionIds = [SelectedConnection] };
+
+        // Act
+        var result = await function.InvokeAsync(Arguments(services, SelectedConnection, "prompt", "summary\u200B", offered), TestContext.Current.CancellationToken);
+
+        // Assert
+        AssertNotAvailable(result);
+        store.Verify(catalog => catalog.FindByIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static CrestApps.Core.Tests.Tooling.RecordingAIToolAuditSink Sink(IServiceProvider services)
+        => (CrestApps.Core.Tests.Tooling.RecordingAIToolAuditSink)services.GetRequiredService<IAIToolAuditSink>();
+
     private static ClaimsPrincipal Principal(bool signedIn)
         => new(signedIn ? new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test") : new ClaimsIdentity());
 
@@ -470,6 +595,7 @@ public sealed class McpInvokeFunctionTests
         services.AddSingleton<IMcpToolPinService, CrestApps.Core.AI.Mcp.Services.DefaultMcpToolPinService>();
 
         services.AddSingleton<McpService>();
+        services.AddSingleton<IAIToolAuditSink, CrestApps.Core.Tests.Tooling.RecordingAIToolAuditSink>();
         if (caller is null)
         {
             services.AddSingleton(CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true));

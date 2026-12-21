@@ -1,6 +1,7 @@
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -59,7 +60,8 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
 
         var addedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tools = new List<AITool>(entries.Count);
-        List<string> denied = null;
+        Dictionary<string, string> denied = null;
+        var offerNotes = _serviceProvider?.GetService<AIToolOfferNotes>();
 
         // Snapshot a stable partition before authorization or factory callbacks can mutate the source: the
         // application's tools keep their order, remote tools (MCP tools and A2A skills) are appended in original order
@@ -92,6 +94,8 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
                     "Tool '{ToolName}' from {Source} ({Id}) is not offered because its registry entry does not say who may call it. Set ToolRegistryEntry.AccessSubject.",
                     entry.Name, entry.Source, entry.Id);
 
+                (denied ??= new(StringComparer.OrdinalIgnoreCase))[entry.Name] = AIToolOfferNotes.NoRule;
+
                 continue;
             }
 
@@ -99,7 +103,9 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
             {
                 AITelemetry.ToolDenials.Add(1, new KeyValuePair<string, object>(AITelemetry.ReasonTag, entry.AccessSubject.Rule is null ? "no_rule" : "access"));
 
-                (denied ??= []).Add(entry.Name);
+                (denied ??= new(StringComparer.OrdinalIgnoreCase))[entry.Name] = entry.AccessSubject.Rule is null
+                    ? AIToolOfferNotes.NoRule
+                    : offerNotes?.GetReason(entry.AccessSubject) ?? AIToolOfferNotes.NotAllowed;
 
                 continue;
             }
@@ -181,7 +187,7 @@ public sealed class DefaultToolMaterializer : IToolMaterializer
         }
 
         // Entries from the registry were offered already, so this is rare: entries a caller handed in directly.
-        await AIToolAuditor.RecordOfferDenialsAsync(_serviceProvider, caller, denied, _logger, cancellationToken);
+        await AIToolAuditor.RecordOfferDenialsAsync(_serviceProvider, caller, (IReadOnlyDictionary<string, string>)denied, _logger, cancellationToken);
 
         return new ToolMaterializationResult
         {

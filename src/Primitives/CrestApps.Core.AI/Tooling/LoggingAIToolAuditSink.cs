@@ -38,15 +38,18 @@ public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
             }
 
             _logger.LogDebug(
-                "AI tool audit: {ToolCount} tool(s) not offered to {CallerTrust} '{CallerName}' on {Path} (profile '{ProfileId}', interaction '{InteractionId}', session '{SessionId}'): {DeniedTools}.",
-                record.DeniedTools?.Count ?? 0,
+                "AI tool audit: {ToolCount} tool(s) not offered to {CallerTrust} '{CallerName}' ({CallerId}) on {Path} by {EntryPath} (profile '{ProfileId}', interaction '{InteractionId}', session '{SessionId}', trace '{TraceId}'): {DeniedTools}.",
+                Math.Max(record.DeniedToolCount, record.DeniedTools?.Count ?? 0),
                 record.CallerTrust,
                 record.CallerName,
+                record.CallerId,
                 record.Path,
+                record.EntryPath,
                 record.ProfileId,
                 record.InteractionId,
                 record.SessionId,
-                record.DeniedTools is null ? string.Empty : string.Join(", ", record.DeniedTools));
+                record.TraceId,
+                FormatDenied(record));
 
             return Task.CompletedTask;
         }
@@ -57,21 +60,49 @@ public sealed class LoggingAIToolAuditSink : IAIToolAuditSink
         }
 
         _logger.LogInformation(
-            "AI tool audit: {Outcome} call of {SubjectType} '{ToolName}' ({Kind}) by {CallerTrust} '{CallerName}' on {Path} (profile '{ProfileId}', interaction '{InteractionId}', session '{SessionId}'). Reason: {Reason}. Arguments: {Arguments}.",
+            "AI tool audit: {Outcome} call {CallId} of {SubjectType} '{ToolName}' ({Kind}) by {CallerTrust} '{CallerName}' ({CallerId}) on {Path} by {EntryPath}, approval {Approval} by '{Approver}' (profile '{ProfileId}', interaction '{InteractionId}', session '{SessionId}', trace '{TraceId}'). Reason: {Reason}. Arguments: {Arguments}.",
             record.Outcome,
+            record.CallId,
             record.SubjectType,
             record.ToolName,
             record.Kind,
             record.CallerTrust,
             record.CallerName,
+            record.CallerId,
             record.Path,
+            record.EntryPath,
+            record.Approval,
+            record.Approver,
             record.ProfileId,
             record.InteractionId,
             record.SessionId,
+            record.TraceId,
             record.Reason,
             FormatArguments(record.Arguments, _options?.CurrentValue.LogArgumentValues == true));
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Writes the tools of a <see cref="AIToolAuditOutcome.NotOffered"/> entry for the log, each with its reason.
+    /// </summary>
+    /// <param name="record">The entry.</param>
+    /// <returns>The text.</returns>
+    internal static string FormatDenied(AIToolAuditRecord record)
+    {
+        if (record.DeniedTools is null || record.DeniedTools.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var text = string.Join(", ", record.DeniedTools.Select(name =>
+            record.DeniedToolReasons is not null && record.DeniedToolReasons.TryGetValue(name, out var reason) && !string.IsNullOrEmpty(reason)
+                ? $"{name} ({reason})"
+                : name));
+
+        return record.DeniedToolCount > record.DeniedTools.Count
+            ? $"{text} and {record.DeniedToolCount - record.DeniedTools.Count} more"
+            : text;
     }
 
     /// <summary>

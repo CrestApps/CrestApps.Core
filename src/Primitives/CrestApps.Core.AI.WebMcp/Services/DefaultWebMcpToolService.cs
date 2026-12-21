@@ -94,13 +94,16 @@ public sealed class DefaultWebMcpToolService : IWebMcpToolService
 
             if (refused is not null)
             {
+                // Recorded on the WebMCP path, with the arguments the call was sent with (redacted).
+                using var refusedPath = AIToolCallPath.Begin(AIToolCallPath.WebMcp);
+
                 await AIToolAuditor.RecordCallAsync(
                     _serviceProvider,
                     refused,
                     AIToolCaller.FromPrincipal(user),
                     AIToolAuditOutcome.Denied,
                     "not_offered",
-                    null,
+                    arguments is null ? null : new AIFunctionArguments(arguments),
                     _logger,
                     cancellationToken);
             }

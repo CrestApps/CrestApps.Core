@@ -19,6 +19,7 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
     private readonly IAIToolAccessGate _accessGate;
     private readonly IUserAccessor _userAccessor;
     private readonly ILogger<A2AToolRegistryProvider> _logger;
+    private readonly AIToolOfferNotes _offerNotes;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="A2AToolRegistryProvider"/> class.
@@ -36,8 +37,10 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
         IA2AAgentCardCacheService agentCardCache,
         ILogger<A2AToolRegistryProvider> logger,
         IAIToolAccessGate accessGate = null,
-        IUserAccessor userAccessor = null)
+        IUserAccessor userAccessor = null,
+        AIToolOfferNotes offerNotes = null)
     {
+        _offerNotes = offerNotes;
         _connectionStore = connectionStore;
         _agentCardCache = agentCardCache;
         _logger = logger;
@@ -79,6 +82,9 @@ internal sealed class A2AToolRegistryProvider : IToolRegistryProvider
             // stored credentials: the connection is skipped before the remote host is asked.
             if (!await A2AConnectionAccess.CanUseAsync(_accessGate, connection, caller, cancellationToken))
             {
+                // Recorded with the tools the request did not offer, under the connection's name.
+                _offerNotes?.NoteRefused(connection.DisplayText ?? connection.ItemId, AIToolOfferNotes.ConnectionAccess);
+
                 continue;
             }
 

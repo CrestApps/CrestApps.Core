@@ -603,6 +603,17 @@ public static class RemoteToolText
         Contract,
     }
 
+    /// <summary>
+    /// Determines whether a text holds a character a person cannot see: a zero-width or bidirectional control, a tag
+    /// character, a variation selector and the like (the characters <see cref="Sanitize"/> removes).
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <returns><see langword="true"/> when the text holds such a character.</returns>
+    public static bool HasHiddenText(string text)
+    {
+        return !string.IsNullOrEmpty(text) && IndexOfHidden(text) >= 0;
+    }
+
     private static int IndexOfHidden(string text)
     {
         for (var i = 0; i < text.Length; i++)

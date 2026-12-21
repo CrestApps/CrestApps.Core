@@ -21,7 +21,7 @@ public static class AIToolInvocation
     public const string CallIdContextKey = "CrestApps.Core.AI.ToolCallId";
 
     // Set for the duration of each invocation; a tool that turns its failure into a result marks it here.
-    private static readonly AsyncLocal<StrongBox<bool>> _failure = new();
+    private static readonly AsyncLocal<FailureMark> _failure = new();
 
     /// <summary>
     /// Gets the id the model gave the tool call that is running, when the tool-calling loop makes it known: from
@@ -98,7 +98,7 @@ public static class AIToolInvocation
 
         var startTimestamp = Stopwatch.GetTimestamp();
         var outcome = CrestAppsTelemetry.OutcomeOk;
-        var failure = new StrongBox<bool>();
+        var failure = new FailureMark();
 
         _failure.Value = failure;
 
@@ -106,13 +106,13 @@ public static class AIToolInvocation
         {
             var result = await function.InvokeAsync(arguments, cancellationToken);
 
-            if (failure.Value)
+            if (failure.Failed)
             {
                 outcome = CrestAppsTelemetry.OutcomeError;
                 activity?.SetStatus(ActivityStatusCode.Error);
             }
 
-            return new AIToolInvocationOutcome(result, failure.Value);
+            return new AIToolInvocationOutcome(result, failure.Failed);
         }
         catch (Exception ex)
         {
@@ -136,10 +136,10 @@ public static class AIToolInvocation
     /// </summary>
     /// <param name="invoke">The call.</param>
     /// <returns>The result of the call and whether it reported a failure.</returns>
-    internal static async ValueTask<(object Result, bool Failed)> InvokeTrackingFailureAsync(Func<ValueTask<object>> invoke)
+    internal static async ValueTask<(object Result, bool Failed, string RefusalReason)> InvokeTrackingFailureAsync(Func<ValueTask<object>> invoke)
     {
         var previous = _failure.Value;
-        var failure = new StrongBox<bool>();
+        var failure = new FailureMark();
 
         _failure.Value = failure;
 
@@ -147,15 +147,16 @@ public static class AIToolInvocation
         {
             var result = await invoke();
 
-            return (result, failure.Value);
+            return (result, failure.Failed, failure.RefusalReason);
         }
         finally
         {
             _failure.Value = previous;
 
-            if (failure.Value && previous is not null)
+            if (failure.Failed && previous is not null)
             {
-                previous.Value = true;
+                previous.Failed = true;
+                previous.RefusalReason ??= failure.RefusalReason;
             }
         }
     }
@@ -168,8 +169,30 @@ public static class AIToolInvocation
     {
         if (_failure.Value is { } failure)
         {
-            failure.Value = true;
+            failure.Failed = true;
         }
+    }
+
+    /// <summary>
+    /// Marks the tool call that is running as refused: the tool turned an access refusal into its result, as an agent
+    /// does for a caller who may not call it. The call counts as failed, and its audit record is
+    /// <see cref="AIToolAuditOutcome.Denied"/> with <paramref name="reason"/> instead of a failure.
+    /// </summary>
+    /// <param name="reason">The reason, such as <c>call_access</c>.</param>
+    internal static void ReportRefusal(string reason)
+    {
+        if (_failure.Value is { } failure)
+        {
+            failure.Failed = true;
+            failure.RefusalReason ??= reason;
+        }
+    }
+
+    private sealed class FailureMark
+    {
+        public bool Failed { get; set; }
+
+        public string RefusalReason { get; set; }
     }
 
     /// <summary>

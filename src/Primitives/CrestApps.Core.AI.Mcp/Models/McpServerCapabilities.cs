@@ -45,4 +45,11 @@ public sealed class McpServerCapabilities
     /// Gets or sets a value indicating whether the server was reachable when capabilities were fetched.
     /// </summary>
     public bool IsHealthy { get; set; }
+
+    /// <summary>
+    /// Gets or sets the fingerprint of the server the listing came from: its transport and where it is reached (the
+    /// endpoint, or the command, its arguments and folder). A cached listing whose fingerprint is not the connection's
+    /// now is fetched again, so a connection pointed at another server never offers the old server's tools.
+    /// </summary>
+    public string ConnectionFingerprint { get; set; }
 }

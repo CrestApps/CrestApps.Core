@@ -162,6 +162,30 @@ public sealed class DefaultMcpServerResourceServiceTests
         Assert.Equal("Resource 'resource://duplicate' not found.", refused.Message);
     }
 
+    /// <summary>
+    /// Verifies that a catalog resource owns its URI whatever the URI's host is: a URI whose host is not the resource's
+    /// item id is still read from it, under its rule, and never from a resource registered in code with the same URI.
+    /// </summary>
+    /// <param name="uri">The URI of the catalog resource, read back as is.</param>
+    [Theory]
+    [InlineData("resource://reports.example.com/q1.csv")]
+    [InlineData("resource://reports/{name}")]
+    public async Task ACatalogResource_OwnsItsUri_WhateverTheHost(string uri)
+    {
+        // Arrange
+        var restricted = CreateCatalogResource("restricted", uri);
+        restricted.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.Permissions, Permissions = ["ManageEverything"] });
+        var read = uri.Replace("{name}", "q1.csv", StringComparison.Ordinal);
+        var service = CreateService([restricted], [CreateServerResource("open", read)], []);
+
+        // Act
+        var refused = await Assert.ThrowsAsync<McpException>(async () =>
+            await service.ReadAsync(CreateReadRequest(read), TestContext.Current.CancellationToken));
+
+        // Assert
+        Assert.Equal($"Resource '{read}' not found.", refused.Message);
+    }
+
     [Theory]
     [InlineData(null, "reports/q1.csv", "/reports/q1.csv")]
     [InlineData("/public/", "reports/q1.csv", "/public/reports/q1.csv")]

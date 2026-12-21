@@ -143,6 +143,36 @@ public sealed class DefaultMcpCapabilityResolverTests
     }
 
     /// <summary>
+    /// Verifies that a tool of a connection the caller may use is resolved only when the caller is offered that tool:
+    /// a connection usable for one tool does not make its other tools reach the model, whether by the include-all path
+    /// or by matching.
+    /// </summary>
+    /// <param name="includeAllThreshold">The include-all threshold: 20 lists every capability, 0 matches the prompt.</param>
+    [Theory]
+    [InlineData(20)]
+    [InlineData(0)]
+    public async Task ResolveAsync_LeavesOutToolsTheCallerIsNotOffered(int includeAllThreshold)
+    {
+        // Arrange
+        var gate = new Mock<CrestApps.Core.AI.Tooling.IAIToolAccessGate>();
+        gate.Setup(instance => instance.CanOfferAsync(It.IsAny<CrestApps.Core.AI.Tooling.AIToolAccessSubject>(), It.IsAny<CrestApps.Core.AI.Tooling.AIToolCaller>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((CrestApps.Core.AI.Tooling.AIToolAccessSubject subject, CrestApps.Core.AI.Tooling.AIToolCaller _, CancellationToken _) =>
+                subject.Type != CrestApps.Core.AI.Tooling.AIToolAccessSubjectType.McpTool || subject.Name != "delete-records");
+        var harness = CreateHarness(
+            [CreateConnection("server-a")],
+            [CreateServer("server-a", tools: [CreateCapability("search-records"), CreateCapability("delete-records")])],
+            options: new McpCapabilityResolverOptions { IncludeAllThreshold = includeAllThreshold },
+            gate: gate.Object);
+
+        // Act
+        var result = await harness.Resolver.ResolveAsync("search delete records", null, ["server-a"], TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.DoesNotContain(result.Candidates, candidate => candidate.CapabilityName == "delete-records");
+        Assert.Contains(result.Candidates, candidate => candidate.CapabilityName == "search-records");
+    }
+
+    /// <summary>
     /// Verifies that invalid names are skipped while descriptions retain their established normalization.
     /// </summary>
     [Fact]

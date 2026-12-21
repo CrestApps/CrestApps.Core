@@ -147,7 +147,8 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
                 _logger.LogInformation("The AI tool '{ToolName}' was not run because its caller may not make this call.", _toolName);
             }
 
-            await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, "call_access", cancellationToken);
+            // The gate's own reason is kept with the refusal, so the audit trail says which rule refused the call.
+            await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, decision.Reason is null ? "call_access" : $"call_access: {decision.Reason}", cancellationToken);
 
             return Refuse("call_access", decision.Reason is null
                 ? $"The tool '{Name}' was not run. The current user does not have access to do this. Tell the user that this action was not done because they do not have access to it."
@@ -169,9 +170,18 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
         // A call that writes, deletes, reaches outside the application or touches security is audited when it ends.
         try
         {
-            var (result, failed) = await AIToolInvocation.InvokeTrackingFailureAsync(() => RunCheckedAsync(arguments, cancellationToken));
+            var (result, failed, refusalReason) = await AIToolInvocation.InvokeTrackingFailureAsync(() => RunCheckedAsync(arguments, cancellationToken));
 
-            await AuditAsync(subject, arguments, failed ? AIToolAuditOutcome.Failed : AIToolAuditOutcome.Succeeded, failed ? "reported_failure" : null, cancellationToken);
+            // A tool that refused its caller from inside (an agent whose own rule refuses the caller) is recorded as a
+            // refusal, not as a failure.
+            if (refusalReason is not null)
+            {
+                await AuditAsync(subject, arguments, AIToolAuditOutcome.Denied, refusalReason, cancellationToken);
+            }
+            else
+            {
+                await AuditAsync(subject, arguments, failed ? AIToolAuditOutcome.Failed : AIToolAuditOutcome.Succeeded, failed ? "reported_failure" : null, cancellationToken);
+            }
 
             return result;
         }
@@ -201,8 +211,29 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
             reason,
             arguments,
             _logger,
-            cancellationToken);
+            cancellationToken,
+            GetApproval());
     }
+
+    /// <summary>
+    /// Gets who lets this call run, from the wrappers inside the access check: the approval policy when it runs without
+    /// asking, a person when it waits for an approval (the function invocation runs it only once a person approved it),
+    /// else nobody, because the tool needs no approval.
+    /// </summary>
+    /// <returns>The approval.</returns>
+#pragma warning disable MEAI001 // ApprovalRequiredAIFunction is a preview API of Microsoft.Extensions.AI.
+    internal AIToolApproval GetApproval()
+    {
+        if (InnerFunction.GetService<AutoApprovedAIFunction>() is not null)
+        {
+            return AIToolApproval.Policy;
+        }
+
+        return InnerFunction.GetService<ApprovalRequiredAIFunction>() is not null
+            ? AIToolApproval.Person
+            : AIToolApproval.NotRequired;
+    }
+#pragma warning restore MEAI001
 
     private AIToolAccessSubject ResolveSubject(AIFunctionArguments arguments)
     {

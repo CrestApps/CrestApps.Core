@@ -31,6 +31,14 @@ internal sealed class McpConnectionAccessCatalogHandler : CatalogEntryHandlerBas
             context.Result.Fail(new ValidationResult(S[message], [$"{nameof(McpConnectionAccessMetadata)}.{member}"]));
         }
 
+        // Two rows for one tool, differing only by case, cannot both be its rule: the save is refused.
+        foreach (var toolName in access.GetNamesDifferingOnlyByCase())
+        {
+            context.Result.Fail(new ValidationResult(
+                S["The rules of the tool '{0}' are saved more than once under names that differ only by case. Keep one of them.", toolName],
+                [$"{nameof(McpConnectionAccessMetadata)}.{nameof(McpConnectionAccessMetadata.Tools)}[{toolName}]"]));
+        }
+
         foreach (var (toolName, tool) in access.Tools ?? [])
         {
             // A tool that names no kind of its own has the connection's, as the editor and the gate read it.

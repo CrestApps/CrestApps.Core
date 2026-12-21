@@ -388,6 +388,32 @@ public sealed class DefaultToolRegistryTests
             TestAccessSubjects.Caller(user));
     }
 
+    /// <summary>
+    /// Verifies that a tool left out for its name is logged once, not on every request that lists it, and that another
+    /// problem of the same tool is still logged.
+    /// </summary>
+    [Fact]
+    public void ANameProblem_IsLoggedOncePerTool()
+    {
+        // Arrange
+        var entry = new ToolRegistryEntry
+        {
+            Name = $"collides_{Guid.NewGuid():N}",
+            SourceId = "connection-1",
+            AccessSubject = TestAccessSubjects.Open("collides"),
+        };
+
+        // Act
+        var first = DefaultToolRegistry.ShouldWarn("remote", entry);
+        var again = DefaultToolRegistry.ShouldWarn("remote", entry);
+        var other = DefaultToolRegistry.ShouldWarn("application", entry);
+
+        // Assert
+        Assert.True(first);
+        Assert.False(again);
+        Assert.True(other);
+    }
+
     private static ToolRegistryEntry CreateEntry(
         string id,
         string name,

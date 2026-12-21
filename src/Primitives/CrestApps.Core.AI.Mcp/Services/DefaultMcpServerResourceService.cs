@@ -121,11 +121,29 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
     }
 
     /// <summary>
-    /// Finds the catalog resource a URI names by its item id (<c>scheme://itemId/path</c>), and whether the URI is the
-    /// resource's own (its URI, or one its template matches), as the list gives it.
+    /// Finds the catalog resource that owns a URI: the one whose URI is exactly the URI asked for, else the one whose
+    /// template matches it, whatever the URI's host. Only when none owns it, the catalog resource the URI names by its item
+    /// id (<c>scheme://itemId/path</c>) is returned, as not owning it.
     /// </summary>
     private async Task<(McpResource Entry, bool Owns, bool InvalidFormat)> FindCatalogEntryAsync(string uri, CancellationToken cancellationToken)
     {
+        var entries = await _catalog.GetAllAsync(cancellationToken);
+
+        if (!string.IsNullOrEmpty(uri))
+        {
+            var owner = entries.FirstOrDefault(resource => resource.Resource?.Uri is { } own &&
+                    !McpResourceUri.IsTemplate(own) &&
+                    string.Equals(own, uri, StringComparison.Ordinal))
+                ?? entries.FirstOrDefault(resource => resource.Resource?.Uri is { } own &&
+                    McpResourceUri.IsTemplate(own) &&
+                    McpResourceUri.TryMatch(own, uri, out _));
+
+            if (owner is not null)
+            {
+                return (owner, true, false);
+            }
+        }
+
         var schemeEnd = uri?.IndexOf("://", StringComparison.Ordinal) ?? -1;
 
         if (schemeEnd < 0)
@@ -136,7 +154,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         var afterScheme = uri[(schemeEnd + 3)..];
         var slashIndex = afterScheme.IndexOf('/');
         var itemId = slashIndex >= 0 ? afterScheme[..slashIndex] : afterScheme;
-        var entry = (await _catalog.GetAllAsync(cancellationToken)).FirstOrDefault(resource => string.Equals(resource.ItemId, itemId, StringComparison.OrdinalIgnoreCase));
+        var entry = entries.FirstOrDefault(resource => string.Equals(resource.ItemId, itemId, StringComparison.OrdinalIgnoreCase));
 
         if (entry?.Resource?.Uri is null)
         {

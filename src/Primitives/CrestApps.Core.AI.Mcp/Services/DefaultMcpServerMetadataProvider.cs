@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using CrestApps.Core.AI.Mcp.Models;
 using Microsoft.Extensions.Caching.Distributed;
@@ -58,17 +60,25 @@ internal sealed class DefaultMcpServerMetadataProvider : IMcpServerMetadataCache
         ArgumentNullException.ThrowIfNull(connection);
 
         var cacheKey = CacheKeyPrefix + connection.ItemId;
+        var fingerprint = GetFingerprint(connection);
         var cached = await TryGetCachedCapabilitiesAsync(cacheKey);
+
+        // A listing cached for the connection before it was pointed at another server is not used.
+        if (cached is not null && string.Equals(cached.ConnectionFingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            return cached;
+        }
 
         if (cached is not null)
         {
-            return cached;
+            _embeddingCache.Invalidate(connection.ItemId);
         }
 
         var capabilities = await FetchCapabilitiesAsync(connection);
 
         if (capabilities is not null)
         {
+            capabilities.ConnectionFingerprint = fingerprint;
             await CacheCapabilitiesAsync(cacheKey, capabilities);
         }
 
@@ -124,6 +134,31 @@ internal sealed class DefaultMcpServerMetadataProvider : IMcpServerMetadataCache
         {
             _logger.LogWarning(ex, "Failed to cache MCP server metadata for '{CacheKey}'.", cacheKey);
         }
+    }
+
+    /// <summary>
+    /// Gets the fingerprint of the server a connection reaches: its transport, its endpoint, or its command, arguments
+    /// and folder. Credentials are not part of it.
+    /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <returns>The fingerprint.</returns>
+    internal static string GetFingerprint(McpConnection connection)
+    {
+        var text = new StringBuilder(connection.Source ?? string.Empty);
+
+        if (connection.TryGet<SseMcpConnectionMetadata>(out var sse))
+        {
+            text.Append('\n').Append(sse.Endpoint?.AbsoluteUri);
+        }
+
+        if (connection.TryGet<StdioMcpConnectionMetadata>(out var stdio))
+        {
+            text.Append('\n').Append(stdio.Command)
+                .Append('\n').Append(string.Join('\u001F', stdio.Arguments ?? []))
+                .Append('\n').Append(stdio.WorkingDirectory);
+        }
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())), 0, 16);
     }
 
     /// <summary>

@@ -38,6 +38,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     private readonly INamedCatalog<AIToolInstance> _instanceCatalog;
     private readonly IAIProfileManager _profileManager;
     private readonly ILogger<DefaultToolRegistry> _logger;
+    private readonly AIToolOfferNotes _offerNotes;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultToolRegistry"/> class.
@@ -60,8 +61,10 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         IUserAccessor userAccessor = null,
         IAIToolAuditSink auditSink = null,
         INamedCatalog<AIToolInstance> instanceCatalog = null,
-        IAIProfileManager profileManager = null)
+        IAIProfileManager profileManager = null,
+        AIToolOfferNotes offerNotes = null)
     {
+        _offerNotes = offerNotes;
         _instanceCatalog = instanceCatalog;
         _profileManager = profileManager;
         _auditSink = auditSink;
@@ -291,17 +294,26 @@ internal sealed class DefaultToolRegistry : IToolRegistry
 
             if (isRemote && !RemoteToolText.IsValidToolName(entry.Name))
             {
-                _logger.LogWarning(
-                    "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because its name is not 1 to 64 ASCII letters, digits, underscores or hyphens.",
-                    RemoteToolText.LimitName(entry.Name),
-                    entry.AccessSubject.Type,
-                    entry.AccessSubject.SourceId ?? entry.SourceId);
+                if (ShouldWarn("name", entry))
+                {
+                    _logger.LogWarning(
+                        "The tool '{ToolName}' of {Source} connection '{ConnectionId}' is not offered because its name is not 1 to 64 ASCII letters, digits, underscores or hyphens.",
+                        RemoteToolText.LimitName(entry.Name),
+                        entry.AccessSubject.Type,
+                        entry.AccessSubject.SourceId ?? entry.SourceId);
+                }
 
                 continue;
             }
 
             if (isRemote && CollidesWithAnotherRemoteTool(entry, mcpNameCounts, a2aNameCounts, out var lostToMcpTool))
             {
+                // Each problem is logged once per tool, not on every request.
+                if (!ShouldWarn("remote", entry))
+                {
+                    continue;
+                }
+
                 if (lostToMcpTool)
                 {
                     _logger.LogWarning(
@@ -327,6 +339,11 @@ internal sealed class DefaultToolRegistry : IToolRegistry
                  _toolOptions.TryGetTool(entry.Name, out _) ||
                  (!isRemote && remoteNames.Contains(entry.Name))))
             {
+                if (!ShouldWarn("application", entry))
+                {
+                    continue;
+                }
+
                 if (isRemote)
                 {
                     _logger.LogWarning(
@@ -437,6 +454,22 @@ internal sealed class DefaultToolRegistry : IToolRegistry
     /// <summary>
     /// Whether an entry is a tool from outside the application: a client tool or a remote tool.
     /// </summary>
+    // The tools whose name problem was logged: each is logged once, not on every request. Bounded, so a server that
+    // renames its tools on every listing cannot grow it without end.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _warnedTools = new(StringComparer.Ordinal);
+
+    private const int MaxWarnedTools = 4096;
+
+    internal static bool ShouldWarn(string reason, ToolRegistryEntry entry)
+    {
+        if (_warnedTools.Count >= MaxWarnedTools)
+        {
+            _warnedTools.Clear();
+        }
+
+        return _warnedTools.TryAdd($"{reason}|{entry.AccessSubject?.Type}|{entry.AccessSubject?.SourceId ?? entry.SourceId}|{entry.Name}", 0);
+    }
+
     private static bool IsOutsideTool(ToolRegistryEntry entry)
     {
         return entry.AccessSubject?.Type == AIToolAccessSubjectType.ClientTool || IsRemoteTool(entry);
@@ -462,7 +495,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         // the plan, not in the system prompt, not in a search.
         var caller = AIToolCaller.From(_userAccessor);
         var offered = new List<ToolRegistryEntry>(entries.Count);
-        List<string> denied = null;
+        Dictionary<string, string> denied = null;
 
         foreach (var entry in entries)
         {
@@ -472,7 +505,7 @@ internal sealed class DefaultToolRegistry : IToolRegistry
                     "Tool '{ToolName}' from {Source} ({Id}) is not offered because its registry entry does not say who may call it. Set ToolRegistryEntry.AccessSubject in the provider that adds it.",
                     entry.Name, entry.Source, entry.Id);
 
-                (denied ??= []).Add(entry.Name);
+                (denied ??= new(StringComparer.OrdinalIgnoreCase))[entry.Name] = AIToolOfferNotes.NoRule;
 
                 continue;
             }
@@ -483,12 +516,25 @@ internal sealed class DefaultToolRegistry : IToolRegistry
             }
             else
             {
-                (denied ??= []).Add(entry.Name);
+                (denied ??= new(StringComparer.OrdinalIgnoreCase))[entry.Name] = entry.AccessSubject.Rule is null
+                    ? AIToolOfferNotes.NoRule
+                    : _offerNotes?.GetReason(entry.AccessSubject) ?? AIToolOfferNotes.NotAllowed;
+            }
+        }
+
+        // Connections the providers left out whole, before their tools were listed, are recorded with the tools.
+        if (_offerNotes?.TakeRefused() is { } refusedConnections)
+        {
+            denied ??= new(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (name, reason) in refusedConnections)
+            {
+                denied.TryAdd(name, reason);
             }
         }
 
         // The tools the caller may not use are audited in one entry for the request, not one per tool.
-        await AIToolAuditor.RecordOfferDenialsAsync(_auditSink, caller, denied, _logger, cancellationToken);
+        await AIToolAuditor.RecordOfferDenialsAsync(_auditSink, caller, (IReadOnlyDictionary<string, string>)denied, _logger, cancellationToken);
 
         return offered;
     }

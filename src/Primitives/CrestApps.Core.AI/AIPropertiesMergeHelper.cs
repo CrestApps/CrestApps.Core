@@ -51,9 +51,24 @@ internal static class AIPropertiesMergeHelper
             current[key] = value.DeepClone();
         }
 
-        var merged = JsonSerializer.Deserialize<Dictionary<string, object>>(current, options);
+        entity.Properties = ToDictionary(current);
+    }
 
-        entity.Properties = merged is null
+    /// <summary>
+    /// Reads merged JSON back into a dictionary whose keys match without regard to case, as
+    /// <see cref="ExtensibleEntity.Properties"/> and the settings of a record do when the record is read back from its
+    /// store. The handlers that map a payload onto a record use it, so the record the save checks reads a key sent in any
+    /// casing exactly as the stored record will.
+    /// </summary>
+    /// <param name="json">The merged JSON.</param>
+    /// <returns>The dictionary.</returns>
+    public static Dictionary<string, object> ToDictionary(JsonObject json)
+    {
+        var merged = json is null
+            ? null
+            : JsonSerializer.Deserialize<Dictionary<string, object>>(json, ExtensibleEntityExtensions.JsonSerializerOptions);
+
+        return merged is null
             ? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, object>(merged, StringComparer.OrdinalIgnoreCase);
     }
@@ -93,6 +108,12 @@ internal static class AIPropertiesMergeHelper
         return null;
     }
 
+    /// <summary>
+    /// Merges a payload over stored JSON. Keys match without regard to case, as the record's dictionaries do, so a key
+    /// sent in another casing changes the stored entry instead of living beside it.
+    /// </summary>
+    /// <param name="target">The stored JSON, changed in place.</param>
+    /// <param name="source">The payload.</param>
     public static void Merge(JsonObject target, JsonObject source)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -102,8 +123,10 @@ internal static class AIPropertiesMergeHelper
             return;
         }
 
-        foreach (var (key, value) in source)
+        foreach (var (sourceKey, value) in source)
         {
+            var key = FindKeyIgnoringCase(target, sourceKey) ?? sourceKey;
+
             switch (value)
             {
                 case null:

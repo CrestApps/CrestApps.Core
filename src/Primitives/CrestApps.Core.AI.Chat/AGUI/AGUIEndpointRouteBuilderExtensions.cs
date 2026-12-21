@@ -5,6 +5,7 @@ using AGUI.Abstractions;
 using AGUI.Formatting;
 using CrestApps.Core.AI.AGUI;
 using CrestApps.Core.AI.Chat.Hubs;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -65,6 +66,9 @@ public static class AGUIEndpointRouteBuilderExtensions
         where THub : AIChatHubCore<TClient>
         where TClient : class, IAIChatHubClient
     {
+        // The tool calls of the run are recorded as having come in by AG-UI.
+        using var callPath = AIToolCallPath.Begin(AIToolCallPath.AGUI);
+
         // Only JSON is read. A cross-site page cannot send JSON without the browser asking this site first, so the
         // endpoint needs no antiforgery token.
         if (!httpContext.Request.HasJsonContentType())

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Security.Claims;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using Microsoft.Extensions.AI;
@@ -35,6 +37,13 @@ public static class AIToolAuditor
     /// <param name="arguments">The arguments of the call, redacted before they are recorded.</param>
     /// <param name="logger">The logger for a sink that fails.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="approval">Who let the call run or decided against it, or <see cref="AIToolApproval.Unknown"/>.</param>
+    /// <param name="callId">The id the model gave the call, or <see langword="null"/> for the id of the call the
+    /// function invocation is running now.</param>
+    /// <remarks>
+    /// A call whose services hold no sink is written to <paramref name="logger"/> instead, at <c>Warning</c> when it was
+    /// refused or failed, so a host that runs tools without services still leaves a trace.
+    /// </remarks>
     public static async ValueTask RecordCallAsync(
         IServiceProvider services,
         AIToolAccessSubject subject,
@@ -43,9 +52,11 @@ public static class AIToolAuditor
         string reason,
         AIFunctionArguments arguments,
         ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AIToolApproval approval = AIToolApproval.Unknown,
+        string callId = null)
     {
-        if (services?.GetService<IAIToolAuditSink>() is not { } sink || subject is null)
+        if (subject is null)
         {
             return;
         }
@@ -57,8 +68,62 @@ public static class AIToolAuditor
         record.Kind = subject.Kind;
         record.Reason = reason;
         record.Arguments = AIToolAuditArguments.Redact(arguments);
+        record.Approval = approval;
+        record.Approver = approval == AIToolApproval.Person ? record.CallerName : null;
+        record.CallId = callId ?? FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId;
+
+        if (services?.GetService<IAIToolAuditSink>() is not { } sink)
+        {
+            LogWithoutSink(record, logger);
+
+            return;
+        }
 
         await RecordAsync(sink, record, logger, cancellationToken);
+    }
+
+    /// <summary>
+    /// Records the calls a person rejected or did not answer when a paused turn resumed: each is
+    /// <see cref="AIToolAuditOutcome.Denied"/> with the reason <c>rejected</c> or <c>not_answered</c> and the approval
+    /// <see cref="AIToolApproval.Person"/>. A call the gate refused before anyone was asked is not recorded again.
+    /// </summary>
+    /// <param name="services">The services of the resumed request.</param>
+    /// <param name="caller">The caller that resumed the turn: the person who answered.</param>
+    /// <param name="denials">The calls not run.</param>
+    /// <param name="logger">The logger for a sink that fails.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    internal static async ValueTask RecordApprovalDenialsAsync(
+        IServiceProvider services,
+        AIToolCaller caller,
+        IEnumerable<AIToolApprovalDenial> denials,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        if (denials is null)
+        {
+            return;
+        }
+
+        var toolDefinitions = services?.GetService<Microsoft.Extensions.Options.IOptions<AIToolDefinitionOptions>>()?.Value;
+
+        foreach (var denial in denials)
+        {
+            var subject = toolDefinitions is not null && toolDefinitions.TryGetTool(denial.ToolName, out var definition)
+                ? AIToolAccessSubject.ForDefinition(definition)
+                : AIToolAccessSubject.Create(AIToolAccessSubjectType.CodeTool, denial.ToolName, null, null, AIToolKind.Unspecified, false);
+
+            await RecordCallAsync(
+                services,
+                subject,
+                caller,
+                AIToolAuditOutcome.Denied,
+                denial.Reason,
+                denial.Arguments,
+                logger,
+                cancellationToken,
+                AIToolApproval.Person,
+                denial.CallId);
+        }
     }
 
     /// <summary>
@@ -79,6 +144,64 @@ public static class AIToolAuditor
         string path = null)
     {
         await RecordOfferDenialsAsync(services?.GetService<IAIToolAuditSink>(), caller, deniedTools, logger, cancellationToken, path);
+    }
+
+    /// <summary>
+    /// The most tool names one <see cref="AIToolAuditOutcome.NotOffered"/> entry lists; the entry counts the rest in
+    /// <see cref="AIToolAuditRecord.DeniedToolCount"/>.
+    /// </summary>
+    public const int MaxDeniedTools = 100;
+
+    /// <summary>
+    /// Records, in one entry, the tools one request did not offer to its caller, with the reason for each.
+    /// </summary>
+    /// <param name="services">The services of the request; nothing is recorded when they hold no sink.</param>
+    /// <param name="caller">The caller.</param>
+    /// <param name="deniedTools">The reason each tool was left out, by tool name.</param>
+    /// <param name="logger">The logger for a sink that fails.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="path">The path of the request, or <see langword="null"/> for <see cref="AIToolCallPath.Current"/>.</param>
+    public static ValueTask RecordOfferDenialsAsync(
+        IServiceProvider services,
+        AIToolCaller caller,
+        IReadOnlyDictionary<string, string> deniedTools,
+        ILogger logger,
+        CancellationToken cancellationToken,
+        string path = null)
+        => RecordOfferDenialsAsync(services?.GetService<IAIToolAuditSink>(), caller, deniedTools, logger, cancellationToken, path);
+
+    /// <summary>
+    /// Records, in one entry, the tools one request did not offer to its caller, with the reason for each.
+    /// </summary>
+    /// <param name="sink">The sink; nothing is recorded when it is <see langword="null"/>.</param>
+    /// <param name="caller">The caller.</param>
+    /// <param name="deniedTools">The reason each tool was left out, by tool name, such as <c>not_allowed</c>,
+    /// <c>offer_error</c> or <c>connection_access</c>; nothing is recorded when it is empty.</param>
+    /// <param name="logger">The logger for a sink that fails.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="path">The path of the request, or <see langword="null"/> for <see cref="AIToolCallPath.Current"/>.</param>
+    public static async ValueTask RecordOfferDenialsAsync(
+        IAIToolAuditSink sink,
+        AIToolCaller caller,
+        IReadOnlyDictionary<string, string> deniedTools,
+        ILogger logger,
+        CancellationToken cancellationToken,
+        string path = null)
+    {
+        if (deniedTools is null || deniedTools.Count == 0 || sink is null)
+        {
+            return;
+        }
+
+        var record = CreateRecord(caller, AIToolAuditOutcome.NotOffered, path ?? AIToolCallPath.Current);
+        var names = deniedTools.Keys.Take(MaxDeniedTools).ToList();
+
+        record.ToolName = $"{deniedTools.Count} tool(s)";
+        record.DeniedTools = names;
+        record.DeniedToolReasons = names.ToDictionary(name => name, name => deniedTools[name], StringComparer.OrdinalIgnoreCase);
+        record.DeniedToolCount = deniedTools.Count;
+
+        await RecordAsync(sink, record, logger, cancellationToken);
     }
 
     /// <summary>
@@ -106,7 +229,8 @@ public static class AIToolAuditor
         var record = CreateRecord(caller, AIToolAuditOutcome.NotOffered, path ?? AIToolCallPath.Current);
 
         record.ToolName = $"{deniedTools.Count} tool(s)";
-        record.DeniedTools = deniedTools;
+        record.DeniedTools = deniedTools.Count > MaxDeniedTools ? deniedTools.Take(MaxDeniedTools).ToList() : deniedTools;
+        record.DeniedToolCount = deniedTools.Count;
 
         await RecordAsync(sink, record, logger, cancellationToken);
     }
@@ -150,7 +274,10 @@ public static class AIToolAuditor
             Outcome = outcome,
             CallerTrust = caller.Trust,
             CallerName = GetCallerName(caller),
+            CallerId = caller.IsVisitor ? null : caller.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value,
             Path = path,
+            EntryPath = AIToolCallPath.Entry,
+            TraceId = Activity.Current?.TraceId.ToString(),
         };
 
         var invocation = AIInvocationScope.Current;
@@ -164,6 +291,31 @@ public static class AIToolAuditor
         }
 
         return record;
+    }
+
+    private static void LogWithoutSink(AIToolAuditRecord record, ILogger logger)
+    {
+        if (logger is null)
+        {
+            return;
+        }
+
+        var level = record.Outcome is AIToolAuditOutcome.Denied or AIToolAuditOutcome.Failed
+            ? LogLevel.Warning
+            : LogLevel.Information;
+
+        if (logger.IsEnabled(level))
+        {
+            logger.Log(
+                level,
+                "AI tool call not recorded in an audit trail, because the call carries no services: {Outcome} '{ToolName}' ({Reason}) by {CallerTrust} '{CallerName}' on path '{Path}'.",
+                record.Outcome,
+                record.ToolName,
+                record.Reason,
+                record.CallerTrust,
+                record.CallerName,
+                record.Path);
+        }
     }
 
     private static async ValueTask RecordAsync(IAIToolAuditSink sink, AIToolAuditRecord record, ILogger logger, CancellationToken cancellationToken)
