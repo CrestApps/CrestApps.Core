@@ -168,8 +168,8 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
 
             var keywordCandidates = KeywordMatch(prompt, entries);
 
-            // The embeddings are cached per connection, not per caller, so they may hold capabilities this caller is not
-            // offered: one is resolved only when it is one of this caller's entries. They are left out before the merge,
+            // A host may register its own embedding cache, which may return capabilities this caller is not offered: one
+            // is resolved only when it is one of this caller's entries. They are left out before the merge,
             // where one could take the place of an offered capability with its name or a better match's place in the top.
             // Candidates are merged ignoring case, so they are matched to the entries the same way.
             var offered = entries

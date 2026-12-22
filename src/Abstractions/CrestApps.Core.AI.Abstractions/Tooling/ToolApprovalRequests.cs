@@ -181,7 +181,9 @@ public static class ToolApprovalRequests
     /// resumes, requires an approval or is one the client runs. The call is not run, the model reads
     /// <see cref="NowRequiresApprovalReason"/>, and a person is asked when the model calls the tool again. A marked call
     /// the access gate refused before anyone was asked (marked with <see cref="RefusedProperty"/>) is rejected with
-    /// <see cref="RefusedReason"/> instead. An approval a person gave is left as it is.
+    /// <see cref="RefusedReason"/> instead. An approval a person gave is left as it is, unless they were asked about a
+    /// tool the client runs and the name is now that of a tool the server runs, or the other way around: that call is
+    /// rejected too, since nobody was asked about the tool that would answer it.
     /// </summary>
     /// <param name="messages">The messages of the run that resumes. A rejection replaces the approval in its message.</param>
     /// <param name="tools">The tools of the run that resumes.</param>
@@ -193,17 +195,17 @@ public static class ToolApprovalRequests
         }
 
         var history = messages.Where(message => message is not null).ToArray();
-        var markedRequests = new Dictionary<string, ToolApprovalRequestContent>(StringComparer.Ordinal);
+        var checkedRequests = new Dictionary<string, ToolApprovalRequestContent>(StringComparer.Ordinal);
 
         foreach (var request in history.SelectMany(message => message.Contents).OfType<ToolApprovalRequestContent>())
         {
-            if (request.ToolCall is FunctionCallContent && NeedsNoApproval(request))
+            if (request.ToolCall is FunctionCallContent && (NeedsNoApproval(request) || GetToolType(request) is not null))
             {
-                markedRequests.TryAdd(request.RequestId, request);
+                checkedRequests.TryAdd(request.RequestId, request);
             }
         }
 
-        if (markedRequests.Count == 0)
+        if (checkedRequests.Count == 0)
         {
             return;
         }
@@ -213,14 +215,18 @@ public static class ToolApprovalRequests
             for (var index = 0; index < message.Contents.Count; index++)
             {
                 if (message.Contents[index] is not ToolApprovalResponseContent { Approved: true } response ||
-                    !markedRequests.TryGetValue(response.RequestId, out var request))
+                    !checkedRequests.TryGetValue(response.RequestId, out var request))
                 {
                     continue;
                 }
 
                 var namedTools = GetToolsNamed(tools, ((FunctionCallContent)request.ToolCall).Name);
 
-                if (namedTools.Length > 0 && !AreFunctionsThatNeedNoApproval(namedTools))
+                var isRejected = NeedsNoApproval(request)
+                    ? namedTools.Length > 0 && !AreFunctionsThatNeedNoApproval(namedTools)
+                    : namedTools.Any(tool => IsClientTool(tool) != (GetToolType(request) == AIToolAccessSubjectType.ClientTool));
+
+                if (isRejected)
                 {
                     message.Contents[index] = request.CreateResponse(approved: false, reason: IsRefused(request) ? RefusedReason : NowRequiresApprovalReason);
                 }
@@ -291,6 +297,50 @@ public static class ToolApprovalRequests
         {
             call.ToolKind = toolKind;
         }
+    }
+
+    /// <summary>
+    /// Copies the tool a stored call was kept with to the approval request made again for it by the run that resumes.
+    /// </summary>
+    /// <param name="call">The stored call.</param>
+    /// <param name="request">The tool approval request.</param>
+    public static void CopyTool(ChatTurnToolCall call, ToolApprovalRequestContent request)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (call.ToolType is not { } toolType)
+        {
+            return;
+        }
+
+        request.AdditionalProperties ??= [];
+        request.AdditionalProperties[ToolTypeProperty] = toolType;
+
+        if (call.ToolKind is { } toolKind)
+        {
+            request.AdditionalProperties[ToolKindProperty] = toolKind;
+        }
+    }
+
+    private static AIToolAccessSubjectType? GetToolType(ToolApprovalRequestContent request)
+    {
+        return request.AdditionalProperties is { } properties &&
+            properties.TryGetValue(ToolTypeProperty, out var type) &&
+            type is AIToolAccessSubjectType toolType
+                ? toolType
+                : null;
+    }
+
+    /// <summary>
+    /// Determines whether the client runs a tool: one offered as the client's, such as a page tool, or a declaration the
+    /// server has no function for.
+    /// </summary>
+    private static bool IsClientTool(AITool tool)
+    {
+        return tool.GetService<AIToolAccessSubject>() is { } subject
+            ? subject.Type == AIToolAccessSubjectType.ClientTool
+            : tool is not AIFunction;
     }
 
     /// <summary>

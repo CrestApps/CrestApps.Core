@@ -173,7 +173,7 @@ Each AI profile of type `Agent` becomes either:
 - An **independent Agent Card** (default behavior), or
 - A **skill on a combined Agent Card** (when `ExposeAgentsAsSkill` is `true`)
 
-This includes **code-defined system agents** contributed through `IAIProfileProvider`. For example, the built-in Tabular Data Agent is hidden from the MVC and Blazor agent pickers because it is always available and system-managed, but it is still published through the A2A host because the host reads the merged `IAIProfileManager.GetAsync(AIProfileType.Agent)` result.
+This includes **code-defined system agents** contributed through `IAIProfileProvider`. For example, the built-in Tabular Data Agent is hidden from the MVC and Blazor agent pickers because it is always available and system-managed, but it is still published through the A2A host because the host reads the merged `IAIProfileManager.GetAsync(AIProfileType.Agent)` result. The built-in document agents are open to anyone the host lets in, visitors included: require authentication on the A2A endpoints when they should not be. Each of their tools is still checked for the caller.
 
 ### Agent Card Structure (A2A Protocol)
 

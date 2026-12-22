@@ -521,11 +521,16 @@ public sealed class AGUIRunEventWriter
             return;
         }
 
-        var status = _clientToolNames.Contains(call.Name) && IsClientToolOffered?.Invoke(call.Name) != false
+        var status = IsCallToClientTool(call)
             ? ChatTurnToolCallStatus.AwaitingClient
             : ChatTurnToolCallStatus.Requested;
 
         await StartToolCallAsync(call, messageId, status, approvalRequestId: null, cancellationToken);
+    }
+
+    private bool IsCallToClientTool(FunctionCallContent call)
+    {
+        return _clientToolNames.Contains(call.Name) && IsClientToolOffered?.Invoke(call.Name) != false;
     }
 
     /// <summary>
@@ -622,6 +627,13 @@ public sealed class AGUIRunEventWriter
         record.AgentDisplayText = agentDisplayText;
         record.AgentCallId = agentCall?.CallId;
         ToolApprovalRequests.CopyTool(request, record);
+
+        // A call to a tool the client declared waits here only because of the other calls of its round. It is kept as the
+        // client's, so the answer is never recorded for, or given to, a tool of the application with the same name.
+        if (record.ToolType is null && agentCall is null && IsCallToClientTool(call))
+        {
+            record.ToolType = AIToolAccessSubjectType.ClientTool;
+        }
 
         var metadata = new Dictionary<string, object>
         {

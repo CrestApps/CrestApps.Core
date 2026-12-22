@@ -5,9 +5,14 @@ namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
 /// Redacts the arguments of a tool call before they are audited: an argument whose name looks like it holds a secret
-/// is left out, at any depth of a JSON value, every value is cut to a short length, and line breaks and other control
+/// is left out, at any depth of a JSON value, and so is the value of a name and value pair whose name does. The
+/// credentials a text spells out are replaced, every value is cut to a short length, and line breaks and other control
 /// characters are replaced.
 /// </summary>
+/// <remarks>
+/// A secret is found by its name or its form only. Free text can still hold personal data, and a secret nothing marks as
+/// one.
+/// </remarks>
 public static class AIToolAuditArguments
 {
     /// <summary>
@@ -52,6 +57,32 @@ public static class AIToolAuditArguments
         "signature",
     ];
 
+    // The properties that hold the name of a name and value pair, such as a header or a form field.
+    private static readonly string[] _pairNameProperties =
+    [
+        "name",
+        "key",
+        "header",
+        "headerName",
+        "field",
+        "fieldName",
+        "param",
+        "parameter",
+        "parameterName",
+        "property",
+        "propertyName",
+        "variable",
+    ];
+
+    // The properties that hold the value of a pair, besides the ones whose name ends with "value" or "values".
+    private static readonly string[] _pairValueProperties =
+    [
+        "val",
+        "content",
+        "data",
+        "text",
+    ];
+
     /// <summary>
     /// Redacts the arguments of a call.
     /// </summary>
@@ -65,15 +96,19 @@ public static class AIToolAuditArguments
         }
 
         var redacted = new Dictionary<string, string>(StringComparer.Ordinal);
+        var allArguments = arguments.ToArray();
 
-        foreach (var (name, value) in arguments)
+        // The arguments themselves may be a pair, such as those of a tool that sets one header.
+        var isSecretPair = allArguments.Any(argument => NamesASecret(argument.Key, GetText(argument.Value)));
+
+        foreach (var (name, value) in allArguments)
         {
             if (redacted.Count == MaxArguments)
             {
                 break;
             }
 
-            if (string.IsNullOrEmpty(name) || LooksSecret(name))
+            if (string.IsNullOrEmpty(name) || LooksSecret(name) || (isSecretPair && IsPairValue(name)))
             {
                 continue;
             }
@@ -143,13 +178,14 @@ public static class AIToolAuditArguments
             null => "null",
             string text => FormatText(text, 0),
             JsonElement element => element.ValueKind == JsonValueKind.String ? FormatText(element.GetString(), 0) : WithoutSecrets(element),
-            IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
+            IFormattable formattable => AIToolAuditSecretText.Hide(formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture)),
             _ => SerializeOrName(value),
         };
     }
 
     /// <summary>
-    /// Formats a text. A model often passes an object as JSON text, whose secrets are left out as an object's are.
+    /// Formats a text. A model often passes an object as JSON text, whose secrets are left out as an object's are. The
+    /// credentials of any other text are replaced.
     /// </summary>
     private static string FormatText(string text, int depth)
     {
@@ -157,7 +193,7 @@ public static class AIToolAuditArguments
 
         if (start.IsEmpty || start[0] is not ('{' or '[' or '"'))
         {
-            return text;
+            return AIToolAuditSecretText.Hide(text);
         }
 
         if (text.Length > MaxJsonTextLength)
@@ -174,7 +210,7 @@ public static class AIToolAuditArguments
         catch (Exception ex) when (IsUnreadable(ex))
         {
             // Text that only starts like JSON is a text, unless it may hold a secret nobody can find by its name.
-            return MentionsSecret(text) ? "…" : text;
+            return MentionsSecret(text) ? "…" : AIToolAuditSecretText.Hide(text);
         }
     }
 
@@ -182,6 +218,60 @@ public static class AIToolAuditArguments
         => _secretNameParts.Any(part => text.Contains(part, StringComparison.OrdinalIgnoreCase)) ||
             text.Contains("key\"", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("pin\"", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Gets whether a property holds the name of a name and value pair, and that name looks like the name of a secret.
+    /// </summary>
+    /// <param name="propertyName">The name of the property.</param>
+    /// <param name="text">The value of the property, or <see langword="null"/> when it is not a text.</param>
+    /// <returns><see langword="true"/> when the value beside it is a secret.</returns>
+    private static bool NamesASecret(string propertyName, string text)
+    {
+        return _pairNameProperties.Contains(propertyName, StringComparer.OrdinalIgnoreCase) && IsSecretName(text);
+    }
+
+    private static bool IsPairValue(string propertyName)
+    {
+        return propertyName.EndsWith("value", StringComparison.OrdinalIgnoreCase) ||
+            propertyName.EndsWith("values", StringComparison.OrdinalIgnoreCase) ||
+            _pairValueProperties.Contains(propertyName, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Gets whether a text is a name that looks secret, with or without spaces ("API key"). A longer text is not a name.
+    /// </summary>
+    private static bool IsSecretName(string text)
+    {
+        return text is { Length: > 0 and <= 64 } && LooksSecret(text.Replace(" ", string.Empty, StringComparison.Ordinal));
+    }
+
+    private static string GetText(object value)
+    {
+        return value switch
+        {
+            string text => text,
+            JsonElement element => GetText(element),
+            _ => null,
+        };
+    }
+
+    private static string GetText(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        try
+        {
+            return element.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // Half of a surrogate pair cannot be read as a text.
+            return null;
+        }
+    }
 
     private static string SerializeOrName(object value)
     {
@@ -223,9 +313,11 @@ public static class AIToolAuditArguments
             case JsonValueKind.Object:
                 writer.WriteStartObject();
 
+                var isSecretPair = element.EnumerateObject().Any(property => NamesASecret(property.Name, GetText(property.Value)));
+
                 foreach (var property in element.EnumerateObject())
                 {
-                    if (LooksSecret(property.Name))
+                    if (LooksSecret(property.Name) || (isSecretPair && IsPairValue(property.Name)))
                     {
                         continue;
                     }
@@ -240,9 +332,25 @@ public static class AIToolAuditArguments
             case JsonValueKind.Array:
                 writer.WriteStartArray();
 
+                // Headers are also passed as a flat list, each name followed by its value.
+                var mayBePairs = element.GetArrayLength() % 2 == 0;
+                var isSecretValue = false;
+                var index = 0;
+
                 foreach (var item in element.EnumerateArray())
                 {
-                    WriteWithoutSecrets(writer, item, depth + 1);
+                    if (isSecretValue)
+                    {
+                        writer.WriteStringValue("…");
+                        isSecretValue = false;
+                    }
+                    else
+                    {
+                        WriteWithoutSecrets(writer, item, depth + 1);
+                        isSecretValue = mayBePairs && index % 2 == 0 && IsSecretName(GetText(item));
+                    }
+
+                    index++;
                 }
 
                 writer.WriteEndArray();

@@ -244,7 +244,7 @@ Every other tool, including one a third-party script registered, one from a fram
 
 WebMCP names may contain `.`, which AI providers do not accept in function names. The model sees each tool under a function name: characters other than letters, digits, `_` and `-` become `_`, and a name longer than 64 characters keeps its start and ends with a short hash. `store.add_to_cart` is offered as `store_add_to_cart`, and the tab still runs `store.add_to_cart`. `WebMcpPageToolValidator.ToFunctionName` does the mapping.
 
-A page tool whose function name is that of a tool of the application is never offered, whether or not the caller may use that tool: a page cannot stand in for a tool of the application. The limits on page tools are `AIClientToolLimits`, shared with AG-UI frontend tools.
+A page tool whose function name is that of a tool the caller may use is never offered: a page cannot stand in for a tool of the application. A name of a tool the caller may not use counts as free, so a page cannot find out which tools are hidden from its visitor. The limits on page tools are `AIClientToolLimits`, shared with AG-UI frontend tools.
 
 ### Annotations
 

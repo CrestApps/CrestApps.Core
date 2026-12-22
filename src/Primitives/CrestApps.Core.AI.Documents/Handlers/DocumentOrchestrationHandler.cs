@@ -164,10 +164,18 @@ public sealed class DocumentOrchestrationHandler : IOrchestrationContextBuilderH
         // provide appropriate tool usage guidance for each category.
         var tabularUserSuppliedDocuments = userSuppliedDocuments?
             .Where(IsTabularDocument)
-            .ToArray();
+            .ToArray() ?? [];
+
+        // Tabular files are handed to the tabular agent. When this request does not offer the agent to the caller, the
+        // model is not told about it, and the files are listed with the other documents.
+        if (tabularUserSuppliedDocuments.Length > 0 &&
+            !await context.OrchestrationContext.OffersAgentToCallerAsync(TabularDataAgentProvider.AgentName, cancellationToken))
+        {
+            tabularUserSuppliedDocuments = [];
+        }
 
         var searchableUserSuppliedDocuments = userSuppliedDocuments?
-            .Where(document => !IsVisionDocument(document) && !IsTabularDocument(document))
+            .Where(document => !IsVisionDocument(document) && !tabularUserSuppliedDocuments.Contains(document))
             .ToArray();
 
         var visionUserSuppliedDocuments = userSuppliedDocuments?
@@ -206,7 +214,7 @@ public sealed class DocumentOrchestrationHandler : IOrchestrationContextBuilderH
             ["availableDocuments"] = context.OrchestrationContext.Documents,
             ["knowledgeBaseDocuments"] = hasKnowledgeBaseDocuments ? knowledgeBaseDocuments : [],
             ["userSuppliedDocuments"] = searchableUserSuppliedDocuments ?? [],
-            ["tabularUserSuppliedDocuments"] = tabularUserSuppliedDocuments ?? [],
+            ["tabularUserSuppliedDocuments"] = tabularUserSuppliedDocuments,
             ["visionUserSuppliedDocuments"] = visionUserSuppliedDocuments ?? [],
             ["tabularAgentName"] = TabularDataAgentProvider.AgentName,
             ["isInScope"] = ragMetadata?.IsInScope == true,

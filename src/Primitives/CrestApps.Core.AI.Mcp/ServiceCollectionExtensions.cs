@@ -10,7 +10,9 @@ using CrestApps.Core.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Mcp;
 
@@ -31,9 +33,6 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddMemoryCache();
         services.AddDistributedMemoryCache();
-        services.AddHttpClient(McpConstants.HttpClientName)
-            .AddStandardResilienceHandler();
-
         services.AddDataProtection();
 
         services.TryAddScoped<McpService>();
@@ -62,6 +61,16 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddCoreCredentialReader();
+
+        // A resilience handler a host adds to every client is left out: it would send a tool call again after a failure,
+        // although the first one may have done its work, and stop a call that takes longer than its short timeout. A host
+        // that wants one for MCP adds it to this client afterwards.
+#pragma warning disable EXTEXP0001 // RemoveAllResilienceHandlers is for evaluation purposes only.
+        services.AddHttpClient(McpConstants.HttpClientName)
+            .RemoveAllResilienceHandlers();
+#pragma warning restore EXTEXP0001
+
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<HttpClientFactoryOptions>, McpHttpClientOptionsSetup>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IMcpClientTransportProvider, SseClientTransportProvider>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<ICatalogEntryHandler<McpConnection>, SseMcpConnectionSettingsHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<ICatalogEntryHandler<McpConnection>, McpConnectionAccessCatalogHandler>());

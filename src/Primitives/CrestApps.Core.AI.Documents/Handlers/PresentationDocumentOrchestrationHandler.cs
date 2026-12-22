@@ -54,7 +54,8 @@ internal sealed class PresentationDocumentOrchestrationHandler : IOrchestrationC
     }
 
     /// <summary>
-    /// Appends the presentation guidance when the conversation holds uploaded decks or templates.
+    /// Appends the presentation guidance when the conversation holds uploaded decks or templates and the request offers
+    /// the presentation agent to the caller.
     /// </summary>
     /// <param name="context">The built context.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -87,6 +88,12 @@ internal sealed class PresentationDocumentOrchestrationHandler : IOrchestrationC
             .ToArray();
 
         if (decks is not { Length: > 0 })
+        {
+            return;
+        }
+
+        // The model is told to delegate only when it gets the agent as a tool.
+        if (!await context.OrchestrationContext.OffersAgentToCallerAsync(PresentationAgentProvider.AgentName, cancellationToken))
         {
             return;
         }

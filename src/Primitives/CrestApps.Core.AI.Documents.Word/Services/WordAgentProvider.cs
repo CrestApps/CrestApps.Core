@@ -130,6 +130,13 @@ internal sealed class WordAgentProvider : IAIProfileProvider
             IsSystem = true,
         });
 
+        // Everyone who can use the chat may be offered the agent, visitors included: it holds nothing of its own, and
+        // each of its tools is checked for the caller again when the agent calls it.
+        profile.Put(new AIAgentAccessMetadata
+        {
+            Callers = AIToolCallers.Anyone,
+        });
+
         profile.Put(new FunctionInvocationMetadata
         {
             Names = [.. _toolNames],

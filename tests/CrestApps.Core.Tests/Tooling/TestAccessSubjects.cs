@@ -1,9 +1,12 @@
 using System.Security.Claims;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 
 namespace CrestApps.Core.Tests.Tooling;
 
@@ -95,6 +98,36 @@ internal static class TestAccessSubjects
             services ?? new EmptyServiceProvider(),
             NullLogger<DefaultToolMaterializer>.Instance,
             Caller(user));
+    }
+
+    /// <summary>
+    /// Creates the services of a visitor's request that has one agent, always available and open to anyone.
+    /// </summary>
+    /// <param name="agentName">The name of the agent.</param>
+    /// <returns>The services.</returns>
+    public static IServiceProvider ServicesWithOpenAgent(string agentName)
+    {
+        var agent = new AIProfile
+        {
+            Type = AIProfileType.Agent,
+            Name = agentName,
+            Description = "A test agent.",
+        };
+
+        agent.Put(new AgentMetadata { Availability = AgentAvailability.AlwaysAvailable });
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+
+        var manager = new Mock<IAIProfileManager>();
+
+        manager
+            .Setup(service => service.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .Returns(new ValueTask<IEnumerable<AIProfile>>([agent]));
+
+        return new ServiceCollection()
+            .AddSingleton(Gate())
+            .AddSingleton(Caller(null))
+            .AddSingleton(manager.Object)
+            .BuildServiceProvider();
     }
 
     private sealed class FixedUserAccessor : IUserAccessor

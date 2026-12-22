@@ -219,6 +219,9 @@ internal sealed class McpInvokeFunction : AIFunction
                 return JsonSerializer.Serialize(new { error = $"Failed to connect to MCP server '{clientId}'." });
             }
 
+            // The content is turned into text before the client is closed, so nothing reads from it afterwards.
+            await using var lease = new McpClientLease(client, connection.ItemId, logger);
+
             object content;
 
             switch (type.ToLowerInvariant())

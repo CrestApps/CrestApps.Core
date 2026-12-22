@@ -123,7 +123,11 @@ The gate checks the rule:
 
 An agent is of kind `External` (open world for MCP clients): it runs its own tools, which can reach anything. It needs no approval of its own, because each of its tools is offered, checked and approved for the same caller when the agent calls it. An agent that names tools, none of which its caller may use, and that has no data source, documents, MCP or A2A connections, could do nothing for that caller: it is not offered to them. An agent that names no tools is offered as before.
 
-An agent defined in code (`AddAIAgent`) takes its rule from `AIAgentDefinition.Callers` and `Permissions`; the default needs its default permission too.
+An agent defined in code (`AddAIAgent`) takes its rule from `AIAgentDefinition.Callers` and `Permissions`; the default needs its default permission too. A system agent you provide yourself sets `AIAgentAccessMetadata` on the profile it returns: without it the agent needs a default permission, which a roles page may never list for a system agent.
+
+The built-in document agents (Tabular Data, PDF, Presentation and Word) are open to `Anyone`: everyone who can use the chat may hand them work, and each of their tools is checked for that caller at its own call. A saved agent profile with the name of one replaces it, its rule included. The guidance about uploaded files in the system prompt follows the same checks: it tells the model to delegate to one of these agents only when the caller is offered it. Without the Tabular Data Agent, spreadsheets are listed with the other documents.
+
+Code that writes such guidance for an agent of its own asks `context.OffersAgentToCallerAsync("my-agent")` on the `OrchestrationContext` (namespace `CrestApps.Core.AI.Orchestration`) first.
 
 ### Tool-capable agents (controlled recursion)
 
@@ -199,6 +203,9 @@ internal sealed class MyAgentProvider : IAIProfileProvider
         var agent = new AIProfile { Type = AIProfileType.Agent, Name = "my-agent", Description = "…" };
         agent.Put(new AgentMetadata { Availability = AgentAvailability.AlwaysAvailable, IsSystem = true });
 
+        // Everyone who can use the chat may call it; each of its tools is still checked for the caller.
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+
         return ValueTask.FromResult<IReadOnlyList<AIProfile>>([agent]);
     }
 }
@@ -267,6 +274,7 @@ The built-in **Tabular Data Agent** is the reference pattern for a framework-man
 - it is defined in code through `IAIProfileProvider`
 - it is marked `AlwaysAvailable`
 - it sets `IsSystem = true`
+- it sets `AIAgentAccessMetadata` with `Callers = AIToolCallers.Anyone`, so no permission is needed to hand it work
 - it enables `AllowToolInvocation` so it can use its own hidden SQL tools
 - it stays out of the AI Profile and Chat Interaction pickers because system agents are not user-selectable
 - it is still returned by `IAIProfileManager.GetAsync(AIProfileType.Agent)`, so the A2A host exposes it like any other agent

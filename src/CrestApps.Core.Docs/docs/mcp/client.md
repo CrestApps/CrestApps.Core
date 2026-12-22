@@ -220,6 +220,22 @@ builder.Services.AddSingleton<IOAuth2MtlsHandlerFactory, GuardedOAuth2MtlsHandle
 
 `UseProxy = false` keeps the request off a proxy set for the machine, such as `HTTPS_PROXY` or the Windows system proxy. Through a proxy, `ConnectCallback` sees only the proxy's address, never the token endpoint's, so the check would pass whatever the endpoint is. If token requests have to go through a proxy, enforce the allowed addresses at the proxy. The same applies to a `ConnectCallback` you set on the named client.
 
+### Where requests go
+
+The SSE transport sends its requests through the named `HttpClient` `McpConstants.HttpClientName`. Configure that client to set a proxy, a timeout or a check of the addresses it connects to. A primary handler you set for it is kept, with redirects and cookies turned off, under the same rules as the token client above.
+
+A connection's requests carry its credentials, so they go only to the scheme, host and port of its endpoint:
+
+- a redirect to another path of the same server is followed, up to 10 times
+- a redirect to another server, or from `http` to `https`, is refused, and the error names the address. If it is the right one, set it as the connection's endpoint
+- a server that uses the older SSE transport names the address its messages are posted to; when that is another server, nothing is sent there
+
+The endpoint itself may be any address, `localhost` and private addresses included.
+
+Cookies a server sets, such as those a load balancer uses to keep a session on one machine, are kept for the client that received them and never shared between connections.
+
+A resilience handler that you add to every client with `ConfigureHttpClientDefaults` does not reach this one. It would send a tool call again after a failure, although the first call may have done its work, and stop a call that takes longer than its timeout. If you want one, add it to the named client after `AddCoreAIMcpServices()` or `AddCoreAIMcpClient()`, without retries.
+
 ## Connection Management
 
 ### McpConnection
@@ -280,6 +296,14 @@ public sealed class McpService
 ```
 
 It iterates through registered `IMcpClientTransportProvider` implementations to find one that supports the connection's transport type, then creates an `IClientTransport` and returns an `McpClient` from the [ModelContextProtocol C# SDK](https://github.com/modelcontextprotocol/csharp-sdk).
+
+Despite its name, the method keeps no client: every call opens a new HTTP session or starts a new local process. The caller owns the client and must dispose it when it is done, also when the work fails or is stopped:
+
+```csharp
+await using var client = await mcpService.GetOrCreateClientAsync(connection);
+```
+
+The framework closes its own clients at the end of each tool call and each listing. It waits up to two seconds for that, and then goes on closing in the background.
 
 ### IMcpClientTransportProvider
 
@@ -359,6 +383,7 @@ internal sealed class McpToolProxyFunction : AIFunction
         // 2. Create an McpClient via McpService
         // 3. Call the remote tool: client.CallToolAsync(name, args)
         // 4. Return serialized result (or error JSON on failure)
+        // 5. Close the client
     }
 }
 ```
@@ -417,6 +442,8 @@ A remote tool runs with the connection's own credentials (see [Authentication](#
 ### Pinned tools
 
 Only the remote tools an administrator accepted, exactly as they were accepted, are offered. `McpConnectionToolPins` (in `Properties`) keeps a SHA-256 hash of each accepted tool's name, description and input schema (each field length-prefixed, the schema with its keys sorted, see `McpToolPinning`). A pin covers what the server says about a tool, not what it does: a server that changes a tool's behavior behind an unchanged name, description and schema is not detected. Other metadata the server sends, such as a tool's title, annotations or output schema, is not part of the pin. A tool whose hash differs, or that is new, is not offered (to the model, to `mcp_invoke`) until it is accepted. A changed tool is logged at Warning once for each version the server lists, and a new tool at Debug, since a partly accepted connection waits on its review page. This stops a server from rewriting a tool after it was approved.
+
+The accepted tools hold for the server they were accepted from. An update through the catalog manager's data that points the connection at another server removes them, and they have to be accepted again. Another server is another transport, another scheme, host or port of the endpoint, or, for StdIO, another command, arguments, working directory or environment variables. An editor that changes the connection itself, without passing data, has to do the same: remove `McpConnectionToolPins` from `Properties` when `StdioMcpConnectionMetadata.StartsSameProgram` or `McpServerAddress.IsSameServer` returns `false`, and keep no stored credential for another server. The MVC and Blazor sample hosts pass their edit form as data, and ask for the credential again when the endpoint, or the OAuth token endpoint, moves to another server.
 
 `IMcpToolPinService`:
 
@@ -504,7 +531,7 @@ This uses embedding vectors to find capabilities semantically relevant to the us
 
 ### IMcpCapabilityEmbeddingCacheProvider
 
-Caches embedding vectors for capability metadata, recomputing them when the underlying metadata cache is invalidated:
+Caches embedding vectors for capability metadata, recomputing them when the underlying metadata cache is invalidated. The default keeps one vector for each capability text and embedding model of a connection, so callers who are offered different capabilities share the vectors of those they have in common, and builds the entries it returns from the capabilities it is given. A provider of your own must do the same: return entries only for the given capabilities, because the caller may not be allowed to know about the others.
 
 ```csharp
 public interface IMcpCapabilityEmbeddingCacheProvider

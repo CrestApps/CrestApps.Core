@@ -120,7 +120,7 @@ public sealed class ClientToolRulesTests
                     Id = "delete_items",
                     Name = "delete_items",
                     Source = ToolRegistryEntrySource.Local,
-                    AccessSubject = TestAccessSubjects.ForRole("delete_items", "Administrator"),
+                    AccessSubject = TestAccessSubjects.Open("delete_items"),
                 }]),
                 new ClientToolRegistryProvider(),
             ],
@@ -149,7 +149,7 @@ public sealed class ClientToolRulesTests
     }
 
     [Fact]
-    public async Task AClientTool_NamedLikeAToolOfTheApplication_IsNotOffered_EvenWhenTheCallerMayNotUseThatTool()
+    public async Task AClientTool_NamedLikeAToolTheCallerIsOffered_IsNotOffered()
     {
         var clientTools = new List<AITool>
         {
@@ -163,8 +163,7 @@ public sealed class ClientToolRulesTests
             Name = "delete_items",
             Source = ToolRegistryEntrySource.Local,
 
-            // Only an administrator may use the application's tool; the caller is a visitor.
-            AccessSubject = TestAccessSubjects.ForRole("delete_items", "Administrator"),
+            AccessSubject = TestAccessSubjects.Open("delete_items"),
         };
 
         var registry = new DefaultToolRegistry(
@@ -180,18 +179,17 @@ public sealed class ClientToolRulesTests
 
         var entries = await registry.GetAllAsync(context, TestContext.Current.CancellationToken);
 
-        Assert.Equal(["highlight_field"], entries.Select(entry => entry.Name));
-        Assert.All(entries, entry =>
-        {
-            // A client tool runs in the caller's browser: anyone may be offered it, and its kind is unknown, so it is
-            // never exposed to a direct client.
-            Assert.True(entry.AccessSubject.Rule.IsAnonymousSafe);
-            Assert.Equal(AIToolKind.Unspecified, entry.AccessSubject.Kind);
-        });
+        Assert.Equal(["delete_items", "highlight_field"], entries.Select(entry => entry.Name));
+        Assert.Same(serverTool, entries[0]);
+
+        // A client tool runs in the caller's browser: anyone may be offered it, and its kind is unknown, so it is never
+        // exposed to a direct client.
+        Assert.True(entries[1].AccessSubject.Rule.IsAnonymousSafe);
+        Assert.Equal(AIToolKind.Unspecified, entries[1].AccessSubject.Kind);
     }
 
     [Fact]
-    public async Task AClientTool_MayNotTakeTheNameOfAnyRegisteredToolOrInstance_EvenOneNotInThisRequest()
+    public async Task AClientTool_MayNotTakeTheNameOfAToolOrInstanceTheCallerMayUse_EvenOneNotInThisRequest()
     {
         var clientTools = new List<AITool>
         {
@@ -202,7 +200,11 @@ public sealed class ClientToolRulesTests
         };
 
         var definitions = new AIToolDefinitionOptions();
-        definitions.SetTool("registered_tool", new AIToolDefinitionEntry(typeof(object)));
+        definitions.SetTool("registered_tool", new AIToolDefinitionEntry(typeof(object))
+        {
+            Name = "registered_tool",
+            AccessRule = AIToolAccessRule.AnonymousSafe,
+        });
 
         var instances = new Moq.Mock<INamedCatalog<AIToolInstance>>();
         instances
@@ -213,7 +215,7 @@ public sealed class ClientToolRulesTests
             [new ClientToolRegistryProvider()],
             Options.Create(definitions),
             new LuceneTextTokenizer(),
-            TestAccessSubjects.Gate(),
+            TestAccessSubjects.Gate(allowAll: true),
             NullLogger<DefaultToolRegistry>.Instance,
             TestAccessSubjects.Caller(null),
             instanceCatalog: instances.Object);

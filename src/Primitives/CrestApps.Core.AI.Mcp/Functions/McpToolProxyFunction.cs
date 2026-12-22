@@ -106,6 +106,9 @@ internal sealed class McpToolProxyFunction : AIFunction, ICurrentAccessSubject
             return JsonSerializer.Serialize(new { error = $"Failed to connect to MCP server '{_connectionId}'." });
         }
 
+        // The result is turned into text before the client is closed, so nothing reads from it afterwards.
+        await using var lease = new McpClientLease(client, _connectionId, logger);
+
         try
         {
             var args = new Dictionary<string, object>();

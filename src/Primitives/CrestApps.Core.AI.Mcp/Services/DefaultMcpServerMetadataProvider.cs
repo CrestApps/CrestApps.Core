@@ -197,6 +197,8 @@ internal sealed class DefaultMcpServerMetadataProvider : IMcpServerMetadataCache
                 return capabilities;
             }
 
+            await using var lease = new McpClientLease(client, connection.ItemId, _logger);
+
             var tools = new List<McpServerCapability>();
             var prompts = new List<McpServerCapability>();
             var resources = new List<McpServerCapability>();

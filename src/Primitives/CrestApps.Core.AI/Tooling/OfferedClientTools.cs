@@ -6,8 +6,9 @@ namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
 /// The tools of the client that the model was offered in the current turn. A client names its tools freely, so a name it
-/// declares may be that of a tool of the application, which is then not offered as the client's. Only a call to a tool in
-/// this list waits for the client's result: a client never answers for a tool of the application.
+/// declares may be that of a tool of the application. When the caller may be offered that tool, the client's is left out;
+/// otherwise nothing of this turn can call the application's. Only a call to a tool in this list waits for the client's
+/// result: a client never answers for a tool of the application.
 /// </summary>
 internal static class OfferedClientTools
 {

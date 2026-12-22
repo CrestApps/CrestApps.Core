@@ -1,5 +1,8 @@
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Profiles;
+using CrestApps.Core.AI.Tooling;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CrestApps.Core.AI.Orchestration;
 
@@ -50,5 +53,46 @@ public static class AgentOfferExtensions
 
         return context?.AgentNames is { Length: > 0 } requestedAgents &&
             requestedAgents.Contains(agent.Name, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Determines whether the model of a request gets an agent as a tool, for code that tells the model to hand work to
+    /// that agent, such as the guidance about uploaded documents. It applies what the tool registry applies: the request
+    /// offers the agent (see <see cref="OffersAgent"/>), the access gate offers it to the caller, and at least one of its
+    /// tools is offered to the caller too. The rules read are those of the agent the application has under the name now,
+    /// so a saved profile that replaces a built-in agent decides with its own.
+    /// </summary>
+    /// <param name="context">The orchestration context of the request.</param>
+    /// <param name="agentName">The name of the agent.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>
+    /// <see langword="true"/> when the model gets the agent; <see langword="false"/> when it does not, or when the context
+    /// carries no services to find the agent with.
+    /// </returns>
+    public static async ValueTask<bool> OffersAgentToCallerAsync(
+        this OrchestrationContext context,
+        string agentName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrEmpty(agentName);
+
+        if (!context.CompletionContext.OffersAgents() ||
+            context.ServiceProvider?.GetService<IAIProfileManager>() is not { } profileManager)
+        {
+            return false;
+        }
+
+        foreach (var agent in await profileManager.GetAsync(AIProfileType.Agent, cancellationToken) ?? [])
+        {
+            if (string.Equals(agent?.Name, agentName, StringComparison.OrdinalIgnoreCase) &&
+                context.CompletionContext.OffersAgent(agent) &&
+                await context.ServiceProvider.IsAIAgentOfferedAsync(agent, cancellationToken))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

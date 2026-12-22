@@ -6,7 +6,6 @@
 @using CrestApps.Core.Blazor.Web.ViewModels
 @using CrestApps.Core.Services
 @inject ISourceCatalogManager<McpConnection> Catalog
-@inject IDataProtectionProvider DataProtectionProvider
 @inject IStoreCommitter StoreCommitter
 @inject NavigationManager Navigation
 @inject TimeProvider TimeProvider
@@ -269,6 +268,7 @@ else
             return;
         }
 
+        SetKeptCredentials(_model, connection);
         Validate(_model, true);
 
         if (_errors.Count > 0)
@@ -276,8 +276,9 @@ else
             return;
         }
 
-        Apply(_model, connection);
-        await Catalog.UpdateAsync(connection);
+        // The connection's own handler applies the form, so a connection that moves to another server, or starts another
+        // program, loses its stored credentials and accepted tools as it does for every other update.
+        await Catalog.UpdateAsync(connection, McpConnectionForm.CreateData(_model));
         await StoreCommitter.CommitAsync();
         Navigation.NavigateTo("/mcp/connections");
     }
@@ -424,112 +425,18 @@ else
         catch (JsonException) { _errors.Add(message); }
     }
 
-    private void Apply(McpConnectionViewModel model, McpConnection connection)
+    // A credential left blank keeps the stored one only while the connection stays on the server it was entered for.
+    private static void SetKeptCredentials(McpConnectionViewModel model, McpConnection connection)
     {
-        connection.DisplayText = model.DisplayText.Trim();
-        connection.Source = model.Source;
+        var stored = connection.GetOrCreate<SseMcpConnectionMetadata>();
+        var keeps = McpConnectionForm.KeepsCredentials(stored, model.Endpoint, model.AuthenticationType, model.OAuth2TokenEndpoint);
 
-        if (model.Source == McpConstants.TransportTypes.Sse)
-        {
-            ApplySse(model, connection);
-        }
-        else
-        {
-            ApplyStdIo(model, connection);
-        }
-    }
-
-    private void ApplySse(McpConnectionViewModel model, McpConnection connection)
-    {
-        var metadata = connection.GetOrCreate<SseMcpConnectionMetadata>();
-        var protector = DataProtectionProvider.CreateProtector(McpConstants.DataProtectionPurpose);
-        var existingApiKey = metadata.ApiKey;
-        var existingBasicPassword = metadata.BasicPassword;
-        var existingOAuth2ClientSecret = metadata.OAuth2ClientSecret;
-        var existingOAuth2PrivateKey = metadata.OAuth2PrivateKey;
-        var existingCertificate = metadata.OAuth2ClientCertificate;
-        var existingCertificatePassword = metadata.OAuth2ClientCertificatePassword;
-        metadata.Endpoint = Uri.TryCreate(model.Endpoint, UriKind.Absolute, out var endpoint) ? endpoint : null;
-        metadata.AuthenticationType = model.AuthenticationType;
-        metadata.ApiKeyHeaderName = null;
-        metadata.ApiKeyPrefix = null;
-        metadata.ApiKey = null;
-        metadata.BasicUsername = null;
-        metadata.BasicPassword = null;
-        metadata.OAuth2TokenEndpoint = null;
-        metadata.OAuth2ClientId = null;
-        metadata.OAuth2ClientSecret = null;
-        metadata.OAuth2Scopes = null;
-        metadata.OAuth2PrivateKey = null;
-        metadata.OAuth2KeyId = null;
-        metadata.OAuth2ClientCertificate = null;
-        metadata.OAuth2ClientCertificatePassword = null;
-        metadata.AdditionalHeaders = null;
-
-        switch (model.AuthenticationType)
-        {
-            case ClientAuthenticationType.ApiKey:
-                metadata.ApiKeyHeaderName = model.ApiKeyHeaderName?.Trim();
-                metadata.ApiKeyPrefix = model.ApiKeyPrefix?.Trim();
-                metadata.ApiKey = ProtectOrReuse(model.ApiKey, existingApiKey, protector);
-
-                break;
-
-            case ClientAuthenticationType.Basic:
-                metadata.BasicUsername = model.BasicUsername?.Trim();
-                metadata.BasicPassword = ProtectOrReuse(model.BasicPassword, existingBasicPassword, protector);
-
-                break;
-
-            case ClientAuthenticationType.OAuth2ClientCredentials:
-                metadata.OAuth2TokenEndpoint = model.OAuth2TokenEndpoint?.Trim();
-                metadata.OAuth2ClientId = model.OAuth2ClientId?.Trim();
-                metadata.OAuth2Scopes = model.OAuth2Scopes?.Trim();
-                metadata.OAuth2ClientSecret = ProtectOrReuse(model.OAuth2ClientSecret, existingOAuth2ClientSecret, protector);
-
-                break;
-
-            case ClientAuthenticationType.OAuth2PrivateKeyJwt:
-                metadata.OAuth2TokenEndpoint = model.OAuth2TokenEndpoint?.Trim();
-                metadata.OAuth2ClientId = model.OAuth2ClientId?.Trim();
-                metadata.OAuth2Scopes = model.OAuth2Scopes?.Trim();
-                metadata.OAuth2KeyId = model.OAuth2KeyId?.Trim();
-                metadata.OAuth2PrivateKey = ProtectOrReuse(model.OAuth2PrivateKey, existingOAuth2PrivateKey, protector);
-
-                break;
-
-            case ClientAuthenticationType.OAuth2Mtls:
-                metadata.OAuth2TokenEndpoint = model.OAuth2TokenEndpoint?.Trim();
-                metadata.OAuth2ClientId = model.OAuth2ClientId?.Trim();
-                metadata.OAuth2Scopes = model.OAuth2Scopes?.Trim();
-                metadata.OAuth2ClientCertificate = ProtectOrReuse(model.OAuth2ClientCertificate, existingCertificate, protector);
-                metadata.OAuth2ClientCertificatePassword = ProtectOrReuse(model.OAuth2ClientCertificatePassword, existingCertificatePassword, protector);
-
-                break;
-
-            case ClientAuthenticationType.CustomHeaders:
-                metadata.AdditionalHeaders = string.IsNullOrWhiteSpace(model.AdditionalHeaders) ? [] : JsonSerializer.Deserialize<Dictionary<string, string>>(model.AdditionalHeaders) ?? [];
-
-                break;
-        }
-
-        connection.Put(metadata);
-    }
-
-    private static void ApplyStdIo(McpConnectionViewModel model, McpConnection connection)
-    {
-        connection.Alter<StdioMcpConnectionMetadata>(metadata =>
-        {
-            metadata.Command = model.Command?.Trim();
-            metadata.Arguments = string.IsNullOrWhiteSpace(model.Arguments) ? [] : JsonSerializer.Deserialize<string[]>(model.Arguments) ?? [];
-            metadata.WorkingDirectory = model.WorkingDirectory?.Trim();
-            metadata.EnvironmentVariables = string.IsNullOrWhiteSpace(model.EnvironmentVariables) ? [] : JsonSerializer.Deserialize<Dictionary<string, string>>(model.EnvironmentVariables) ?? [];
-        });
-    }
-
-    private static string ProtectOrReuse(string newValue, string existingValue, Microsoft.AspNetCore.DataProtection.IDataProtector protector)
-    {
-        return string.IsNullOrWhiteSpace(newValue) ? existingValue : protector.Protect(newValue);
+        model.HasApiKey = keeps && !string.IsNullOrEmpty(stored.ApiKey);
+        model.HasBasicPassword = keeps && !string.IsNullOrEmpty(stored.BasicPassword);
+        model.HasOAuth2ClientSecret = keeps && !string.IsNullOrEmpty(stored.OAuth2ClientSecret);
+        model.HasOAuth2PrivateKey = keeps && !string.IsNullOrEmpty(stored.OAuth2PrivateKey);
+        model.HasOAuth2ClientCertificate = keeps && !string.IsNullOrEmpty(stored.OAuth2ClientCertificate);
+        model.HasOAuth2ClientCertificatePassword = keeps && !string.IsNullOrEmpty(stored.OAuth2ClientCertificatePassword);
     }
 
     private static McpConnectionViewModel ToViewModel(McpConnection connection)
@@ -549,18 +456,13 @@ else
                 model.AuthenticationType = sseMetadata.AuthenticationType;
                 model.ApiKeyHeaderName = sseMetadata.ApiKeyHeaderName;
                 model.ApiKeyPrefix = sseMetadata.ApiKeyPrefix;
-                model.HasApiKey = !string.IsNullOrEmpty(sseMetadata.ApiKey);
                 model.BasicUsername = sseMetadata.BasicUsername;
-                model.HasBasicPassword = !string.IsNullOrEmpty(sseMetadata.BasicPassword);
                 model.OAuth2TokenEndpoint = sseMetadata.OAuth2TokenEndpoint;
                 model.OAuth2ClientId = sseMetadata.OAuth2ClientId;
                 model.OAuth2Scopes = sseMetadata.OAuth2Scopes;
-                model.HasOAuth2ClientSecret = !string.IsNullOrEmpty(sseMetadata.OAuth2ClientSecret);
                 model.OAuth2KeyId = sseMetadata.OAuth2KeyId;
-                model.HasOAuth2PrivateKey = !string.IsNullOrEmpty(sseMetadata.OAuth2PrivateKey);
-                model.HasOAuth2ClientCertificate = !string.IsNullOrEmpty(sseMetadata.OAuth2ClientCertificate);
-                model.HasOAuth2ClientCertificatePassword = !string.IsNullOrEmpty(sseMetadata.OAuth2ClientCertificatePassword);
                 model.AdditionalHeaders = sseMetadata.AdditionalHeaders is not null ? JsonSerializer.Serialize(sseMetadata.AdditionalHeaders, _indentedJsonOptions) : "{}";
+                SetKeptCredentials(model, connection);
             }
         }
         else

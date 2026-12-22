@@ -419,7 +419,7 @@ services.Configure<McpServerOptions>(options =>
 | Property | Effect |
 |----------|--------|
 | `Agents` | An allow-list of agent profile names to expose. Matching is case-insensitive. |
-| `ExposeAllAgents` | When `true`, every described agent is exposed and the allow-list is ignored. |
+| `ExposeAllAgents` | When `true`, every described agent the client may call is exposed, the built-in document agents (open to anyone) included, and the allow-list is ignored. |
 
 :::warning
 Agents are gated by their **own** switch, separate from `ExposeAllTools`. This is deliberate: an agent runs a whole profile — its system message, its tools, its data sources, and the credentials behind them — so a server that had already opted into exposing tools must not start exposing agents merely because it upgraded. The allow-list is a security boundary; an exposed agent is runnable by any client that clears the server's authentication.

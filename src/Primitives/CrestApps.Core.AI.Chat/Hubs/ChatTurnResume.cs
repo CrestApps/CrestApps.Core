@@ -118,6 +118,9 @@ internal static class ChatTurnResume
 
                 var approvalRequest = new ToolApprovalRequestContent(call.ApprovalRequestId ?? call.CallId, functionCall);
 
+                // The completion client compares what the person was asked about with the tools of this run.
+                ToolApprovalRequests.CopyTool(call, approvalRequest);
+
                 if (!approved)
                 {
                     rejectedCallIds.Add(call.CallId);

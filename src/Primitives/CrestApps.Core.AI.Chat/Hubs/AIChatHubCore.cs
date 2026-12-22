@@ -1102,7 +1102,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             // The caller's errors end the run instead of reaching the client separately. A run over HTTP has no
             // clients at all.
             Clients = new AGUIHubCallerClients<TClient>(output is null ? null : Clients, turn);
-            turn.Events.ToolDisplayTextResolver ??= CreateToolDisplayTextResolver(services);
+            turn.Events.ToolDisplayTextResolver ??= CreateToolDisplayTextResolver(services, Logger);
             turn.Events.IsClientToolOffered ??= OfferedClientTools.Contains;
 
             try
@@ -1140,11 +1140,13 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     /// <summary>
     /// Creates what finds the title of a tool call for a run's events: a call to an agent shows the agent's title
     /// (its profile's <see cref="AIProfile.DisplayText"/>), as the agent's approval requests do. The agents are read
-    /// once, at the run's first tool call. A title that cannot be read leaves the tool's name.
+    /// once, at the run's first tool call. Only the agents the caller is offered have a title here: a client may give its
+    /// own tool the name of an agent it may not know of. A title that cannot be read leaves the tool's name.
     /// </summary>
     /// <param name="services">The services of the run.</param>
+    /// <param name="logger">The logger.</param>
     /// <returns>The resolver.</returns>
-    private Func<string, CancellationToken, ValueTask<string>> CreateToolDisplayTextResolver(IServiceProvider services)
+    internal static Func<string, CancellationToken, ValueTask<string>> CreateToolDisplayTextResolver(IServiceProvider services, ILogger logger)
     {
         Dictionary<string, string> agentTitles = null;
 
@@ -1160,7 +1162,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
                     foreach (var agent in agents ?? [])
                     {
-                        if (!string.IsNullOrEmpty(agent?.Name) && !string.IsNullOrWhiteSpace(agent.DisplayText))
+                        if (!string.IsNullOrEmpty(agent?.Name) &&
+                            !string.IsNullOrWhiteSpace(agent.DisplayText) &&
+                            await services.IsAIAgentOfferedAsync(agent, cancellationToken))
                         {
                             agentTitles.TryAdd(agent.Name, agent.DisplayText);
                         }
@@ -1168,7 +1172,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    Logger.LogWarning(ex, "The titles of the agents could not be read; their calls show the agents' names.");
+                    logger.LogWarning(ex, "The titles of the agents could not be read; their calls show the agents' names.");
                 }
             }
 

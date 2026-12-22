@@ -135,6 +135,8 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             return Task.CompletedTask;
         }
 
+        var existingSource = connection.Source;
+
         json.TryUpdateTrimmedStringValue(nameof(McpConnection.DisplayText), value => connection.DisplayText = value);
         json.TryUpdateTrimmedStringValue(nameof(McpConnection.Source), value => connection.Source = value);
         json.TryUpdateTrimmedStringValue(nameof(McpConnection.OwnerId), value => connection.OwnerId = value);
@@ -143,6 +145,13 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         if (json.TryGetDateTimeValue(nameof(McpConnection.CreatedUtc), out var createdUtc))
         {
             connection.CreatedUtc = createdUtc;
+        }
+
+        // Another transport reaches another server, so the tools accepted from the previous one have to be reviewed.
+        if (!string.IsNullOrWhiteSpace(existingSource) &&
+            !string.Equals(existingSource, connection.Source, StringComparison.Ordinal))
+        {
+            RemoveAcceptedTools(connection);
         }
 
         if (string.Equals(connection.Source, McpConstants.TransportTypes.Sse, StringComparison.Ordinal))
@@ -179,7 +188,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
 
         // A stored credential is reused when the data leaves it blank, but only for the server it was entered for: data
         // that moves the connection must not send it, or keep the tools accepted there, to another server.
-        if (!IsSameServer(existingEndpoint, metadata.Endpoint))
+        if (!McpServerAddress.IsSameServer(existingEndpoint, metadata.Endpoint))
         {
             existingApiKey = null;
             existingBasicPassword = null;
@@ -188,7 +197,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             existingCertificate = null;
             existingCertificatePassword = null;
             existingHeaders = null;
-            connection.Properties?.Remove(nameof(McpConnectionToolPins));
+            RemoveAcceptedTools(connection);
         }
 
         if (json.TryGetEnumValue(metadataNode, nameof(SseMcpConnectionMetadata.AuthenticationType), out ClientAuthenticationType authenticationType))
@@ -251,12 +260,7 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
 
         string ForTokenEndpoint(string existingValue)
         {
-            return string.IsNullOrWhiteSpace(existingTokenEndpoint) ||
-                (Uri.TryCreate(existingTokenEndpoint, UriKind.Absolute, out var current) &&
-                Uri.TryCreate(metadata.OAuth2TokenEndpoint, UriKind.Absolute, out var next) &&
-                IsSameServer(current, next))
-                ? existingValue
-                : null;
+            return McpServerAddress.IsSameServer(existingTokenEndpoint, metadata.OAuth2TokenEndpoint) ? existingValue : null;
         }
     }
 
@@ -264,6 +268,13 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
     {
         var metadataNode = GetMetadataNode<StdioMcpConnectionMetadata>(json);
         var metadata = connection.GetOrCreate<StdioMcpConnectionMetadata>();
+        var existing = new StdioMcpConnectionMetadata
+        {
+            Command = metadata.Command,
+            Arguments = metadata.Arguments,
+            WorkingDirectory = metadata.WorkingDirectory,
+            EnvironmentVariables = metadata.EnvironmentVariables,
+        };
 
         json.TryUpdateTrimmedStringValue(metadataNode, nameof(StdioMcpConnectionMetadata.Command), value => metadata.Command = value);
         json.TryUpdateTrimmedStringValue(metadataNode, nameof(StdioMcpConnectionMetadata.WorkingDirectory), value => metadata.WorkingDirectory = value);
@@ -276,6 +287,12 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         if (json.TryGetDictionaryValue(metadataNode, nameof(StdioMcpConnectionMetadata.EnvironmentVariables), out var environmentVariables))
         {
             metadata.EnvironmentVariables = KeepBlankValues(environmentVariables, metadata.EnvironmentVariables);
+        }
+
+        // The tools were accepted from the program the connection started before; those of another one have to be reviewed.
+        if (!string.IsNullOrWhiteSpace(existing.Command) && !existing.StartsSameProgram(metadata))
+        {
+            RemoveAcceptedTools(connection);
         }
 
         connection.Put(metadata);
@@ -400,19 +417,9 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         return json.TryGetTrimmedStringValue(metadataNode, propertyName, out var value) ? value : null;
     }
 
-    private static bool IsSameServer(Uri current, Uri next)
+    private static void RemoveAcceptedTools(McpConnection connection)
     {
-        if (current is null || current == next)
-        {
-            return true;
-        }
-
-        return next is not null &&
-            current.IsAbsoluteUri &&
-            next.IsAbsoluteUri &&
-            string.Equals(current.Scheme, next.Scheme, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(current.IdnHost, next.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-            current.Port == next.Port;
+        connection.Properties?.Remove(nameof(McpConnectionToolPins));
     }
 
     // An export writes only the names of headers and environment variables, because their values may be tokens. A blank
