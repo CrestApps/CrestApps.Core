@@ -1185,7 +1185,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     {
         try
         {
-            var chatSession = await services.GetRequiredService<IAIChatSessionManager>().FindAsync(sessionId);
+            // Not FindAsync: the request is gone with the connection, so its owner check can find no user. The connections
+            // in the group were authorized when they joined it.
+            var chatSession = await services.GetRequiredService<IAIChatSessionManager>().FindByIdAsync(sessionId);
 
             if (chatSession is null)
             {

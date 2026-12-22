@@ -1,6 +1,8 @@
 using System.Security.Claims;
+using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Chat;
+using CrestApps.Core.AI.Chat.AGUI;
 using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Models;
@@ -21,8 +23,11 @@ public sealed class AIChatHubHistoryTests
     private const string SessionId = "session-1";
 
     private readonly Mock<IAIChatHubClient> _client = new();
+    private readonly Mock<IAIChatHubClient> _sessionGroup = new();
     private readonly Mock<IGroupManager> _groups = new();
     private readonly List<AIChatSessionPrompt> _prompts = [];
+
+    private CancellationToken _connectionAborted;
 
     [Fact]
     public async Task LoadRecentMessages_ReturnsTheNewestMessagesAndJoinsTheSession()
@@ -195,6 +200,39 @@ public sealed class AIChatHubHistoryTests
         Assert.Null(await hub.GetToolCallDetails(SessionId, "assistant-1", "call-1"));
     }
 
+    /// <summary>
+    /// A reply that finishes after its page is gone reaches the page that took over, also when the host's owner check
+    /// reads the user from the request, which is gone as well.
+    /// </summary>
+    [Fact]
+    public async Task RunAgent_ConnectionLostBeforeTheReplyIsReady_SendsTheReplyToTheSessionsGroup()
+    {
+        AddTurns(1);
+        using var connection = new CancellationTokenSource();
+        _connectionAborted = connection.Token;
+        var connectionLost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sessionGroup.Setup(client => client.LoadSession(It.IsAny<object>())).Callback<object>(sent.SetResult).Returns(Task.CompletedTask);
+        var hub = CreateHub("owner");
+        hub.HandleRunAsync = async () =>
+        {
+            await connectionLost.Task;
+            _prompts.Add(new AIChatSessionPrompt { ItemId = "late-reply", SessionId = SessionId, Role = ChatRole.Assistant, Content = "answer" });
+        };
+
+        hub.RunAgent(JsonElement.Parse($$"""{ "threadId": "{{SessionId}}", "runId": "run-1", "messages": [], "tools": [], "context": [], "forwardedProps": {} }"""), connection.Token);
+
+        // SignalR cancels the stream and disposes the hub when the connection drops.
+        connection.Cancel();
+        hub.Dispose();
+        connectionLost.SetResult();
+
+        var page = Assert.IsType<AIChatSessionMessagePage>(await sent.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+
+        Assert.Equal(SessionId, page.SessionId);
+        Assert.Equal("late-reply", page.Messages[^1].Id);
+    }
+
     private void AddTurns(int count)
     {
         for (var i = 0; i < count; i++)
@@ -227,7 +265,12 @@ public sealed class AIChatHubHistoryTests
             Documents = [new ChatDocumentInfo { FileName = "file.pdf" }],
         };
         var sessionManager = new Mock<IAIChatSessionManager>();
-        sessionManager.Setup(manager => manager.FindAsync(SessionId, It.IsAny<CancellationToken>())).ReturnsAsync(chatSession);
+        sessionManager.Setup(manager => manager.FindByIdAsync(SessionId, It.IsAny<CancellationToken>())).ReturnsAsync(chatSession);
+
+        // The owner check of a host that reads the user from the request finds nobody once the connection is gone.
+        sessionManager
+            .Setup(manager => manager.FindAsync(SessionId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => _connectionAborted.IsCancellationRequested ? null : chatSession);
         var profileManager = new Mock<IAIProfileManager>();
         profileManager
             .Setup(manager => manager.FindByIdAsync("profile-1", It.IsAny<CancellationToken>()))
@@ -247,8 +290,10 @@ public sealed class AIChatHubHistoryTests
             .BuildServiceProvider();
         var clients = new Mock<IHubCallerClients<IAIChatHubClient>>();
         clients.SetupGet(callers => callers.Caller).Returns(_client.Object);
+        clients.Setup(callers => callers.Group(AIChatHubCore<IAIChatHubClient>.GetSessionGroupName(SessionId))).Returns(_sessionGroup.Object);
         var context = new Mock<HubCallerContext>();
         context.SetupGet(caller => caller.ConnectionId).Returns("connection");
+        context.SetupGet(caller => caller.ConnectionAborted).Returns(_connectionAborted);
         context.SetupGet(caller => caller.User).Returns(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId)], "Test")));
 
         return new TestHub(services)
@@ -271,6 +316,13 @@ public sealed class AIChatHubHistoryTests
         }
 
         public bool HidesToolCalls { get; set; }
+
+        public Func<Task> HandleRunAsync { get; set; }
+
+        protected override Task HandleRunAgentAsync(AGUIChatTurn turn, IServiceProvider services, CancellationToken cancellationToken)
+        {
+            return HandleRunAsync();
+        }
 
         protected override AIChatResponseMessageDetailed CreateSessionMessage(AIChatSessionPrompt prompt)
         {
