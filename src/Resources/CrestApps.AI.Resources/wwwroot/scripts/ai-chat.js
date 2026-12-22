@@ -60,6 +60,9 @@
 			aguiWaitingLabel: "Waiting for your answer",
 			aguiRunningLabel: "Running",
 			aguiSkippedLabel: "Skipped",
+			aguiStoppedLabel: "Stopped",
+			stoppedLabel: "You stopped this answer.",
+			queueLabels: {},
 			aguiKeepGoingPrompt: "I opened {0} pages in a row. Should I keep going?",
 			aguiKeepGoingLabel: "Keep going",
 			aguiCurrentPageLabel: "Current page",
@@ -114,6 +117,7 @@
                                 <span v-else>{{ citation.label }}</span>
                             </li>
                         </ol>
+                        <div v-if="message.isStopped" class="ai-chat-message-stopped"><i class="fa-solid fa-circle-stop" aria-hidden="true"></i> {{ stoppedLabel }}</div>
                         <span class="message-buttons-container" v-if="!isIndicator(message)">
                             <template v-if="metricsEnabled && message.role === 'assistant'">
                                 <span class="ai-chat-message-assistant-feedback" :data-message-id="message.id">
@@ -376,7 +380,8 @@
 			"awaitingApproval",
 			"approved",
 			"rejected",
-			"awaitingClient"
+			"awaitingClient",
+			"stopped"
 		];
 		function escapeHtmlText(text) {
 			return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -487,6 +492,9 @@
 				} else if (status === "skipped") {
 					icon = "fa-solid fa-minus";
 					state = defaultConfig.aguiSkippedLabel;
+				} else if (status === "stopped") {
+					icon = "fa-solid fa-circle-stop";
+					state = defaultConfig.aguiStoppedLabel;
 				} else if (status === "awaitingApproval") {
 					icon = "fa-solid fa-hand";
 					state = defaultConfig.aguiWaitingLabel;
@@ -816,6 +824,7 @@
 						thumbsDownTitle: config.thumbsDownTitle,
 						copyTitle: config.copyTitle,
 						copiedTitle: config.copiedTitle,
+						stoppedLabel: config.stoppedLabel,
 						isRecording: false,
 						mediaRecorder: null,
 						preRecordingPrompt: "",
@@ -1209,6 +1218,7 @@
 						this.connection.on("ReceiveError", (error) => {
 							console.error("SignalR Error: ", error);
 							if (this.isRecording) this.stopRecording();
+							if (this.stream && this.streamedAnswer) this.streamedAnswer.hasFailed = true;
 							this.rejectPendingSessionRequest(error);
 							this.hideTypingIndicator();
 							if (widgetBehavior && typeof widgetBehavior.handleReceiveError === "function") widgetBehavior.handleReceiveError(this, error, config);
@@ -1816,21 +1826,122 @@
 					isIndicator(message) {
 						return message.role === "indicator";
 					},
-					sendMessage() {
+					queueInput() {
+						const text = this.prompt.trim();
+						if (!text || !this.applyOrchestratorAvailability()) return;
+						this.stopRecording();
+						this._audioInputSent = true;
+						this.clearInput();
+						this.messageQueue.add(text);
+					},
+					clearInput() {
+						this.inputElement.value = "";
+						this.prompt = "";
+						this.messageQueue?.runChanged();
+					},
+					canSendQueuedMessage() {
+						const last = this.messages[this.messages.length - 1];
+						return !this.isConversationMode && !this.isNavigatingAway && !this.isRunContinuing(this.getSessionId()) && !(last && (last.continuesOnNextPage || last.pagesOpenedInARow || (last.toolCalls || []).some((call) => call.status === "awaitingApproval" || call.status === "awaitingClient")));
+					},
+					canSendClickedMessage() {
+						const last = this.messages[this.messages.length - 1];
+						return !this.isConversationMode && !this.isNavigatingAway && !this.isRunContinuing(this.getSessionId()) && !(last && last.continuesOnNextPage);
+					},
+					isRunContinuing(sessionId) {
+						const marker = readContinueRunMarker();
+						return !!marker && !!sessionId && marker.sessionId === sessionId && Date.now() - marker.at <= CONTINUE_RUN_MAX_WAIT_MS;
+					},
+					attachMessageQueue() {
+						if (this.singleResponseMode || !window.CoreAIChatQueue) return;
+						this.messageQueue = window.CoreAIChatQueue.attach({
+							inputElement: this.inputElement,
+							buttonElement: this.buttonElement,
+							labels: config.queueLabels,
+							isBusy: () => this.isAnswering(),
+							canInterrupt: () => !!this.stream && !!this.getSessionId(),
+							canSendNext: () => this.canSendQueuedMessage(),
+							resumesOnLoad: (sessionId) => this.isRunContinuing(sessionId),
+							interrupt: () => this.stopAnswer(),
+							send: (text) => this.sendMessage(text),
+							queueInput: () => this.queueInput(),
+							canSteer: () => !!this.stream && !!this.aguiRun && this.aguiRun.isInToolWork && !!this.getSessionId(),
+							steer: (id, text) => this.connection.invoke("SteerRun", this.getSessionId(), id, text),
+							withdraw: (id) => this.withdrawSteer(id),
+							showApplied: (text) => this.addMessage({
+								role: "user",
+								content: text
+							}),
+							canSendAtOnce: () => this.canSendClickedMessage(),
+							settled: () => this.continueWaitingRun()
+						});
+					},
+					async withdrawSteer(id) {
+						if (!await this.ensureConnectionStarted()) throw new Error("The chat is not connected.");
+						return await this.connection.invoke("WithdrawSteer", this.getSessionId(), id);
+					},
+					applySteeredMessages(run, messages) {
+						if (run.message) {
+							this.processReferences(run.references, run.messageIndex);
+							run.message.isStreaming = false;
+							this.joinAnsweredCalls(run.message);
+						}
+						this.hideTypingIndicator();
+						for (const message of messages) {
+							this.messageQueue?.steerApplied(message.steerId);
+							this.addMessage({
+								id: message.messageId,
+								role: "user",
+								content: message.content
+							});
+						}
+						run.message = null;
+						run.messageIndex = -1;
+						run.content = "";
+						run.textMessageId = null;
+						run.assistantMessageId = null;
+						this.showTypingIndicator();
+					},
+					sendMessage(queuedText) {
 						if (!this.applyOrchestratorAvailability()) return;
-						let trimmedPrompt = this.prompt.trim();
+						const isQueued = typeof queuedText === "string";
+						let trimmedPrompt = (isQueued ? queuedText : this.prompt).trim();
 						if (!trimmedPrompt) return;
 						this.forceStopActiveVoice();
-						if (this.isRecording) this.stopRecording();
-						this._audioInputSent = true;
+						if (!isQueued) {
+							if (this.isRecording) this.stopRecording();
+							this._audioInputSent = true;
+							this.messageQueue?.resume();
+						}
 						if (this.singleResponseMode) this.messages.splice(0, this.messages.length);
 						this.addMessage({
 							role: "user",
 							content: trimmedPrompt
 						});
 						this.streamMessage(this.getProfileId(), trimmedPrompt, null);
-						this.inputElement.value = "";
-						this.prompt = "";
+						if (!isQueued) this.clearInput();
+					},
+					stopAnswer() {
+						this.stream.dispose();
+						this.stream = null;
+						const run = this.aguiRun;
+						if (run) {
+							run.finished = true;
+							this.aguiRun = null;
+						}
+						this.streamingFinished();
+						this.hideTypingIndicator();
+						const last = run ? run.message : this.messages[this.messages.length - 1];
+						if (!last || last.role !== "assistant") return;
+						if (!last.content && !(last.toolCalls && last.toolCalls.length)) {
+							this.messages.pop();
+							return;
+						}
+						last.isStreaming = false;
+						last.isStopped = true;
+						for (const call of last.toolCalls || []) if (call.status !== "completed" && call.status !== "rejected") call.status = "stopped";
+						this.joinAnsweredCalls(last);
+						last.rawContent = last.rawContent ?? last.content ?? "";
+						updateMessagePresentation(last, run ? run.references : last.references);
 					},
 					startRecording() {
 						if (this.isRecording || !this.connection) return;
@@ -1989,6 +2100,7 @@
 						var currentSessionId = this.getSessionId();
 						var openStream = () => {
 							answer.isStarting = false;
+							this.messageQueue?.runChanged();
 							this.stream = this.connection.stream("SendMessage", profileId, trimmedPrompt, currentSessionId, sessionProfileId).subscribe({
 								next: (chunk) => {
 									let message = this.messages[answer.index];
@@ -2009,6 +2121,7 @@
 										message = newMessage;
 									}
 									if (chunk.title && (!message.title || message.title !== chunk.title)) message.title = chunk.title;
+									if (chunk.isError) answer.hasFailed = true;
 									if (chunk.references && typeof chunk.references === "object" && Object.keys(chunk.references).length) for (const [key, value] of Object.entries(chunk.references)) references[key] = normalizeReference(value) ?? {};
 									if (chunk.content) {
 										if (chunk.responseId && lastResponseId && chunk.responseId !== lastResponseId) content += "\n\n";
@@ -2032,6 +2145,7 @@
 									if (this.isConversationMode && this.textToSpeechEnabled && msg && msg.content) this.synthesizeSpeech(msg.content);
 									this.stream?.dispose();
 									this.stream = null;
+									this.messageQueue?.runEnded(answer.hasFailed);
 								},
 								error: (err) => {
 									this.processReferences(references, answer.index);
@@ -2042,6 +2156,7 @@
 									if (!this.isNavigatingAway) this.addMessage(this.getServiceDownMessage());
 									this.stream?.dispose();
 									this.stream = null;
+									this.messageQueue?.runEnded(true);
 									console.error("Stream error:", err);
 								}
 							});
@@ -2148,15 +2263,17 @@
 						});
 					},
 					handleAGUIEvent(run, evt) {
-						if (!evt || typeof evt.type !== "string") return;
+						if (!evt || typeof evt.type !== "string" || run.finished) return;
 						switch (evt.type) {
 							case "RUN_STARTED":
 								if (evt.threadId && evt.threadId !== run.threadId && evt.threadId !== this.getSessionId()) this.initializeSession(evt.threadId, true);
+								this.messageQueue?.runChanged();
 								break;
 							case "CUSTOM":
 								this.handleAGUICustomEvent(run, evt.name, evt.value || {});
 								break;
 							case "TEXT_MESSAGE_START":
+								run.isInToolWork = false;
 								this.ensureAGUIMessage(run, evt.messageId);
 								if (run.textMessageId && run.textMessageId !== evt.messageId && run.content) run.content += "\n\n";
 								run.textMessageId = evt.messageId;
@@ -2173,6 +2290,7 @@
 								break;
 							}
 							case "TOOL_CALL_START": {
+								run.isInToolWork = true;
 								const message = this.ensureAGUIMessage(run, evt.parentMessageId);
 								const call = {
 									id: evt.toolCallId,
@@ -2201,6 +2319,7 @@
 								this.refreshAGUIMessage(run);
 								break;
 							case "TOOL_CALL_RESULT": {
+								run.isInToolWork = true;
 								const call = run.toolCalls[evt.toolCallId];
 								if (call) {
 									call.result = typeof evt.content === "string" ? evt.content : JSON.stringify(evt.content ?? "");
@@ -2240,6 +2359,7 @@
 							}
 							case "RUN_ERROR":
 								run.error = evt.message || "";
+								run.hasFailed = true;
 								this.hideTypingIndicator();
 								if (evt.code === "session_start_rejected") this.rejectPendingSessionRequest(evt.message);
 								if (!this.isNavigatingAway) this.addMessage(this.getErrorMessage(evt.message));
@@ -2268,6 +2388,15 @@
 								}
 								break;
 							}
+							case "crestapps.steer_applied":
+								this.applySteeredMessages(run, value.messages || []);
+								break;
+							case "crestapps.steer_not_applied":
+								for (const steerId of value.steerIds || []) this.messageQueue?.steerNotApplied(steerId);
+								break;
+							case "crestapps.turn_failed":
+								run.hasFailed = true;
+								break;
 							case "crestapps.continues_on_next_page":
 								this.ensureAGUIMessage(run, value.messageId).continuesOnNextPage = true;
 								break;
@@ -2301,6 +2430,7 @@
 						this.stream?.dispose();
 						this.stream = null;
 						if (this.aguiRun === run) this.aguiRun = null;
+						this.messageQueue?.runEnded(run.hasFailed);
 						if (run.message && run.message.continuesOnNextPage) setTimeout(() => this.continueRunWhenPageStays(run.message.id, false), PAGE_STAYS_AFTER_MS);
 					},
 					continueRunWhenPageStays(messageId, hasWaited) {
@@ -2343,12 +2473,14 @@
 							pagesInARow: 0,
 							finished: false,
 							error: null,
-							isStarting: true
+							isStarting: true,
+							isInToolWork: !!(resume && resume.length)
 						};
 						this.aguiRun = run;
 						const openStream = () => {
 							run.isStarting = false;
 							run.threadId = this.getSessionId() || "";
+							this.messageQueue?.runChanged();
 							const input = {
 								threadId: run.threadId,
 								runId: newAGUIId(),
@@ -2384,6 +2516,7 @@
 										this.streamMessage(profileId, prompt, sessionProfileId);
 										return;
 									}
+									run.hasFailed = true;
 									this.finishAGUIRun(run);
 									if (!this.isNavigatingAway) this.addMessage(this.getServiceDownMessage());
 									console.error("Stream error:", err);
@@ -2479,6 +2612,16 @@
 							else writeContinueRunMarker(null);
 							return;
 						}
+						if (this.messageQueue?.isSettling()) {
+							this.waitingContinuation = data;
+							return;
+						}
+						if (this.messageQueue?.hasNext()) {
+							writeContinueRunMarker(null);
+							last.continuesOnNextPage = false;
+							this.messageQueue.sendNextSoon();
+							return;
+						}
 						if (marker.depth > MAX_CONTINUE_RUN_DEPTH) {
 							this.askToKeepGoing(marker.depth);
 							return;
@@ -2491,6 +2634,11 @@
 						if (this.stream) return;
 						last.continuesOnNextPage = false;
 						this.streamAGUIRun(this.getProfileId(), null, null, null, { continueRun: true });
+					},
+					continueWaitingRun() {
+						const data = this.waitingContinuation;
+						this.waitingContinuation = null;
+						if (data) this.continueRunOnThisPage(data);
 					},
 					getServiceDownMessage() {
 						return {
@@ -2522,14 +2670,21 @@
 					streamingStarted() {
 						var stopIcon = this.buttonElement.getAttribute("data-stop-icon");
 						if (stopIcon) this.buttonElement.replaceChildren(DOMPurify.sanitize(stopIcon, { RETURN_DOM_FRAGMENT: true }));
-						if (this.inputElement) this.inputElement.setAttribute("disabled", "disabled");
+						if (this.messageQueue) {
+							this.buttonElement.removeAttribute("disabled");
+							this.messageQueue.runChanged();
+						} else if (this.inputElement) this.inputElement.setAttribute("disabled", "disabled");
 					},
 					streamingFinished() {
 						var startIcon = this.buttonElement.getAttribute("data-start-icon");
 						if (startIcon) this.buttonElement.replaceChildren(DOMPurify.sanitize(startIcon, { RETURN_DOM_FRAGMENT: true }));
 						if (this.inputElement) {
 							this.inputElement.removeAttribute("disabled");
-							this.inputElement.focus();
+							if (!this.messageQueue || [
+								null,
+								document.body,
+								this.buttonElement
+							].includes(document.activeElement)) this.inputElement.focus();
 						}
 						if (this.chatContainer) {
 							var icons = this.chatContainer.querySelectorAll(".ai-streaming-icon");
@@ -2997,6 +3152,7 @@
 						this.stopRecording();
 						this.rejectPendingSessionRequest("Session was reset.");
 						this.setSessionId("");
+						this.messageQueue?.setConversation("");
 						this.isSessionStarted = false;
 						this.sessionRating = null;
 						this.resetHistory(true);
@@ -3068,6 +3224,8 @@
 						}
 						this.inputElement.setAttribute("data-webmcp-ignore", "");
 						this.applyOrchestratorAvailability();
+						this.attachMessageQueue();
+						this.messageQueue?.setConversation(this.getSessionId());
 						this.chatContainer.addEventListener("click", (event) => {
 							const clearButton = event.target && event.target.closest ? event.target.closest("[data-agui-clear-highlights]") : null;
 							if (clearButton && this.chatContainer.contains(clearButton)) {
@@ -3121,30 +3279,25 @@
 							this.autoScroll = atBottom;
 						});
 						this.inputElement.addEventListener("keydown", (event) => {
-							if (this.stream != null) return;
+							if (this.stream != null && !this.messageQueue) return;
 							if (event.key === "Enter" && !event.shiftKey) {
 								event.preventDefault();
-								this.buttonElement.click();
+								if (this.messageQueue && this.isAnswering()) this.queueInput();
+								else this.buttonElement.click();
 							}
 						});
 						this.inputElement.addEventListener("input", (e) => {
 							this.handleUserInput(e);
-							if (e.target.value.trim()) this.buttonElement.removeAttribute("disabled");
+							if (e.target.value.trim() || this.messageQueue && this.isAnswering()) this.buttonElement.removeAttribute("disabled");
 							else this.buttonElement.setAttribute("disabled", true);
 						});
 						this.buttonElement.addEventListener("click", () => {
 							if (this.stream != null) {
-								this.stream.dispose();
-								this.stream = null;
-								this.streamingFinished();
-								this.hideTypingIndicator();
-								if (this.messages.length > 0) {
-									const lastMsg = this.messages[this.messages.length - 1];
-									if (lastMsg.role === "assistant" && !lastMsg.content) this.messages.pop();
-									else if (lastMsg.isStreaming) lastMsg.isStreaming = false;
-								}
+								this.stopAnswer();
+								this.messageQueue?.pause();
 								return;
 							}
+							if (this.messageQueue && this.isAnswering()) return;
 							this.sendMessage();
 						});
 						const promptGenerators = document.getElementsByClassName("profile-generated-prompt");
@@ -3232,6 +3385,7 @@
 						}
 						this.fireEvent(new CustomEvent("initializingSessionCoreAIChat", { detail: { sessionId } }));
 						this.setSessionId(sessionId);
+						this.messageQueue?.setConversation(sessionId);
 						this.isSessionStarted = true;
 						this.resolvePendingSessionRequest(sessionId);
 						if (widgetBehavior && typeof widgetBehavior.onSessionInitialized === "function") widgetBehavior.onSessionInitialized(this, sessionId, config);
@@ -3346,6 +3500,7 @@
 					isConversationMode(active) {
 						if (this.micButton) this.micButton.style.display = active ? "none" : this.speechToTextEnabled ? "" : "none";
 						if (!this.realtimeEnabled) this.setVoiceSessionLive(active);
+						if (!active) this.messageQueue?.sendNextSoon();
 					}
 				},
 				mounted() {

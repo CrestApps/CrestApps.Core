@@ -21,6 +21,7 @@
 @using CrestApps.Core.Services
 @using CrestApps.Core.Templates.Services
 @using Microsoft.Extensions.Options
+@using ChatRole = Microsoft.Extensions.AI.ChatRole
 @inject ICatalogManager<ChatInteraction> ChatInteractionManager
 @inject IChatInteractionPromptStore PromptStore
 @inject ICatalog<AIDeployment> DeploymentCatalog
@@ -773,7 +774,9 @@ else
 
         await PopulateChatDropdownsAsync(_model, settings);
 
+        // The part of an answer before a message that joined it can have only called tools: it has nothing to show.
         _messages = (await PromptStore.GetPromptsAsync(Id))
+            .Where(x => x.Role != ChatRole.Assistant || x.IsStopped || !string.IsNullOrEmpty(x.Text))
             .Select(x => new ChatMessageViewModel
             {
                 Id = x.ItemId,
@@ -781,12 +784,13 @@ else
                 Content = x.Text,
                 CreatedUtc = x.CreatedUtc,
                 References = x.References,
+                IsStopped = x.IsStopped,
             })
             .ToList();
 
         var messages = _messages
             .OrderBy(m => m.CreatedUtc)
-            .Select(m => new { role = m.Role, content = m.Content, id = m.Id, references = m.References })
+            .Select(m => new { role = m.Role, content = m.Content, id = m.Id, references = m.References, isStopped = m.IsStopped })
             .ToArray();
 
         _chatInteractionSettingsConfigJson = JsonSerializer.Serialize(new
@@ -1055,6 +1059,8 @@ else
         public DateTimeOffset? CreatedUtc { get; set; }
 
         public object References { get; set; }
+
+        public bool IsStopped { get; set; }
     }
 }
 

@@ -103,6 +103,12 @@ window.coreAIChatManager = function () {
         aguiRunningLabel: 'Running',
         // A call that never ran, because a call before it opened another page.
         aguiSkippedLabel: 'Skipped',
+        // A call that had no result when the user stopped the answer.
+        aguiStoppedLabel: 'Stopped',
+        // Shown under an answer the user stopped before it was complete.
+        stoppedLabel: 'You stopped this answer.',
+        // Texts of the queue of messages sent while the AI is still answering, by the names in chat-queue.js.
+        queueLabels: {},
         // Asked when the agent opened as many pages in a row as it may; {0} is how many it opened.
         aguiKeepGoingPrompt: 'I opened {0} pages in a row. Should I keep going?',
         aguiKeepGoingLabel: 'Keep going',
@@ -162,6 +168,7 @@ window.coreAIChatManager = function () {
                                 <span v-else>{{ citation.label }}</span>
                             </li>
                         </ol>
+                        <div v-if="message.isStopped" class="ai-chat-message-stopped"><i class="fa-solid fa-circle-stop" aria-hidden="true"></i> {{ stoppedLabel }}</div>
                         <span class="message-buttons-container" v-if="!isIndicator(message)">
                             <template v-if="metricsEnabled && message.role === 'assistant'">
                                 <span class="ai-chat-message-assistant-feedback" :data-message-id="message.id">
@@ -540,7 +547,7 @@ window.coreAIChatManager = function () {
     const aguiFieldTools = ['page_highlight_field', 'page_set_form_field', 'page_set_live_field'];
 
     // The order of ChatTurnToolCallStatus on the server, for tool calls loaded with a session.
-    const aguiToolCallStatuses = ['requested', 'completed', 'awaitingApproval', 'approved', 'rejected', 'awaitingClient'];
+    const aguiToolCallStatuses = ['requested', 'completed', 'awaitingApproval', 'approved', 'rejected', 'awaitingClient', 'stopped'];
 
     function escapeHtmlText(text) {
         return String(text ?? '')
@@ -773,6 +780,9 @@ window.coreAIChatManager = function () {
             } else if (status === 'skipped') {
                 icon = 'fa-solid fa-minus';
                 state = defaultConfig.aguiSkippedLabel;
+            } else if (status === 'stopped') {
+                icon = 'fa-solid fa-circle-stop';
+                state = defaultConfig.aguiStoppedLabel;
             } else if (status === 'awaitingApproval') {
                 icon = 'fa-solid fa-hand';
                 state = defaultConfig.aguiWaitingLabel;
@@ -1386,6 +1396,7 @@ window.coreAIChatManager = function () {
                     thumbsDownTitle: config.thumbsDownTitle,
                     copyTitle: config.copyTitle,
                     copiedTitle: config.copiedTitle,
+                    stoppedLabel: config.stoppedLabel,
                     isRecording: false,
                     mediaRecorder: null,
                     preRecordingPrompt: '',
@@ -1927,6 +1938,11 @@ window.coreAIChatManager = function () {
 
                         if (this.isRecording) {
                             this.stopRecording();
+                        }
+
+                        // The text-only stream ends without an error of its own after this.
+                        if (this.stream && this.streamedAnswer) {
+                            this.streamedAnswer.hasFailed = true;
                         }
 
                         // A server-side error (for example a session-start rate-limit rejection) ends the
@@ -2874,12 +2890,117 @@ window.coreAIChatManager = function () {
                 isIndicator(message) {
                     return message.role === 'indicator';
                 },
-                sendMessage() {
+                // Adds what is in the message box to the queue, which sends it once the answer that is being written ends.
+                queueInput() {
+                    const text = this.prompt.trim();
+
+                    if (!text || !this.applyOrchestratorAvailability()) {
+                        return;
+                    }
+
+                    // As when it is sent: the message is what the user dictated so far.
+                    this.stopRecording();
+                    this._audioInputSent = true;
+                    this.clearInput();
+                    this.messageQueue.add(text);
+                },
+                clearInput() {
+                    this.inputElement.value = '';
+                    this.prompt = '';
+                    this.messageQueue?.runChanged();
+                },
+                // Whether the queue may send its next message by itself. An answer that waits for the user, or that goes on
+                // in the page it opens, is not over, and a voice session is not interrupted.
+                canSendQueuedMessage() {
+                    const last = this.messages[this.messages.length - 1];
+
+                    return !this.isConversationMode &&
+                        !this.isNavigatingAway &&
+                        !this.isRunContinuing(this.getSessionId()) &&
+                        !(last && (last.continuesOnNextPage || last.pagesOpenedInARow ||
+                            (last.toolCalls || []).some(call => call.status === 'awaitingApproval' || call.status === 'awaitingClient')));
+                },
+                // Whether a message the user clicked may go, once no answer is being written. An answer that waits for the
+                // user does not hold it up: they chose to say something else.
+                canSendClickedMessage() {
+                    const last = this.messages[this.messages.length - 1];
+
+                    return !this.isConversationMode &&
+                        !this.isNavigatingAway &&
+                        !this.isRunContinuing(this.getSessionId()) &&
+                        !(last && last.continuesOnNextPage);
+                },
+                // Whether a page the agent opened is about to go on with the session's answer.
+                isRunContinuing(sessionId) {
+                    const marker = readContinueRunMarker();
+
+                    return !!marker && !!sessionId && marker.sessionId === sessionId && Date.now() - marker.at <= CONTINUE_RUN_MAX_WAIT_MS;
+                },
+                attachMessageQueue() {
+                    // A chat that shows one answer at a time has no use for a queue, and a host can leave the script out.
+                    // Both take one message at a time then.
+                    if (this.singleResponseMode || !window.CoreAIChatQueue) {
+                        return;
+                    }
+
+                    this.messageQueue = window.CoreAIChatQueue.attach({
+                        inputElement: this.inputElement,
+                        buttonElement: this.buttonElement,
+                        labels: config.queueLabels,
+                        isBusy: () => this.isAnswering(),
+                        canInterrupt: () => !!this.stream && !!this.getSessionId(),
+                        canSendNext: () => this.canSendQueuedMessage(),
+                        resumesOnLoad: sessionId => this.isRunContinuing(sessionId),
+                        interrupt: () => this.stopAnswer(),
+                        send: text => this.sendMessage(text),
+                        queueInput: () => this.queueInput(),
+                        // The assistant takes a message between two steps of its tool work, not while it writes.
+                        canSteer: () => !!this.stream && !!this.aguiRun && this.aguiRun.isInToolWork && !!this.getSessionId(),
+                        steer: (id, text) => this.connection.invoke('SteerRun', this.getSessionId(), id, text),
+                        withdraw: id => this.withdrawSteer(id),
+                        showApplied: text => this.addMessage({ role: 'user', content: text }),
+                        canSendAtOnce: () => this.canSendClickedMessage(),
+                        settled: () => this.continueWaitingRun(),
+                    });
+                },
+                async withdrawSteer(id) {
+                    // The chat asks as its page loads, before it is connected.
+                    if (!await this.ensureConnectionStarted()) {
+                        throw new Error('The chat is not connected.');
+                    }
+
+                    return await this.connection.invoke('WithdrawSteer', this.getSessionId(), id);
+                },
+                // Shows the messages that joined the answer where they did. The rest of the answer is a new message.
+                applySteeredMessages(run, messages) {
+                    if (run.message) {
+                        this.processReferences(run.references, run.messageIndex);
+                        run.message.isStreaming = false;
+                        this.joinAnsweredCalls(run.message);
+                    }
+
+                    this.hideTypingIndicator();
+
+                    for (const message of messages) {
+                        this.messageQueue?.steerApplied(message.steerId);
+                        this.addMessage({ id: message.messageId, role: 'user', content: message.content });
+                    }
+
+                    run.message = null;
+                    run.messageIndex = -1;
+                    run.content = '';
+                    run.textMessageId = null;
+                    run.assistantMessageId = null;
+                    this.showTypingIndicator();
+                },
+                // Sends what is in the message box, or a message of the queue, which leaves the message box as it is.
+                sendMessage(queuedText) {
                     if (!this.applyOrchestratorAvailability()) {
                         return;
                     }
 
-                    let trimmedPrompt = this.prompt.trim();
+                    const isQueued = typeof queuedText === 'string';
+                    let trimmedPrompt = (isQueued ? queuedText : this.prompt).trim();
 
                     if (!trimmedPrompt) {
                         return;
@@ -2890,13 +3011,16 @@ window.coreAIChatManager = function () {
                     // the typed message simply continues the same thread.
                     this.forceStopActiveVoice();
 
-                    // Stop any active recording before sending.
-                    if (this.isRecording) {
-                        this.stopRecording();
-                    }
+                    if (!isQueued) {
+                        // Stop any active recording before sending.
+                        if (this.isRecording) {
+                            this.stopRecording();
+                        }
 
-                    // Prevent stale ReceiveTranscript events from repopulating the prompt.
-                    this._audioInputSent = true;
+                        // Prevent stale ReceiveTranscript events from repopulating the prompt.
+                        this._audioInputSent = true;
+                        this.messageQueue?.resume();
+                    }
 
                     // In single-response mode, clear all previous messages.
                     if (this.singleResponseMode) {
@@ -2909,8 +3033,53 @@ window.coreAIChatManager = function () {
                     });
 
                     this.streamMessage(this.getProfileId(), trimmedPrompt, null);
-                    this.inputElement.value = '';
-                    this.prompt = '';
+
+                    if (!isQueued) {
+                        this.clearInput();
+                    }
+                },
+                // Stops the answer that is being written. The server saves what it had, marked as stopped.
+                stopAnswer() {
+                    this.stream.dispose();
+                    this.stream = null;
+
+                    const run = this.aguiRun;
+
+                    if (run) {
+                        // Nothing that still arrives belongs to the answer.
+                        run.finished = true;
+                        this.aguiRun = null;
+                    }
+
+                    this.streamingFinished();
+                    this.hideTypingIndicator();
+
+                    // A run that wrote nothing yet has no message of its own: the last one can be an earlier answer.
+                    const last = run ? run.message : this.messages[this.messages.length - 1];
+
+                    if (!last || last.role !== 'assistant') {
+                        return;
+                    }
+
+                    if (!last.content && !(last.toolCalls && last.toolCalls.length)) {
+                        this.messages.pop();
+
+                        return;
+                    }
+
+                    last.isStreaming = false;
+                    last.isStopped = true;
+
+                    for (const call of last.toolCalls || []) {
+                        if (call.status !== 'completed' && call.status !== 'rejected') {
+                            call.status = 'stopped';
+                        }
+                    }
+
+                    // The card of a call the user allowed is in the message that asked, and must not go on running.
+                    this.joinAnsweredCalls(last);
+                    last.rawContent = last.rawContent ?? last.content ?? '';
+                    updateMessagePresentation(last, run ? run.references : last.references);
                 },
                 startRecording() {
                     if (this.isRecording || !this.connection) {
@@ -3080,6 +3249,7 @@ window.coreAIChatManager = function () {
 
                     var openStream = () => {
                         answer.isStarting = false;
+                        this.messageQueue?.runChanged();
                         this.stream = this.connection.stream("SendMessage", profileId, trimmedPrompt, currentSessionId, sessionProfileId)
                             .subscribe({
                                 next: (chunk) => {
@@ -3111,6 +3281,10 @@ window.coreAIChatManager = function () {
 
                                     if (chunk.title && (!message.title || message.title !== chunk.title)) {
                                         message.title = chunk.title;
+                                    }
+
+                                    if (chunk.isError) {
+                                        answer.hasFailed = true;
                                     }
 
                                     if (chunk.references && typeof chunk.references === "object" && Object.keys(chunk.references).length) {
@@ -3167,6 +3341,7 @@ window.coreAIChatManager = function () {
 
                                     this.stream?.dispose();
                                     this.stream = null;
+                                    this.messageQueue?.runEnded(answer.hasFailed);
                                 },
                                 error: (err) => {
                                     this.processReferences(references, answer.index);
@@ -3185,6 +3360,7 @@ window.coreAIChatManager = function () {
 
                                     this.stream?.dispose();
                                     this.stream = null;
+                                    this.messageQueue?.runEnded(true);
 
                                     console.error("Stream error:", err);
                                 }
@@ -3343,7 +3519,7 @@ window.coreAIChatManager = function () {
                     });
                 },
                 handleAGUIEvent(run, evt) {
-                    if (!evt || typeof evt.type !== 'string') {
+                    if (!evt || typeof evt.type !== 'string' || run.finished) {
                         return;
                     }
 
@@ -3355,6 +3531,7 @@ window.coreAIChatManager = function () {
                                 this.initializeSession(evt.threadId, true);
                             }
 
+                            this.messageQueue?.runChanged();
                             break;
 
                         case 'CUSTOM':
@@ -3362,6 +3539,7 @@ window.coreAIChatManager = function () {
                             break;
 
                         case 'TEXT_MESSAGE_START': {
+                            run.isInToolWork = false;
                             this.ensureAGUIMessage(run, evt.messageId);
 
                             // Text written again after a tool call is a new text message of the same answer.
@@ -3388,6 +3566,8 @@ window.coreAIChatManager = function () {
                         }
 
                         case 'TOOL_CALL_START': {
+                            run.isInToolWork = true;
+
                             const message = this.ensureAGUIMessage(run, evt.parentMessageId);
                             const call = { id: evt.toolCallId, name: evt.toolCallName, displayText: '', arguments: '', result: '', status: 'requested', interruptId: null, agentName: '', agentDisplayText: '' };
 
@@ -3419,6 +3599,8 @@ window.coreAIChatManager = function () {
                             break;
 
                         case 'TOOL_CALL_RESULT': {
+                            run.isInToolWork = true;
+
                             const call = run.toolCalls[evt.toolCallId];
 
                             if (call) {
@@ -3474,6 +3656,7 @@ window.coreAIChatManager = function () {
 
                         case 'RUN_ERROR':
                             run.error = evt.message || '';
+                            run.hasFailed = true;
                             this.hideTypingIndicator();
 
                             if (evt.code === 'session_start_rejected') {
@@ -3521,6 +3704,21 @@ window.coreAIChatManager = function () {
 
                             break;
                         }
+
+                        case 'crestapps.steer_applied':
+                            this.applySteeredMessages(run, value.messages || []);
+                            break;
+
+                        case 'crestapps.steer_not_applied':
+                            for (const steerId of value.steerIds || []) {
+                                this.messageQueue?.steerNotApplied(steerId);
+                            }
+
+                            break;
+
+                        case 'crestapps.turn_failed':
+                            run.hasFailed = true;
+                            break;
 
                         case 'crestapps.continues_on_next_page':
                             this.ensureAGUIMessage(run, value.messageId).continuesOnNextPage = true;
@@ -3579,6 +3777,8 @@ window.coreAIChatManager = function () {
                     if (this.aguiRun === run) {
                         this.aguiRun = null;
                     }
+
+                    this.messageQueue?.runEnded(run.hasFailed);
 
                     if (run.message && run.message.continuesOnNextPage) {
                         setTimeout(() => this.continueRunWhenPageStays(run.message.id, false), PAGE_STAYS_AFTER_MS);
@@ -3644,6 +3844,8 @@ window.coreAIChatManager = function () {
                         finished: false,
                         error: null,
                         isStarting: true,
+                        // The calls the user allowed run first.
+                        isInToolWork: !!(resume && resume.length),
                     };
 
                     this.aguiRun = run;
@@ -3651,6 +3853,7 @@ window.coreAIChatManager = function () {
                     const openStream = () => {
                         run.isStarting = false;
                         run.threadId = this.getSessionId() || '';
+                        this.messageQueue?.runChanged();
 
                         const input = {
                             threadId: run.threadId,
@@ -3694,6 +3897,7 @@ window.coreAIChatManager = function () {
                                         return;
                                     }
 
+                                    run.hasFailed = true;
                                     this.finishAGUIRun(run);
 
                                     if (!this.isNavigatingAway) {
@@ -3871,6 +4075,22 @@ window.coreAIChatManager = function () {
                         return;
                     }
 
+                    // A message the user sent for the answer on the page before this one, and that did not join it, goes
+                    // instead of the continuation: it says what the agent does next.
+                    if (this.messageQueue?.isSettling()) {
+                        this.waitingContinuation = data;
+
+                        return;
+                    }
+
+                    if (this.messageQueue?.hasNext()) {
+                        writeContinueRunMarker(null);
+                        last.continuesOnNextPage = false;
+                        this.messageQueue.sendNextSoon();
+
+                        return;
+                    }
+
                     // A chain of pages the agent opens stops after a few, and the user says whether it goes on.
                     if (marker.depth > MAX_CONTINUE_RUN_DEPTH) {
                         this.askToKeepGoing(marker.depth);
@@ -3887,6 +4107,16 @@ window.coreAIChatManager = function () {
 
                     last.continuesOnNextPage = false;
                     this.streamAGUIRun(this.getProfileId(), null, null, null, { continueRun: true });
+                },
+                // The answer goes on in this page once it is known what became of the messages the user sent for it.
+                continueWaitingRun() {
+                    const data = this.waitingContinuation;
+
+                    this.waitingContinuation = null;
+
+                    if (data) {
+                        this.continueRunOnThisPage(data);
+                    }
                 },
                 getServiceDownMessage() {
                     let newMessage = {
@@ -3932,7 +4162,11 @@ window.coreAIChatManager = function () {
                         this.buttonElement.replaceChildren(DOMPurify.sanitize(stopIcon, { RETURN_DOM_FRAGMENT: true }));
                     }
 
-                    if (this.inputElement) {
+                    if (this.messageQueue) {
+                        // The message box takes the next message, and the button stops the answer.
+                        this.buttonElement.removeAttribute('disabled');
+                        this.messageQueue.runChanged();
+                    } else if (this.inputElement) {
                         this.inputElement.setAttribute('disabled', 'disabled');
                     }
                 },
@@ -3945,7 +4179,11 @@ window.coreAIChatManager = function () {
 
                     if (this.inputElement) {
                         this.inputElement.removeAttribute('disabled');
-                        this.inputElement.focus();
+
+                        // With the queue the user can be busy elsewhere while the AI answers, such as in a card.
+                        if (!this.messageQueue || [null, document.body, this.buttonElement].includes(document.activeElement)) {
+                            this.inputElement.focus();
+                        }
                     }
 
                     // Directly manipulate the DOM to stop all streaming animations.
@@ -4612,6 +4850,7 @@ window.coreAIChatManager = function () {
                     this.stopRecording();
                     this.rejectPendingSessionRequest('Session was reset.');
                     this.setSessionId('');
+                    this.messageQueue?.setConversation('');
                     this.isSessionStarted = false;
                     this.sessionRating = null;
                     this.resetHistory(true);
@@ -4727,6 +4966,8 @@ window.coreAIChatManager = function () {
                     this.inputElement.setAttribute('data-webmcp-ignore', '');
 
                     this.applyOrchestratorAvailability();
+                    this.attachMessageQueue();
+                    this.messageQueue?.setConversation(this.getSessionId());
 
                     // AG-UI: the approval and Clear highlight buttons are part of the rendered message, so their clicks are handled here.
                     this.chatContainer.addEventListener('click', (event) => {
@@ -4820,20 +5061,26 @@ window.coreAIChatManager = function () {
 
                     this.inputElement.addEventListener('keydown', event => {
 
-                        if (this.stream != null) {
+                        if (this.stream != null && !this.messageQueue) {
                             return;
                         }
 
                         if (event.key === "Enter" && !event.shiftKey) {
                             event.preventDefault();
-                            this.buttonElement.click();
+
+                            if (this.messageQueue && this.isAnswering()) {
+                                this.queueInput();
+                            } else {
+                                this.buttonElement.click();
+                            }
                         }
                     });
 
                     this.inputElement.addEventListener('input', (e) => {
                         this.handleUserInput(e);
 
-                        if (e.target.value.trim()) {
+                        // While the AI answers the button stops it, whatever the message box has.
+                        if (e.target.value.trim() || (this.messageQueue && this.isAnswering())) {
                             this.buttonElement.removeAttribute('disabled');
                         } else {
                             this.buttonElement.setAttribute('disabled', true);
@@ -4843,22 +5090,14 @@ window.coreAIChatManager = function () {
                     this.buttonElement.addEventListener('click', () => {
 
                         if (this.stream != null) {
-                            this.stream.dispose();
-                            this.stream = null;
+                            this.stopAnswer();
+                            this.messageQueue?.pause();
 
-                            this.streamingFinished();
-                            this.hideTypingIndicator();
+                            return;
+                        }
 
-                            // Clean up: remove empty assistant message or stop streaming animation.
-                            if (this.messages.length > 0) {
-                                const lastMsg = this.messages[this.messages.length - 1];
-                                if (lastMsg.role === 'assistant' && !lastMsg.content) {
-                                    this.messages.pop();
-                                } else if (lastMsg.isStreaming) {
-                                    lastMsg.isStreaming = false;
-                                }
-                            }
-
+                        // The answer was asked for, but its stream is not open yet, so there is nothing to stop.
+                        if (this.messageQueue && this.isAnswering()) {
                             return;
                         }
 
@@ -5007,6 +5246,7 @@ window.coreAIChatManager = function () {
                     }
                     this.fireEvent(new CustomEvent("initializingSessionCoreAIChat", { detail: { sessionId: sessionId } }))
                     this.setSessionId(sessionId);
+                    this.messageQueue?.setConversation(sessionId);
                     this.isSessionStarted = true;
                     this.resolvePendingSessionRequest(sessionId);
 
@@ -5185,6 +5425,11 @@ window.coreAIChatManager = function () {
                     // (onSessionStateChanged), so the two never disagree about whether a session is live.
                     if (!this.realtimeEnabled) {
                         this.setVoiceSessionLive(active);
+                    }
+
+                    // The queue waited for the voice session.
+                    if (!active) {
+                        this.messageQueue?.sendNextSoon();
                     }
                 }
             },

@@ -19,6 +19,7 @@ using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Mvc.Web.Areas.ChatInteractions.Hubs;
 using CrestApps.Core.Services;
 using CrestApps.Core.Startup.Shared.Services;
+using CrestApps.Core.Tests.Core.Orchestration;
 using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.AI;
@@ -629,6 +630,84 @@ public sealed class ChatInteractionHubTests
             });
         Assert.Contains(interaction, committed);
         Assert.Equal("Hi", interaction.Title);
+    }
+
+    /// <summary>
+    /// A message the user sends for the running answer joins it at the next step, and splits it where it did.
+    /// </summary>
+    [Fact]
+    public async Task SteerRun_DuringAToolCall_SavesTheAnswerSoFarThenTheMessageThenTheRest()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var interaction = new ChatInteraction
+        {
+            ItemId = "steered-interaction",
+            Title = "Existing title",
+        };
+        var work = new WorkTool();
+        var model = new RoundsChatClient(
+            [new TextContent("Let me look."), WorkTool.Call("c1")],
+            [WorkTool.Call("c2")],
+            [new TextContent("Went left.")]);
+
+        var handlerMock = new Mock<IChatResponseHandler>();
+        handlerMock
+            .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ChatResponseHandlerContext context, CancellationToken _) =>
+                ChatResponseHandlerResult.Streaming(work.StreamAsync(model, context.ConversationHistory, token)));
+        var handlerResolverMock = new Mock<IChatResponseHandlerResolver>();
+        handlerResolverMock
+            .Setup(resolver => resolver.Resolve(It.IsAny<string>(), It.IsAny<ChatMode>()))
+            .Returns(handlerMock.Object);
+
+        await using var rootServices = new ServiceCollection()
+            .AddSingleton(handlerResolverMock.Object)
+            .AddSingleton<TestStoreDatabase>()
+            .AddScoped<TestStoreSession>()
+            .AddScoped<IStoreCommitter>(services => services.GetRequiredService<TestStoreSession>())
+            .AddScoped(services => CreateStagingInteractionManager(services.GetRequiredService<TestStoreSession>(), interaction))
+            .AddScoped(services => CreateStagingPromptStore(services.GetRequiredService<TestStoreSession>()))
+            .BuildServiceProvider();
+
+        TestChatInteractionHub CreateHub(string connectionId = "connection")
+        {
+            var contextMock = new Mock<HubCallerContext>();
+            contextMock.SetupGet(context => context.ConnectionId).Returns(connectionId);
+
+            return new TestChatInteractionHub(rootServices)
+            {
+                Context = contextMock.Object,
+                Groups = new Mock<IGroupManager>().Object,
+            };
+        }
+
+        // No answer is being written.
+        Assert.False((await CreateHub().SteerRun(interaction.ItemId, "card-1", "Go left.")).IsAccepted);
+
+        var reader = CreateHub().SendMessage(interaction.ItemId, "Find the way.", token);
+
+        await work.WaitForCallAsync();
+        Assert.False((await CreateHub("other-tab").SteerRun(interaction.ItemId, "card-0", "Go right.")).IsAccepted);
+        Assert.True((await CreateHub().SteerRun(interaction.ItemId, "card-1", "Go left.")).IsAccepted);
+        work.Finish("A fork.");
+
+        // The message joined the answer. The next one is too late: the answer ends without another step.
+        await work.WaitForCallAsync();
+        work.Finish("A door.");
+
+        var chunks = await reader.ReadAllAsync(token).ToListAsync(token);
+
+        Assert.Equal(["user:Find the way.", "call:c1", "result:c1", "user:Go left."], TurnSteeringTests.Describe(model.Requests[1]));
+
+        var saved = rootServices.GetRequiredService<TestStoreDatabase>().Committed.OfType<ChatInteractionPrompt>().Distinct().OrderBy(prompt => prompt.CreatedUtc).ToList();
+
+        Assert.Equal(["user:Find the way.", "assistant:Let me look.", "user:Go left.", "assistant:Went left."], saved.Select(prompt => $"{prompt.Role}:{prompt.Text}"));
+
+        var applied = Assert.Single(Assert.Single(chunks, chunk => chunk.AppliedSteers is not null).AppliedSteers);
+
+        Assert.Equal(("card-1", saved[2].ItemId, "Go left."), (applied.SteerId, applied.MessageId, applied.Content));
+        Assert.Equal([saved[1].ItemId, saved[3].ItemId], chunks.Where(chunk => !string.IsNullOrEmpty(chunk.Content)).Select(chunk => chunk.MessageId));
+        Assert.DoesNotContain(chunks, chunk => chunk.NotAppliedSteerIds is not null);
     }
 
     /// <summary>

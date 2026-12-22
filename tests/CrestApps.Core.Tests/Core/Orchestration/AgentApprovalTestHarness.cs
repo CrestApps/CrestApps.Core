@@ -284,6 +284,11 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         public List<List<ChatMessage>> AgentRequests { get; } = [];
 
         /// <summary>
+        /// Gets or sets what happens when the agent's model is asked.
+        /// </summary>
+        public Action OnAgentRequest { get; set; }
+
+        /// <summary>
         /// Gets or sets a value indicating whether the agent deletes item 8 after item 7, in a second call that
         /// needs an approval of its own.
         /// </summary>
@@ -333,6 +338,11 @@ internal sealed class AgentApprovalTestHarness : IDisposable
                 : AnswerAsAgent(messages);
 
             (isAssistant ? AssistantRequests : AgentRequests).Add(messages);
+
+            if (!isAssistant)
+            {
+                OnAgentRequest?.Invoke();
+            }
 
             return new ChatMessage(ChatRole.Assistant, contents)
             {

@@ -144,6 +144,20 @@ public static class AICompletionContextKeys
     public const string EndTurnAfterToolCalls = "EndTurnAfterToolCalls";
 
     /// <summary>
+    /// The key of the item (in <see cref="Orchestration.AIInvocationContext.Items"/>) a chat hub sets while it streams an
+    /// answer the user can steer: the messages the user sent for the running turn, which the tool-calling loop adds to its
+    /// next round.
+    /// </summary>
+    public const string TurnSteering = "TurnSteering";
+
+    /// <summary>
+    /// The key whose <see langword="true"/> value (in the additional properties of a conversation history message) says that
+    /// the tool calls and results belong to an answer the user stopped. A client that leaves the tool calls of earlier
+    /// answers out of the request keeps these, so the model knows what was already done.
+    /// </summary>
+    public const string StoppedAnswer = "StoppedAnswer";
+
+    /// <summary>
     /// The key of the item (in <see cref="Orchestration.AIInvocationContext.Items"/>) a chat hub sets while it runs a turn
     /// of a <see cref="Models.ChatInteraction"/> with no store transaction open. The hub commits the store before the model
     /// runs, so the interaction it read is no longer tracked, and saving that copy would add a second interaction. A

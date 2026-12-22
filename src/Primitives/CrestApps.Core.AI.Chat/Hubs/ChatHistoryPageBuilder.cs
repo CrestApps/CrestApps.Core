@@ -79,6 +79,7 @@ internal static class ChatHistoryPageBuilder
             Id = prompt.ItemId,
             Role = prompt.Role.Value,
             IsGeneratedPrompt = prompt.IsGeneratedPrompt,
+            IsStopped = prompt.IsStopped,
             Title = prompt.Title,
             Content = prompt.Content,
             UserRating = prompt.UserRating,

@@ -97,7 +97,7 @@ The chat UI uses `RunAgent` by default. Set `protocol: 'legacy'` in the chat con
 | `REASONING_START` … `REASONING_END` | The model's visible reasoning, when the model streams it. |
 | `TOOL_CALL_START` / `ARGS` / `END` / `RESULT` | Every tool call and its result: the profile's tools, MCP and agent tools, page tools, and the shared state tool. Results are cut to 4,000 characters. |
 | `STATE_SNAPSHOT` / `STATE_DELTA` | The shared state, and each change the agent makes, as JSON Patch. |
-| `CUSTOM` | `crestapps.assistant_message` (the assistant message's title and appearance), `crestapps.references` (its citations and files), `crestapps.message_replaced` (the output checks replaced what streamed), `crestapps.tool_calls_resolved` (the approvals of a paused message, after a resume), `crestapps.tool_call_display` (the title of a tool call, such as the agent's title for a call to an agent, right after its `TOOL_CALL_END`; it is kept as `ChatTurnToolCall.DisplayText`). |
+| `CUSTOM` | `crestapps.assistant_message` (the assistant message's title and appearance), `crestapps.references` (its citations and files), `crestapps.message_replaced` (the output checks replaced what streamed), `crestapps.tool_calls_resolved` (the approvals of a paused message, after a resume), `crestapps.tool_call_display` (the title of a tool call, such as the agent's title for a call to an agent, right after its `TOOL_CALL_END`; it is kept as `ChatTurnToolCall.DisplayText`), `crestapps.turn_failed` (the turn failed, and the text that streamed is the error), `crestapps.steer_applied` (messages the user sent during the run that are now part of the conversation, as `messages` with `steerId`, `messageId` and `content`; the assistant message so far ends here, and a new `crestapps.assistant_message` starts the rest of the answer), `crestapps.steer_not_applied` (the `steerIds` of accepted messages the run ended without). |
 
 The tool calls are stored with the assistant message (`ChatTurnToolActivity`), so the session history shows them again and the next turns of the conversation replay the calls and their results to the model.
 
@@ -196,6 +196,12 @@ An AG-UI client can give the agent tools it runs itself, in `RunAgentInput.tools
 ```
 
 The chat UI does not use frontend tools: the page's tools reach the chat through [WebMCP](../mcp/webmcp.md#the-ai-chat-as-a-webmcp-agent), which runs them in the tab during the run.
+
+## Messages during a run
+
+While a run on the chat hub works through tool calls, the client can add a message of the user with `SteerRun(threadId, steerId, text)`. The model gets it at its next step, after the results of the tool calls it waits for. `crestapps.steer_applied` or `crestapps.steer_not_applied` says what became of it. The chat UI does this when the user clicks **Send now** on a queued message. See [Messages sent while the AI answers](chat.md#messages-sent-while-the-ai-answers) for the orchestrators that support it and what happens in the other cases. A run over HTTP (`MapAGUIChat`) takes no messages.
+
+When the user stops a run, the text so far is saved as the answer, with `IsStopped` set. Tool calls that were still running or waiting get the status `Stopped`.
 
 ## Runs that continue on the next page
 

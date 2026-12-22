@@ -18,6 +18,7 @@ using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
 using CrestApps.Core.Templates.Services;
+using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -808,6 +809,144 @@ public sealed class AzureOpenAICompletionClientPromptTests
         Assert.Equal(expectedRequests, agent.CallIds.Count);
         Assert.All(agent.CallIds, callId => Assert.Equal("call-agent-1", callId));
         Assert.Equal(pauses, AgentToolApprovals.IsTurnPaused(scope.Context));
+    }
+
+    /// <summary>
+    /// Verifies the Chat Completions tool-calling loop adds a message the user sends during a tool call to the next
+    /// request, after the result of the call.
+    /// </summary>
+    [Fact]
+    public async Task Streaming_AMessageTheUserSendsDuringAToolCall_FollowsItsResultInTheNextRequest()
+    {
+        using var scope = AIInvocationScope.Begin();
+        var probe = new TurnSteeringProbe(scope.Context);
+        var isAccepted = false;
+        var tool = Microsoft.Extensions.AI.AIFunctionFactory.Create(() =>
+        {
+            isAccepted = isAccepted || probe.Add("s1", "Keep item 8.");
+
+            return "done";
+        }, "content-agent");
+        using var clientContext = CreateCompletionClient(
+            streaming: true,
+            [new SingleToolHandler(tool)],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object,
+            streamingResponse: CreateStreamingToolCallResponse());
+
+        await InvokeCompletionAsync(
+            clientContext.Client,
+            [new AIChatMessage(AIChatRole.User, "Delete item 7.")],
+            new AICompletionContext
+            {
+                ChatDeploymentName = DeploymentName,
+            },
+            streaming: true,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(isAccepted);
+        Assert.Equal(2, clientContext.Handler.RequestCount);
+
+        using var request = JsonDocument.Parse(clientContext.Handler.RequestBody);
+        var messages = request.RootElement.GetProperty("messages").EnumerateArray().ToList();
+
+        Assert.Equal(["user", "assistant", "tool", "user"], messages.Select(message => message.GetProperty("role").GetString()));
+        Assert.Contains("<Keep item 8.>", messages[^1].GetProperty("content").ToString(), StringComparison.Ordinal);
+        Assert.Equal(["s1"], probe.Applied);
+    }
+
+    /// <summary>
+    /// Verifies a Responses API request does the same.
+    /// </summary>
+    [Fact]
+    public async Task Streaming_WithResponsesApi_AMessageTheUserSendsDuringAToolCall_FollowsItsResultInTheNextRequest()
+    {
+        using var scope = AIInvocationScope.Begin();
+        var probe = new TurnSteeringProbe(scope.Context);
+        var isAccepted = false;
+        var tool = Microsoft.Extensions.AI.AIFunctionFactory.Create(() =>
+        {
+            isAccepted = isAccepted || probe.Add("s1", "Keep item 8.");
+
+            return "done";
+        }, "delete_item");
+        var responsesClient = new CapturingChatClient
+        {
+            ResponseContents = [new Microsoft.Extensions.AI.FunctionCallContent("c1", "delete_item", new Dictionary<string, object>())],
+        };
+        var clientFactory = new Mock<IAIClientFactory>(MockBehavior.Strict);
+        clientFactory
+            .Setup(factory => factory.CreateChatClientAsync(It.IsAny<AIDeployment>(), It.IsAny<Action<Microsoft.Extensions.AI.ChatClientBuilder>>()))
+            .ReturnsAsync((AIDeployment _, Action<Microsoft.Extensions.AI.ChatClientBuilder> configure) =>
+            {
+                var builder = new Microsoft.Extensions.AI.ChatClientBuilder(responsesClient);
+
+                configure(builder);
+
+                return builder.Build();
+            });
+        using var clientContext = CreateCompletionClient(
+            streaming: true,
+            [new ToolsAndReasoningHandler(Microsoft.Extensions.AI.ReasoningEffort.Medium, tool)],
+            clientFactory.Object);
+
+        await InvokeCompletionAsync(
+            clientContext.Client,
+            [new AIChatMessage(AIChatRole.User, "Delete item 7.")],
+            new AICompletionContext
+            {
+                ChatDeploymentName = DeploymentName,
+            },
+            streaming: true,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(isAccepted);
+
+        var steer = responsesClient.LastMessages[^1];
+
+        Assert.Equal(AIChatRole.User, steer.Role);
+        Assert.Equal("<Keep item 8.>", steer.Text);
+        Assert.Equal(["s1"], probe.Applied);
+    }
+
+    /// <summary>
+    /// Verifies a Responses API request keeps the tool calls of an answer the user stopped, with their results: that
+    /// answer does not say what its calls found.
+    /// </summary>
+    [Fact]
+    public async Task Completion_WithResponsesApi_KeepsTheCallsOfAStoppedAnswer()
+    {
+        var responsesClient = new CapturingChatClient();
+        var clientFactory = new Mock<IAIClientFactory>(MockBehavior.Strict);
+        clientFactory
+            .Setup(factory => factory.CreateChatClientAsync(It.IsAny<AIDeployment>(), It.IsAny<Action<Microsoft.Extensions.AI.ChatClientBuilder>>()))
+            .ReturnsAsync(responsesClient);
+        using var clientContext = CreateCompletionClient(streaming: true, [new ToolsAndReasoningHandler(Microsoft.Extensions.AI.ReasoningEffort.Medium)], clientFactory.Object);
+        var stoppedAnswer = new Microsoft.Extensions.AI.AdditionalPropertiesDictionary { [AICompletionContextKeys.StoppedAnswer] = true };
+
+        await InvokeCompletionAsync(
+            clientContext.Client,
+            [
+                new AIChatMessage(AIChatRole.User, "Which items are there?"),
+                new AIChatMessage(AIChatRole.Assistant, [new Microsoft.Extensions.AI.FunctionCallContent("earlier-1", "list_items")]),
+                new AIChatMessage(AIChatRole.Tool, [new Microsoft.Extensions.AI.FunctionResultContent("earlier-1", "Items: 7, 8")]),
+                new AIChatMessage(AIChatRole.Assistant, "There are items 7 and 8."),
+                new AIChatMessage(AIChatRole.User, "Create item 9."),
+                new AIChatMessage(AIChatRole.Assistant, [new Microsoft.Extensions.AI.FunctionCallContent("create-1", "create_item")]) { AdditionalProperties = stoppedAnswer },
+                new AIChatMessage(AIChatRole.Tool, [new Microsoft.Extensions.AI.FunctionResultContent("create-1", "Created item 9.")]) { AdditionalProperties = stoppedAnswer },
+                new AIChatMessage(AIChatRole.User, "Create item 10 as well."),
+            ],
+            new AICompletionContext
+            {
+                ChatDeploymentName = DeploymentName,
+            },
+            streaming: true,
+            TestContext.Current.CancellationToken);
+
+        var contents = responsesClient.LastMessages.SelectMany(message => message.Contents).ToList();
+
+        Assert.Equal("create-1", Assert.Single(contents.OfType<Microsoft.Extensions.AI.FunctionCallContent>()).CallId);
+        Assert.Equal("create-1", Assert.Single(contents.OfType<Microsoft.Extensions.AI.FunctionResultContent>()).CallId);
+        Assert.Equal("Create item 10 as well.", responsesClient.LastMessages[^1].Text);
     }
 
     /// <summary>

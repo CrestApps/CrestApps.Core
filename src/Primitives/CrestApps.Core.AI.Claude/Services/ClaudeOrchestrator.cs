@@ -129,6 +129,7 @@ public sealed class ClaudeOrchestrator : IOrchestrator
             // Through the shared invoker, so Claude's tool calls are traced and timed like every other client's.
             invocation.FunctionInvoker = (functionContext, functionCancellationToken) => AIToolInvocation.InvokeAsync(functionContext.Function, functionContext.Arguments, functionCancellationToken);
         });
+        builder.UseTurnSteering();
 
         // Innermost, as in NamedAICompletionClient, so every round trip and the tool calls between them are traced.
         if (_defaultOptions.EnableOpenTelemetry)
@@ -147,6 +148,8 @@ public sealed class ClaudeOrchestrator : IOrchestrator
         {
             ApplyPromptCaching(prompts, chatOptions);
         }
+
+        configuredClient.ClaimTurnSteering(chatOptions);
 
         ChatResponseUpdate errorResponse = null;
 

@@ -440,6 +440,10 @@ The session is executed and streaming updates are yielded back through the `IAsy
 └──────────────────────────────────────────────────┘
 ```
 
+## Messages during an answer
+
+A message the user sends with **Send now** while Copilot works stops the answer and starts a new turn. It cannot join the running answer as it does with the other orchestrators, because the Copilot SDK runs the tools itself and its answer reaches the chat in one piece. See [Messages sent while the AI answers](../core/chat.md#messages-sent-while-the-ai-answers).
+
 ## MCP Integration
 
 The Copilot orchestrator handles MCP differently from the [default orchestrator](./index.md):

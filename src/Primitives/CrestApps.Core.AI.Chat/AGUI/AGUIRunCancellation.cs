@@ -6,9 +6,11 @@ namespace CrestApps.Core.AI.Chat.AGUI;
 /// </summary>
 internal sealed class AGUIRunCancellation : IDisposable
 {
-    // How long to wait, after the stream was cancelled, for the connection to report that it dropped. SignalR cancels
-    // both, in no fixed order.
-    private static readonly TimeSpan _disconnectGrace = TimeSpan.FromMilliseconds(250);
+    /// <summary>
+    /// How long to wait, after the stream was cancelled, for the connection to report that it dropped. SignalR cancels
+    /// both, in no fixed order.
+    /// </summary>
+    public static readonly TimeSpan DisconnectGrace = TimeSpan.FromMilliseconds(250);
 
     private readonly CancellationTokenSource _source = new();
     private readonly CancellationTokenRegistration _registration;
@@ -64,7 +66,7 @@ internal sealed class AGUIRunCancellation : IDisposable
         {
             if (!connectionAborted.IsCancellationRequested)
             {
-                await Task.Delay(_disconnectGrace, connectionAborted);
+                await Task.Delay(DisconnectGrace, connectionAborted);
             }
         }
         catch (OperationCanceledException)

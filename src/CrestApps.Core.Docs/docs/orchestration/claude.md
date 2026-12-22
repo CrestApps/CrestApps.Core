@@ -50,6 +50,7 @@ The `CrestApps.Core.AI.Claude` package mirrors the Copilot integration points th
 - adds an orchestration-context handler that reads `ClaudeSessionMetadata`
 - adds a chat-interaction settings handler so SignalR/MVC chat settings persist Claude model overrides
 - sends the request's scoped tools to Claude through `IToolMaterializer` and runs the tool-calling loop, re-checking a Chat Interaction's selectable tools against the current user
+- lets the user [steer an answer](../core/chat.md#messages-sent-while-the-ai-answers) while Claude works through tool calls
 - exposes `ClaudeClientService` for live model discovery through the Anthropic Models API
 - keeps all dependencies inside normal NuGet restore and application publish flows
 

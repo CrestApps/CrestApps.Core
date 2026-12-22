@@ -41,6 +41,10 @@ window.chatInteractionManager = function () {
         copyTitle: 'Click here to copy response to clipboard.',
         copiedTitle: 'Response copied to clipboard.',
         copyResetDelayMs: 2000,
+        // Shown under an answer the user stopped before it was complete.
+        stoppedLabel: 'You stopped this answer.',
+        // Texts of the queue of messages sent while the AI is still answering, by the names in chat-queue.js.
+        queueLabels: {},
         assistantLabel: 'Assistant',
         // The persona's avatar shown on assistant messages in place of the robot icon, when set.
         assistantAvatarUrl: null,
@@ -63,6 +67,7 @@ window.chatInteractionManager = function () {
                                     <span v-else>{{ citation.label }}</span>
                                 </li>
                             </ol>
+                            <div v-if="message.isStopped" class="ai-chat-message-stopped"><i class="fa-solid fa-circle-stop" aria-hidden="true"></i> {{ stoppedLabel }}</div>
                             <span class="message-buttons-container" v-if="!isIndicator(message)">
                                 <button v-if="textToSpeechEnabled && !isConversationMode && message.role === 'assistant' && !message.isStreaming" class="btn btn-sm btn-link text-secondary p-0 me-1 button-message-toolbox" :class="{ 'tts-playing': ttsPlayingMessageIndex === index }" :data-tts-message-index="index" @click="toggleMessageTts(message, index)" :title="ttsPlayingMessageIndex === index ? 'Pause audio' : 'Read aloud'">
                                     <i :class="ttsPlayingMessageIndex === index ? 'fa-solid fa-circle-pause' : 'fa-solid fa-circle-play'"></i>
@@ -743,6 +748,8 @@ window.chatInteractionManager = function () {
                     isNavigatingAway: false,
                     autoScroll: true,
                     stream: null,
+                    // The message was taken, and its stream is about to open.
+                    isSending: false,
                     messages: [],
                     prompt: '',
                     initialFieldValues: new Map(),
@@ -778,6 +785,7 @@ window.chatInteractionManager = function () {
                     notificationDismissTimers: {},
                     copyTitle: config.copyTitle,
                     copiedTitle: config.copiedTitle,
+                    stoppedLabel: config.stoppedLabel,
                     assistantAvatarUrl: sanitizeUrl(config.assistantAvatarUrl) || null,
                     copiedMessageIndex: -1,
                     copyResetTimeoutId: null,
@@ -845,6 +853,11 @@ window.chatInteractionManager = function () {
                     this.connection.on("ReceiveError", (error) => {
                         console.error("SignalR Error: ", error);
                         this.showSaveIndicator('Save failed', 'text-danger');
+
+                        // The stream ends without an error of its own after this.
+                        if (this.stream && this.streamedAnswer) {
+                            this.streamedAnswer.hasFailed = true;
+                        }
 
                         if (this.isRecording) {
                             this.stopRecording();
@@ -1182,10 +1195,75 @@ window.chatInteractionManager = function () {
                 isIndicator(message) {
                     return message.role === 'indicator';
                 },
-                async sendMessage() {
-                    let trimmedPrompt = this.prompt.trim();
+                // Whether an answer is being written, or was asked for.
+                isAnswering() {
+                    return !!this.stream || this.isSending;
+                },
+                isVoiceSessionLive() {
+                    return this.isConversationMode || !!(this.realtimeController && this.realtimeController.isActive());
+                },
+                // Adds what is in the message box to the queue, which sends it once the answer that is being written ends.
+                queueInput() {
+                    const text = this.prompt.trim();
 
-                    if (!trimmedPrompt) {
+                    if (!text) {
+                        return;
+                    }
+
+                    // As when it is sent: the message is what the user dictated so far.
+                    if (this.isRecording) {
+                        this.stopRecording();
+                    }
+
+                    this._audioInputSent = true;
+                    this.clearInput();
+                    this.messageQueue.add(text);
+                },
+                clearInput() {
+                    this.inputElement.value = '';
+                    this.prompt = '';
+                    this.messageQueue?.runChanged();
+                },
+                attachMessageQueue() {
+                    // A host can leave the script out: the page takes one message at a time then.
+                    if (!window.CoreAIChatQueue) {
+                        return;
+                    }
+
+                    this.messageQueue = window.CoreAIChatQueue.attach({
+                        inputElement: this.inputElement,
+                        buttonElement: this.buttonElement,
+                        scope: 'interaction',
+                        labels: config.queueLabels,
+                        isBusy: () => this.isAnswering(),
+                        canInterrupt: () => !!this.stream,
+                        // A voice session is not interrupted.
+                        canSendNext: () => !this.isVoiceSessionLive() && !this.isNavigatingAway,
+                        resumesOnLoad: () => false,
+                        interrupt: () => this.stopAnswer(),
+                        send: text => this.sendMessage(text),
+                        queueInput: () => this.queueInput(),
+                        // The answer does not show its tool work here, so the server says whether it takes a message.
+                        canSteer: () => !!this.stream,
+                        steer: (id, text) => this.connection.invoke('SteerRun', this.getItemId(), id, text),
+                        withdraw: id => this.withdrawSteer(id),
+                        showApplied: text => this.addMessage({ role: 'user', content: text }),
+                    });
+                },
+                async withdrawSteer(id) {
+                    // The chat asks as its page loads, before it is connected.
+                    if (this.connection?.state !== signalR.HubConnectionState.Connected) {
+                        throw new Error('The chat is not connected.');
+                    }
+
+                    return await this.connection.invoke('WithdrawSteer', this.getItemId(), id);
+                },
+                // Sends what is in the message box, or a message of the queue, which leaves the message box as it is.
+                async sendMessage(queuedText) {
+                    const isQueued = typeof queuedText === 'string';
+                    let trimmedPrompt = (isQueued ? queuedText : this.prompt).trim();
+
+                    if (!trimmedPrompt || this.isSending) {
                         return;
                     }
 
@@ -1194,17 +1272,27 @@ window.chatInteractionManager = function () {
                     // the typed message simply continues the same thread.
                     this.endActiveVoiceSession();
 
-                    // Stop any active recording before sending.
-                    if (this.isRecording) {
-                        this.stopRecording();
+                    if (!isQueued) {
+                        // Stop any active recording before sending.
+                        if (this.isRecording) {
+                            this.stopRecording();
+                        }
+
+                        // Prevent stale ReceiveTranscript events from repopulating the prompt.
+                        this._audioInputSent = true;
+                        this.messageQueue?.resume();
+                        this.clearInput();
                     }
 
-                    // Prevent stale ReceiveTranscript events from repopulating the prompt.
-                    this._audioInputSent = true;
+                    this.isSending = true;
 
-                    // Flush any pending settings save before sending a message
-                    // to prevent concurrent hub calls that can cause database deadlocks.
-                    await this.flushPendingSave();
+                    try {
+                        // Flush any pending settings save before sending a message
+                        // to prevent concurrent hub calls that can cause database deadlocks.
+                        await this.flushPendingSave();
+                    } finally {
+                        this.isSending = false;
+                    }
 
                     this.addMessage({
                         role: 'user',
@@ -1218,8 +1306,28 @@ window.chatInteractionManager = function () {
                     }
 
                     this.streamMessage(trimmedPrompt);
-                    this.inputElement.value = '';
-                    this.prompt = '';
+                },
+                // Stops the answer that is being written. The server saves what it had, marked as stopped.
+                stopAnswer() {
+                    this.stream.dispose();
+                    this.stream = null;
+
+                    this.streamingFinished();
+                    this.hideTypingIndicator();
+
+                    // Clean up: remove empty assistant message or stop streaming animation.
+                    const last = this.messages[this.messages.length - 1];
+
+                    if (!last || last.role !== 'assistant') {
+                        return;
+                    }
+
+                    if (last.content) {
+                        last.isStreaming = false;
+                        last.isStopped = true;
+                    } else {
+                        this.messages.pop();
+                    }
                 },
                 streamMessage(trimmedPrompt) {
                     if (this.stream) {
@@ -1235,12 +1343,49 @@ window.chatInteractionManager = function () {
                     var references = {};
                     var lastResponseId = null;
 
+                    const answer = this.streamedAnswer = { hasFailed: false };
                     var messageIndex = this.messages.length;
                     var currentItemId = this.getItemId();
+
+                    // Shows the messages that joined the answer where they did. The rest of the answer is a new message.
+                    const showAppliedSteers = (steers) => {
+                        const answered = this.messages[messageIndex];
+
+                        if (answered) {
+                            this.processReferences(references, messageIndex);
+                            answered.isStreaming = false;
+                        }
+
+                        this.hideTypingIndicator();
+
+                        for (const steer of steers) {
+                            this.messageQueue?.steerApplied(steer.steerId);
+                            this.addMessage({ id: steer.messageId, role: 'user', content: steer.content });
+                        }
+
+                        content = '';
+                        lastResponseId = null;
+                        this.showTypingIndicator();
+                        messageIndex = this.messages.length;
+                    };
 
                     this.stream = this.connection.stream("SendMessage", currentItemId, trimmedPrompt)
                         .subscribe({
                             next: (chunk) => {
+                                for (const steerId of chunk.notAppliedSteerIds || []) {
+                                    this.messageQueue?.steerNotApplied(steerId);
+                                }
+
+                                if (chunk.appliedSteers && chunk.appliedSteers.length) {
+                                    showAppliedSteers(chunk.appliedSteers);
+
+                                    return;
+                                }
+
+                                if (chunk.notAppliedSteerIds && chunk.notAppliedSteerIds.length) {
+                                    return;
+                                }
+
                                 let message = this.messages[messageIndex];
 
                                 if (!message) {
@@ -1259,6 +1404,10 @@ window.chatInteractionManager = function () {
 
                                     this.messages.push(newMessage);
                                     message = newMessage;
+                                }
+
+                                if (chunk.isError) {
+                                    answer.hasFailed = true;
                                 }
 
                                 if (chunk.references && typeof chunk.references === "object" && Object.keys(chunk.references).length) {
@@ -1312,6 +1461,7 @@ window.chatInteractionManager = function () {
 
                                 this.stream?.dispose();
                                 this.stream = null;
+                                this.messageQueue?.runEnded(answer.hasFailed);
                             },
                             error: (err) => {
                                 this.processReferences(references, messageIndex);
@@ -1330,10 +1480,13 @@ window.chatInteractionManager = function () {
 
                                 this.stream?.dispose();
                                 this.stream = null;
+                                this.messageQueue?.runEnded(true);
 
                                 console.error("Stream error:", err);
                             }
                         });
+
+                    this.messageQueue?.runChanged();
                 },
                 getServiceDownMessage() {
                     return {
@@ -1364,6 +1517,9 @@ window.chatInteractionManager = function () {
                     if (stopIcon) {
                         this.buttonElement.replaceChildren(DOMPurify.sanitize(stopIcon, { RETURN_DOM_FRAGMENT: true }));
                     }
+
+                    // The button stops the answer, whatever the message box has.
+                    this.buttonElement.removeAttribute('disabled');
                 },
                 streamingFinished() {
                     var startIcon = this.buttonElement.getAttribute('data-start-icon');
@@ -1615,6 +1771,11 @@ window.chatInteractionManager = function () {
                     var audioSettings = next && next.id === 'realtime-audio-settings' ? next : null;
                     if (audioSettings) {
                         audioSettings.hidden = !live;
+                    }
+
+                    // The queue waited for the voice session.
+                    if (!live) {
+                        this.messageQueue?.sendNextSoon();
                     }
                 },
                 toggleConversationMode() {
@@ -2116,6 +2277,7 @@ window.chatInteractionManager = function () {
                 setItemId(itemId) {
                     this.inputElement.setAttribute('data-interaction-id', itemId || '');
                     this.inputElement.setAttribute('data-item-id', itemId || '');
+                    this.messageQueue?.setConversation(itemId);
                 },
                 resetInteraction() {
                     this.setItemId('');
@@ -2131,6 +2293,8 @@ window.chatInteractionManager = function () {
 
                     // The page tools list the settings of the interaction, not the box the user types its messages in.
                     this.inputElement?.setAttribute('data-webmcp-ignore', '');
+                    this.attachMessageQueue();
+                    this.messageQueue?.setConversation(this.getItemId());
 
                     const itemId = this.getItemId();
                     if (itemId) {
@@ -2147,12 +2311,18 @@ window.chatInteractionManager = function () {
                         this.autoScroll = atBottom;
                     });
 
-                    this.inputElement.addEventListener('keyup', event => {
-                        if (this.stream != null) {
+                    // On the way down: a button of the queue that was pressed with Enter can hand the focus to the message box
+                    // before the key is up.
+                    this.inputElement.addEventListener('keydown', event => {
+                        if (event.key !== "Enter" || event.shiftKey || (this.isAnswering() && !this.messageQueue)) {
                             return;
                         }
 
-                        if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+
+                        if (this.isAnswering()) {
+                            this.queueInput();
+                        } else {
                             this.buttonElement.click();
                         }
                     });
@@ -2160,7 +2330,8 @@ window.chatInteractionManager = function () {
                     this.inputElement.addEventListener('input', (e) => {
                         this.handleUserInput(e);
 
-                        if (e.target.value.trim()) {
+                        // While the AI answers the button stops it, whatever the message box has.
+                        if (e.target.value.trim() || this.isAnswering()) {
                             this.buttonElement.removeAttribute('disabled');
                         } else {
                             this.buttonElement.setAttribute('disabled', true);
@@ -2171,7 +2342,7 @@ window.chatInteractionManager = function () {
                         // Use setTimeout to allow the paste to complete before checking the value
                         setTimeout(() => {
                             this.prompt = this.inputElement.value;
-                            if (this.inputElement.value.trim()) {
+                            if (this.inputElement.value.trim() || this.isAnswering()) {
                                 this.buttonElement.removeAttribute('disabled');
                             } else {
                                 this.buttonElement.setAttribute('disabled', true);
@@ -2181,21 +2352,8 @@ window.chatInteractionManager = function () {
 
                     this.buttonElement.addEventListener('click', () => {
                         if (this.stream != null) {
-                            this.stream.dispose();
-                            this.stream = null;
-
-                            this.streamingFinished();
-                            this.hideTypingIndicator();
-
-                            // Clean up: remove empty assistant message or stop streaming animation.
-                            if (this.messages.length > 0) {
-                                const lastMsg = this.messages[this.messages.length - 1];
-                                if (lastMsg.role === 'assistant' && !lastMsg.content) {
-                                    this.messages.pop();
-                                } else if (lastMsg.isStreaming) {
-                                    lastMsg.isStreaming = false;
-                                }
-                            }
+                            this.stopAnswer();
+                            this.messageQueue?.pause();
 
                             return;
                         }
@@ -2545,10 +2703,15 @@ window.chatInteractionManager = function () {
                             self.stream = null;
                             self.hideTypingIndicator();
                             self.streamingFinished();
+                            self.messageQueue?.pause();
                         }
 
-                        self.connection.invoke("ClearHistory", itemId)
-                            .catch(err => console.error('Error clearing history:', err));
+                        // The stop goes to the server a moment later than this call would. It has to be there first, so
+                        // the stopped answer is not saved after the history was cleared.
+                        window.setTimeout(() => {
+                            self.connection.invoke("ClearHistory", itemId)
+                                .catch(err => console.error('Error clearing history:', err));
+                        }, 0);
                     };
 
                     if (typeof confirmDialog === 'function') {

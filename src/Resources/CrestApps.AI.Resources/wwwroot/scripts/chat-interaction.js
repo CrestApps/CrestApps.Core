@@ -19,6 +19,8 @@
 			copyTitle: "Click here to copy response to clipboard.",
 			copiedTitle: "Response copied to clipboard.",
 			copyResetDelayMs: 2e3,
+			stoppedLabel: "You stopped this answer.",
+			queueLabels: {},
 			assistantLabel: "Assistant",
 			assistantAvatarUrl: null,
 			messageTemplate: `
@@ -39,6 +41,7 @@
                                     <span v-else>{{ citation.label }}</span>
                                 </li>
                             </ol>
+                            <div v-if="message.isStopped" class="ai-chat-message-stopped"><i class="fa-solid fa-circle-stop" aria-hidden="true"></i> {{ stoppedLabel }}</div>
                             <span class="message-buttons-container" v-if="!isIndicator(message)">
                                 <button v-if="textToSpeechEnabled && !isConversationMode && message.role === 'assistant' && !message.isStreaming" class="btn btn-sm btn-link text-secondary p-0 me-1 button-message-toolbox" :class="{ 'tts-playing': ttsPlayingMessageIndex === index }" :data-tts-message-index="index" @click="toggleMessageTts(message, index)" :title="ttsPlayingMessageIndex === index ? 'Pause audio' : 'Read aloud'">
                                     <i :class="ttsPlayingMessageIndex === index ? 'fa-solid fa-circle-pause' : 'fa-solid fa-circle-play'"></i>
@@ -436,6 +439,7 @@
 						isNavigatingAway: false,
 						autoScroll: true,
 						stream: null,
+						isSending: false,
 						messages: [],
 						prompt: "",
 						initialFieldValues: /* @__PURE__ */ new Map(),
@@ -467,6 +471,7 @@
 						notificationDismissTimers: {},
 						copyTitle: config.copyTitle,
 						copiedTitle: config.copiedTitle,
+						stoppedLabel: config.stoppedLabel,
 						assistantAvatarUrl: sanitizeUrl(config.assistantAvatarUrl) || null,
 						copiedMessageIndex: -1,
 						copyResetTimeoutId: null,
@@ -507,6 +512,7 @@
 						this.connection.on("ReceiveError", (error) => {
 							console.error("SignalR Error: ", error);
 							this.showSaveIndicator("Save failed", "text-danger");
+							if (this.stream && this.streamedAnswer) this.streamedAnswer.hasFailed = true;
 							if (this.isRecording) this.stopRecording();
 						});
 						this.connection.on("ReceiveTranscript", (itemId, text, isFinal) => {
@@ -754,13 +760,69 @@
 					isIndicator(message) {
 						return message.role === "indicator";
 					},
-					async sendMessage() {
-						let trimmedPrompt = this.prompt.trim();
-						if (!trimmedPrompt) return;
-						this.endActiveVoiceSession();
+					isAnswering() {
+						return !!this.stream || this.isSending;
+					},
+					isVoiceSessionLive() {
+						return this.isConversationMode || !!(this.realtimeController && this.realtimeController.isActive());
+					},
+					queueInput() {
+						const text = this.prompt.trim();
+						if (!text) return;
 						if (this.isRecording) this.stopRecording();
 						this._audioInputSent = true;
-						await this.flushPendingSave();
+						this.clearInput();
+						this.messageQueue.add(text);
+					},
+					clearInput() {
+						this.inputElement.value = "";
+						this.prompt = "";
+						this.messageQueue?.runChanged();
+					},
+					attachMessageQueue() {
+						if (!window.CoreAIChatQueue) return;
+						this.messageQueue = window.CoreAIChatQueue.attach({
+							inputElement: this.inputElement,
+							buttonElement: this.buttonElement,
+							scope: "interaction",
+							labels: config.queueLabels,
+							isBusy: () => this.isAnswering(),
+							canInterrupt: () => !!this.stream,
+							canSendNext: () => !this.isVoiceSessionLive() && !this.isNavigatingAway,
+							resumesOnLoad: () => false,
+							interrupt: () => this.stopAnswer(),
+							send: (text) => this.sendMessage(text),
+							queueInput: () => this.queueInput(),
+							canSteer: () => !!this.stream,
+							steer: (id, text) => this.connection.invoke("SteerRun", this.getItemId(), id, text),
+							withdraw: (id) => this.withdrawSteer(id),
+							showApplied: (text) => this.addMessage({
+								role: "user",
+								content: text
+							})
+						});
+					},
+					async withdrawSteer(id) {
+						if (this.connection?.state !== signalR.HubConnectionState.Connected) throw new Error("The chat is not connected.");
+						return await this.connection.invoke("WithdrawSteer", this.getItemId(), id);
+					},
+					async sendMessage(queuedText) {
+						const isQueued = typeof queuedText === "string";
+						let trimmedPrompt = (isQueued ? queuedText : this.prompt).trim();
+						if (!trimmedPrompt || this.isSending) return;
+						this.endActiveVoiceSession();
+						if (!isQueued) {
+							if (this.isRecording) this.stopRecording();
+							this._audioInputSent = true;
+							this.messageQueue?.resume();
+							this.clearInput();
+						}
+						this.isSending = true;
+						try {
+							await this.flushPendingSave();
+						} finally {
+							this.isSending = false;
+						}
 						this.addMessage({
 							role: "user",
 							content: trimmedPrompt
@@ -768,8 +830,18 @@
 						const clearHistoryBtn = document.getElementById("clearHistoryBtn");
 						if (clearHistoryBtn) clearHistoryBtn.classList.remove("d-none");
 						this.streamMessage(trimmedPrompt);
-						this.inputElement.value = "";
-						this.prompt = "";
+					},
+					stopAnswer() {
+						this.stream.dispose();
+						this.stream = null;
+						this.streamingFinished();
+						this.hideTypingIndicator();
+						const last = this.messages[this.messages.length - 1];
+						if (!last || last.role !== "assistant") return;
+						if (last.content) {
+							last.isStreaming = false;
+							last.isStopped = true;
+						} else this.messages.pop();
 					},
 					streamMessage(trimmedPrompt) {
 						if (this.stream) {
@@ -782,10 +854,37 @@
 						var content = "";
 						var references = {};
 						var lastResponseId = null;
+						const answer = this.streamedAnswer = { hasFailed: false };
 						var messageIndex = this.messages.length;
 						var currentItemId = this.getItemId();
+						const showAppliedSteers = (steers) => {
+							const answered = this.messages[messageIndex];
+							if (answered) {
+								this.processReferences(references, messageIndex);
+								answered.isStreaming = false;
+							}
+							this.hideTypingIndicator();
+							for (const steer of steers) {
+								this.messageQueue?.steerApplied(steer.steerId);
+								this.addMessage({
+									id: steer.messageId,
+									role: "user",
+									content: steer.content
+								});
+							}
+							content = "";
+							lastResponseId = null;
+							this.showTypingIndicator();
+							messageIndex = this.messages.length;
+						};
 						this.stream = this.connection.stream("SendMessage", currentItemId, trimmedPrompt).subscribe({
 							next: (chunk) => {
+								for (const steerId of chunk.notAppliedSteerIds || []) this.messageQueue?.steerNotApplied(steerId);
+								if (chunk.appliedSteers && chunk.appliedSteers.length) {
+									showAppliedSteers(chunk.appliedSteers);
+									return;
+								}
+								if (chunk.notAppliedSteerIds && chunk.notAppliedSteerIds.length) return;
 								let message = this.messages[messageIndex];
 								if (!message) {
 									if (chunk.sessionId && !currentItemId) this.setItemId(chunk.sessionId);
@@ -800,6 +899,7 @@
 									this.messages.push(newMessage);
 									message = newMessage;
 								}
+								if (chunk.isError) answer.hasFailed = true;
 								if (chunk.references && typeof chunk.references === "object" && Object.keys(chunk.references).length) for (const [key, value] of Object.entries(chunk.references)) references[key] = normalizeReference(value) ?? {};
 								if (chunk.content) {
 									if (chunk.responseId && lastResponseId && chunk.responseId !== lastResponseId) content += "\n\n";
@@ -823,6 +923,7 @@
 								if (this.isConversationMode && this.textToSpeechEnabled && msg && msg.content) this.synthesizeSpeech(msg.content);
 								this.stream?.dispose();
 								this.stream = null;
+								this.messageQueue?.runEnded(answer.hasFailed);
 							},
 							error: (err) => {
 								this.processReferences(references, messageIndex);
@@ -833,9 +934,11 @@
 								if (!this.isNavigatingAway) this.addMessage(this.getServiceDownMessage());
 								this.stream?.dispose();
 								this.stream = null;
+								this.messageQueue?.runEnded(true);
 								console.error("Stream error:", err);
 							}
 						});
+						this.messageQueue?.runChanged();
 					},
 					getServiceDownMessage() {
 						return {
@@ -860,6 +963,7 @@
 					streamingStarted() {
 						var stopIcon = this.buttonElement.getAttribute("data-stop-icon");
 						if (stopIcon) this.buttonElement.replaceChildren(DOMPurify.sanitize(stopIcon, { RETURN_DOM_FRAGMENT: true }));
+						this.buttonElement.removeAttribute("disabled");
 					},
 					streamingFinished() {
 						var startIcon = this.buttonElement.getAttribute("data-start-icon");
@@ -1028,6 +1132,7 @@
 						var next = this.realtimeButton && this.realtimeButton.nextElementSibling;
 						var audioSettings = next && next.id === "realtime-audio-settings" ? next : null;
 						if (audioSettings) audioSettings.hidden = !live;
+						if (!live) this.messageQueue?.sendNextSoon();
 					},
 					toggleConversationMode() {
 						if (this.isConversationMode) this.stopConversationMode();
@@ -1358,6 +1463,7 @@
 					setItemId(itemId) {
 						this.inputElement.setAttribute("data-interaction-id", itemId || "");
 						this.inputElement.setAttribute("data-item-id", itemId || "");
+						this.messageQueue?.setConversation(itemId);
 					},
 					resetInteraction() {
 						this.setItemId("");
@@ -1371,6 +1477,8 @@
 						this.chatContainer = document.querySelector(config.chatContainerElementSelector);
 						this.placeholder = document.querySelector(config.placeholderElementSelector);
 						this.inputElement?.setAttribute("data-webmcp-ignore", "");
+						this.attachMessageQueue();
+						this.messageQueue?.setConversation(this.getItemId());
 						const itemId = this.getItemId();
 						if (itemId) this.loadInteraction(itemId);
 						this.chatContainer.addEventListener("scroll", () => {
@@ -1378,33 +1486,28 @@
 							const atBottom = this.chatContainer.scrollHeight - this.chatContainer.clientHeight - this.chatContainer.scrollTop <= 30;
 							this.autoScroll = atBottom;
 						});
-						this.inputElement.addEventListener("keyup", (event) => {
-							if (this.stream != null) return;
-							if (event.key === "Enter" && !event.shiftKey) this.buttonElement.click();
+						this.inputElement.addEventListener("keydown", (event) => {
+							if (event.key !== "Enter" || event.shiftKey || this.isAnswering() && !this.messageQueue) return;
+							event.preventDefault();
+							if (this.isAnswering()) this.queueInput();
+							else this.buttonElement.click();
 						});
 						this.inputElement.addEventListener("input", (e) => {
 							this.handleUserInput(e);
-							if (e.target.value.trim()) this.buttonElement.removeAttribute("disabled");
+							if (e.target.value.trim() || this.isAnswering()) this.buttonElement.removeAttribute("disabled");
 							else this.buttonElement.setAttribute("disabled", true);
 						});
 						this.inputElement.addEventListener("paste", () => {
 							setTimeout(() => {
 								this.prompt = this.inputElement.value;
-								if (this.inputElement.value.trim()) this.buttonElement.removeAttribute("disabled");
+								if (this.inputElement.value.trim() || this.isAnswering()) this.buttonElement.removeAttribute("disabled");
 								else this.buttonElement.setAttribute("disabled", true);
 							}, 0);
 						});
 						this.buttonElement.addEventListener("click", () => {
 							if (this.stream != null) {
-								this.stream.dispose();
-								this.stream = null;
-								this.streamingFinished();
-								this.hideTypingIndicator();
-								if (this.messages.length > 0) {
-									const lastMsg = this.messages[this.messages.length - 1];
-									if (lastMsg.role === "assistant" && !lastMsg.content) this.messages.pop();
-									else if (lastMsg.isStreaming) lastMsg.isStreaming = false;
-								}
+								this.stopAnswer();
+								this.messageQueue?.pause();
 								return;
 							}
 							this.sendMessage();
@@ -1622,8 +1725,11 @@
 								self.stream = null;
 								self.hideTypingIndicator();
 								self.streamingFinished();
+								self.messageQueue?.pause();
 							}
-							self.connection.invoke("ClearHistory", itemId).catch((err) => console.error("Error clearing history:", err));
+							window.setTimeout(() => {
+								self.connection.invoke("ClearHistory", itemId).catch((err) => console.error("Error clearing history:", err));
+							}, 0);
 						};
 						if (typeof confirmDialog === "function") {
 							confirmDialog({

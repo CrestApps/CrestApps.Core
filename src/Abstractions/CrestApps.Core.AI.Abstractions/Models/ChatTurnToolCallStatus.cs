@@ -36,4 +36,9 @@ public enum ChatTurnToolCallStatus
     /// The call is to a tool the client runs, and waits for the client's result.
     /// </summary>
     AwaitingClient,
+
+    /// <summary>
+    /// The user stopped the turn before the call had a result. The call can have run in part, and it is not resumed.
+    /// </summary>
+    Stopped,
 }

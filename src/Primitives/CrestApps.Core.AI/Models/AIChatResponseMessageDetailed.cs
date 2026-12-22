@@ -21,6 +21,12 @@ public sealed class AIChatResponseMessageDetailed : AIResponseMessage
     public bool IsGeneratedPrompt { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the user stopped the answer before it was complete. The text and the tool
+    /// calls are what it had until then.
+    /// </summary>
+    public bool IsStopped { get; set; }
+
+    /// <summary>
     /// Gets or sets the title.
     /// </summary>
     public string Title { get; set; }
