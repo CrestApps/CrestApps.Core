@@ -25,6 +25,7 @@ public sealed class A2AHostAgentsTests
     [Theory]
     [InlineData("staff-agent", null, false, null)]
     [InlineData("missing-agent", null, false, null)]
+    [InlineData("built-in-agent", null, false, null)]
     [InlineData(null, "staff-agent", false, null)]
     [InlineData(null, "missing-agent", true, null)]
     [InlineData("missing-agent", "open-agent", false, null)]
@@ -151,8 +152,13 @@ public sealed class A2AHostAgentsTests
 
     private static ServiceProvider CreateServices(IAIToolAccessGate gate, bool signedIn)
     {
+        // The host never answers with an agent built into the application, even when it comes first.
+        var builtIn = CreateAgent("built-in-agent", AIToolCallers.Anyone);
+        builtIn.Put(new AgentMetadata { IsSystem = true });
+
         var agents = new List<AIProfile>
         {
+            builtIn,
             CreateAgent("open-agent", AIToolCallers.Anyone),
             CreateAgent("staff-agent", AIToolCallers.SignedInUsers),
             CreateAgent("second-agent", AIToolCallers.Anyone),

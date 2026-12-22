@@ -49,7 +49,9 @@ public sealed class McpServerOptions
 
     /// <summary>
     /// Gets or sets a value indicating whether every agent profile is exposed to MCP clients as a callable
-    /// tool. When <c>false</c> (the default), no agent is exposed unless it is named in <see cref="Agents"/>.
+    /// tool, except the agents built into the application (see <see cref="AgentMetadata.IsSystem"/>), which are
+    /// exposed only when this is off and <see cref="Agents"/> names them. When <c>false</c> (the default), no
+    /// agent is exposed unless it is named there.
     /// </summary>
     /// <remarks>
     /// Agents are gated separately from <see cref="ExposeAllTools"/> on purpose. An agent runs a whole AI

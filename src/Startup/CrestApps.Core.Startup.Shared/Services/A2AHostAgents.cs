@@ -33,12 +33,18 @@ public static class A2AHostAgents
         ArgumentNullException.ThrowIfNull(services);
 
         var profileManager = services.GetRequiredService<IAIProfileManager>();
-        var profiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
+
+        return await FilterCallableAgentsAsync(services, await profileManager.GetAsync(AIProfileType.Agent, cancellationToken) ?? [], cancellationToken);
+    }
+
+    private static async Task<List<AIProfile>> FilterCallableAgentsAsync(IServiceProvider services, IEnumerable<AIProfile> profiles, CancellationToken cancellationToken)
+    {
         var callable = new List<AIProfile>();
 
-        foreach (var profile in profiles ?? [])
+        foreach (var profile in profiles)
         {
-            if (await services.IsAIAgentOfferedAsync(profile, cancellationToken))
+            // The built-in agents work on the documents of a chat, which an A2A client has none of.
+            if (!profile.IsSystemAgent() && await services.IsAIAgentOfferedAsync(profile, cancellationToken))
             {
                 callable.Add(profile);
             }
@@ -74,15 +80,7 @@ public static class A2AHostAgents
 
         var profileManager = services.GetRequiredService<IAIProfileManager>();
         var allProfiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken) ?? [];
-        var profiles = new List<AIProfile>();
-
-        foreach (var profile in allProfiles)
-        {
-            if (await services.IsAIAgentOfferedAsync(profile, cancellationToken))
-            {
-                profiles.Add(profile);
-            }
-        }
+        var profiles = await FilterCallableAgentsAsync(services, allProfiles, cancellationToken);
 
         // The URL names the agent of a card; the message's metadata names one when the URL does not.
         var requestedName = !exposeAgentsAsSkill && !string.IsNullOrEmpty(queryAgentName)

@@ -134,8 +134,10 @@ public static class AIToolAuditArguments
         if (string.Equals(name, "key", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(name, "pin", StringComparison.OrdinalIgnoreCase) ||
             name.EndsWith("_pin", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("-pin", StringComparison.OrdinalIgnoreCase) ||
             name.EndsWith("Pin", StringComparison.Ordinal) ||
             name.EndsWith("_key", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("-key", StringComparison.OrdinalIgnoreCase) ||
             name.EndsWith("Key", StringComparison.Ordinal))
         {
             return true;
@@ -332,22 +334,29 @@ public static class AIToolAuditArguments
             case JsonValueKind.Array:
                 writer.WriteStartArray();
 
-                // Headers are also passed as a flat list, each name followed by its value.
+                // Headers are also passed as a flat list, each name followed by its value. A program's arguments are a
+                // list too, where the value of an option such as "--token" follows it wherever it stands.
                 var mayBePairs = element.GetArrayLength() % 2 == 0;
                 var isSecretValue = false;
+                var isSecretOptionValue = false;
                 var index = 0;
 
                 foreach (var item in element.EnumerateArray())
                 {
-                    if (isSecretValue)
+                    var text = GetText(item);
+
+                    // An option that takes no value is followed by the next option.
+                    if (isSecretValue || (isSecretOptionValue && text?.StartsWith("--", StringComparison.Ordinal) != true))
                     {
                         writer.WriteStringValue("…");
                         isSecretValue = false;
+                        isSecretOptionValue = false;
                     }
                     else
                     {
                         WriteWithoutSecrets(writer, item, depth + 1);
-                        isSecretValue = mayBePairs && index % 2 == 0 && IsSecretName(GetText(item));
+                        isSecretOptionValue = text?.StartsWith('-') == true && IsSecretName(text.TrimStart('-'));
+                        isSecretValue = !isSecretOptionValue && mayBePairs && index % 2 == 0 && IsSecretName(text);
                     }
 
                     index++;

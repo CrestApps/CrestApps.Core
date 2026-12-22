@@ -1236,6 +1236,34 @@ public sealed class McpServerBuilderExtensionsTests
     }
 
     /// <summary>
+    /// Verifies that exposing all agents leaves out an agent built into the application, which works on the documents of
+    /// a chat, and that naming it exposes it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "researcher")]
+    [InlineData(false, "pdf-agent")]
+    public async Task ListToolsHandler_ListsABuiltInAgent_OnlyWhenItIsNamed(bool exposeAllAgents, string expected)
+    {
+        var services = CreateServices(configureOptions: options =>
+        {
+            options.ExposeAllAgents = exposeAllAgents;
+            options.Agents = ["pdf-agent"];
+        });
+        var builtIn = CreateAgent("pdf-agent");
+        builtIn.Put(new AgentMetadata { IsSystem = true });
+
+        AddAgents(services, CreateAgent("researcher"), builtIn);
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var result = await InvokeListToolsHandlerAsync(
+            serviceProvider,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal([expected], result.Tools.Select(tool => tool.Name));
+    }
+
+    /// <summary>
     /// Verifies that an agent sharing a name with an exposed tool is dropped from the listing, so the listed
     /// name matches what the call handler — which resolves tools first — will actually invoke.
     /// </summary>

@@ -284,6 +284,14 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             metadata.Arguments = arguments;
         }
 
+        // The stored variables may hold a credential of the program they were entered for. Whoever sets another command may
+        // not know it, so that program does not get them; other arguments of the same command are still its own.
+        if (!string.IsNullOrWhiteSpace(existing.Command) &&
+            !string.Equals(existing.Command.Trim(), metadata.Command?.Trim(), StringComparison.Ordinal))
+        {
+            metadata.EnvironmentVariables = [];
+        }
+
         if (json.TryGetDictionaryValue(metadataNode, nameof(StdioMcpConnectionMetadata.EnvironmentVariables), out var environmentVariables))
         {
             metadata.EnvironmentVariables = KeepBlankValues(environmentVariables, metadata.EnvironmentVariables);

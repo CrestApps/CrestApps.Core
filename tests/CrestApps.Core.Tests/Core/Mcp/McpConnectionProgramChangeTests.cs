@@ -39,6 +39,34 @@ public sealed class McpConnectionProgramChangeTests
     }
 
     /// <summary>
+    /// Verifies that another command does not get the stored environment variables, whether the update leaves them out
+    /// or blank, while another argument of the same command keeps them.
+    /// </summary>
+    [Theory]
+    [InlineData("other-server", true, "", "")]
+    [InlineData("other-server", false, null, null)]
+    [InlineData(" server ", true, "stored", "--no-warnings")]
+    [InlineData(" server ", false, "stored", "--no-warnings")]
+    public async Task AnotherCommand_DoesNotGetTheStoredEnvironmentVariables(string command, bool sendsBlankVariables, string apiKey, string nodeOptions)
+    {
+        var connection = CreateConnection();
+        var data = CreateUnchangedData();
+        data[nameof(StdioMcpConnectionMetadata.Command)] = command;
+        data[nameof(StdioMcpConnectionMetadata.Arguments)] = new JsonArray("--other");
+
+        if (!sendsBlankVariables)
+        {
+            data.Remove(nameof(StdioMcpConnectionMetadata.EnvironmentVariables));
+        }
+
+        await UpdateAsync(connection, data);
+
+        var variables = connection.GetOrCreate<StdioMcpConnectionMetadata>().EnvironmentVariables;
+        Assert.Equal(apiKey, variables.GetValueOrDefault("API_KEY"));
+        Assert.Equal(nodeOptions, variables.GetValueOrDefault("NODE_OPTIONS"));
+    }
+
+    /// <summary>
     /// Verifies that saving the connection as it was, under another name, keeps the accepted tools. A blank environment
     /// variable keeps its stored value, so it is not a change.
     /// </summary>

@@ -21,6 +21,11 @@ public sealed class AIToolAuditSecretTests
     [InlineData("""["Authorization","hunter2"]""")]
     [InlineData("""["Accept","text/html","Authorization","hunter2"]""")]
     [InlineData("""["Authorization: Bearer hunter2"]""")]
+    [InlineData("""["run","--token","hunter2"]""")]
+    [InlineData("""["run","--no-auth","--token","hunter2"]""")]
+    [InlineData("""{"command":"npx","arguments":["server","--password","hunter2"]}""")]
+    [InlineData("""{"name":"ocp-apim-subscription-key","value":"hunter2"}""")]
+    [InlineData("""{"x-functions-key":"hunter2"}""")]
     [InlineData("""{"url":"https://example.com/?api_key=hunter2"}""")]
     public void Arguments_LeaveOutASecretInJson(string json)
     {
@@ -40,10 +45,12 @@ public sealed class AIToolAuditSecretTests
         {
             ["headers"] = """[{"name":"Accept","value":"text/html"},{"name":"Authorization","value":"hunter2"}]""",
             ["list"] = """["cats","dogs","birds"]""",
+            ["arguments"] = """["run","--no-auth","--verbose","-y","server"]""",
         });
 
         Assert.Equal("""[{"name":"Accept","value":"text/html"},{"name":"Authorization"}]""", values["headers"]);
         Assert.Equal("""["cats","dogs","birds"]""", values["list"]);
+        Assert.Equal("""["run","--no-auth","--verbose","-y","server"]""", values["arguments"]);
     }
 
     /// <summary>
@@ -78,6 +85,15 @@ public sealed class AIToolAuditSecretTests
     [InlineData("the password: hunter2", "the password: …")]
     [InlineData("password => \"hunter2 and more\" ok", "password => \"…\" ok")]
     [InlineData("Server=db;Password=hunter2;Database=shop", "Server=db;Password=…;Database=shop")]
+    [InlineData("Cookie=a=b; sid=hunter2", "Cookie=…")]
+    [InlineData("Authorization=Digest username=\"ann\", response=\"hunter2\"", "Authorization=…")]
+    [InlineData("https://example.com/a?cookie=hunter2&page=2", "https://example.com/a?cookie=…&page=2")]
+    [InlineData("ocp-apim-subscription-key: hunter2", "ocp-apim-subscription-key: …")]
+    [InlineData("tool --api-key hunter2 --page 2", "tool --api-key … --page 2")]
+    [InlineData("tool -Password 'hunter2 and more' -Page 2", "tool -Password '…' -Page 2")]
+    [InlineData("--token=hunter2 --page 2", "--token=… --page 2")]
+    [InlineData("-----BEGIN RSA PRIVATE KEY-----\nhunter2\n-----END RSA PRIVATE KEY----- ok", "-----BEGIN RSA PRIVATE KEY-----…-----END RSA PRIVATE KEY----- ok")]
+    [InlineData("-----BEGIN PRIVATE KEY-----\nhunter2", "-----BEGIN PRIVATE KEY-----…")]
     [InlineData("it is eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.hunter2 now", "it is … now")]
     public void Text_HidesTheCredentialsItSpellsOut(string text, string expected)
     {
@@ -106,6 +122,11 @@ public sealed class AIToolAuditSecretTests
     [InlineData("Basic training starts on Monday")]
     [InlineData("a = b == c; d: e")]
     [InlineData("status code: 200")]
+    [InlineData("tool --no-auth --verbose -y server")]
+    [InlineData("a well-known key - the token of a friend")]
+    [InlineData("-----BEGIN CERTIFICATE----- abc -----END CERTIFICATE-----")]
+    [InlineData("-----BEGIN PRIVATE KEY-----")]
+    [InlineData("--token")]
     [InlineData("https://")]
     [InlineData("password:")]
     [InlineData("?token=&page=2")]
@@ -123,7 +144,7 @@ public sealed class AIToolAuditSecretTests
     [Fact]
     public void AnyText_IsReadQuickly_AndNeverThrows()
     {
-        string[] parts = ["token=", "token: ", "://", "://a@", "bearer ", "basic ", "eyJ", "eyJ.", "::", "= ", "\"", "'\\", "password=\"\\", "a", " ", "\ud800", "Cookie: \"", "[{"];
+        string[] parts = ["-----BEGIN ", "-----BEGIN PRIVATE KEY-----", "--token ", "-", "token=", "token: ", "://", "://a@", "bearer ", "basic ", "eyJ", "eyJ.", "::", "= ", "\"", "'\\", "password=\"\\", "a", " ", "\ud800", "Cookie: \"", "[{"];
         var started = Stopwatch.GetTimestamp();
 
         foreach (var part in parts)

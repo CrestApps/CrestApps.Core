@@ -266,6 +266,8 @@ internal static class McpExposedToolTable
     /// has for what the agent is for. Availability (<c>AlwaysAvailable</c> versus <c>OnDemand</c>) is deliberately
     /// ignored: that governs a completion's token budget, not who may reach the agent from outside. An agent runs its
     /// own configured tools, each checked for the same caller, which the tool allow-list neither grants nor restricts.
+    /// Exposing all agents leaves out the ones built into the application: they work on the documents of a chat, which
+    /// an MCP client has none of, and most are open to anyone. Naming one exposes it.
     /// </remarks>
     private static async Task AddAgentsAsync(
         IServiceProvider services,
@@ -297,7 +299,7 @@ internal static class McpExposedToolTable
         {
             if (string.IsNullOrEmpty(agent.Name) ||
                 string.IsNullOrEmpty(agent.Description) ||
-                (!exposeAllAgents && !allowList.Contains(agent.Name)))
+                (exposeAllAgents ? agent.IsSystemAgent() : !allowList.Contains(agent.Name)))
             {
                 continue;
             }

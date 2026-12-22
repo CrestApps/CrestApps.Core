@@ -4,13 +4,13 @@ namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
 /// Hides the credentials a text spells out before the text is audited: the user info and the secret parameters of a URL,
-/// the value given to a name that looks secret (<c>api_key=x</c>, <c>Authorization: Bearer x</c>), a bearer or basic
-/// credential on its own, and JSON Web Tokens.
+/// the value given to a name that looks secret (<c>api_key=x</c>, <c>Authorization: Bearer x</c>, <c>--token x</c>), a
+/// bearer or basic credential on its own, JSON Web Tokens, and private keys in PEM format.
 /// </summary>
 /// <remarks>
 /// The text is read once from start to end and no match looks further back than a name is long, so the time taken grows
-/// with the length of the text only. A secret in a form that nothing tells apart from ordinary text, such as "the
-/// password is x", stays.
+/// with the length of the text only. A secret in a form that nothing tells apart from ordinary text stays, such as "the
+/// password is x", the second word of "password: two words", or the "user:password" of a program's "-u" option.
 /// </remarks>
 internal static class AIToolAuditSecretText
 {
@@ -38,6 +38,12 @@ internal static class AIToolAuditSecretText
     /// The length from which a plain word after a scheme is taken for its credential.
     /// </summary>
     private const int MinCredentialLength = 8;
+
+    private const string PemBegin = "-----BEGIN ";
+
+    private const string PemEnd = "-----END ";
+
+    private const string PemDashes = "-----";
 
     // The authentication schemes whose credential is the one word after them.
     private static readonly string[] _singleValueSchemes = ["bearer", "basic", "token", "apikey"];
@@ -121,6 +127,12 @@ internal static class AIToolAuditSecretText
             case ':':
             case '=':
                 return TryFindNamedValue(text, index, floor, out start, out end);
+
+            case '-' when text[index..].StartsWith(PemBegin, StringComparison.Ordinal):
+                return TryFindPrivateKey(text, index + PemBegin.Length, out start, out end);
+
+            case '-' when IsOptionStart(text, index):
+                return TryFindOptionValue(text, index, out start, out end);
 
             case 'b' or 'B' when IsWordStart(text, index):
                 return TryFindSchemeCredential(text, index, out start, out end);
@@ -234,12 +246,88 @@ internal static class AIToolAuditSecretText
         {
             end = SkipValue(text, SkipWhiteSpace(text, end), isAssignment);
         }
-        else if (!isAssignment && IsHeaderWithManyValues(name))
+        else if (!isParameter && IsHeaderWithManyValues(name))
         {
             end = !isQuotedName && before is '"' or '\''
                 ? FindQuote(text, start, before)
                 : SkipLine(text, start);
         }
+
+        return end > start;
+    }
+
+    /// <summary>
+    /// Finds the value of a command line option whose name looks secret, such as <c>--api-key x</c>. The value after a
+    /// <c>=</c> or a <c>:</c> is found by that mark.
+    /// </summary>
+    private static bool TryFindOptionValue(ReadOnlySpan<char> text, int index, out int start, out int end)
+    {
+        start = 0;
+        end = 0;
+
+        var nameStart = index;
+
+        while (nameStart < text.Length && nameStart - index < 2 && text[nameStart] == '-')
+        {
+            nameStart++;
+        }
+
+        var nameEnd = nameStart;
+
+        while (nameEnd < text.Length && nameEnd - nameStart < MaxNameLength && IsNameCharacter(text[nameEnd]))
+        {
+            nameEnd++;
+        }
+
+        start = SkipWhiteSpace(text, nameEnd);
+
+        // An option that takes no value is followed by the next option.
+        if (start == nameEnd ||
+            text[start..].StartsWith("--", StringComparison.Ordinal) ||
+            !AIToolAuditArguments.LooksSecret(text[nameStart..nameEnd].ToString()))
+        {
+            return false;
+        }
+
+        if (start < text.Length && text[start] is '"' or '\'')
+        {
+            var quote = text[start];
+
+            start++;
+            end = FindQuote(text, start, quote);
+        }
+        else
+        {
+            end = SkipValue(text, start, isAssignment: false);
+        }
+
+        return end > start;
+    }
+
+    /// <summary>
+    /// Finds the content of a private key in PEM format. Certificates and public keys are no secret.
+    /// </summary>
+    private static bool TryFindPrivateKey(ReadOnlySpan<char> text, int labelStart, out int start, out int end)
+    {
+        start = 0;
+        end = 0;
+
+        var label = text.Slice(labelStart, Math.Min(MaxNameLength, text.Length - labelStart));
+        var labelLength = label.IndexOf(PemDashes, StringComparison.Ordinal);
+
+        if (labelLength < 0 || !label[..labelLength].Contains("PRIVATE KEY", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        start = labelStart + labelLength + PemDashes.Length;
+
+        // A key that is cut has no end.
+        var length = text[start..].IndexOf(PemEnd, StringComparison.Ordinal);
+
+        end = length < 0
+            ? text.Length
+            : start + length;
 
         return end > start;
     }
@@ -306,6 +394,9 @@ internal static class AIToolAuditSecretText
 
     private static bool IsWordStart(ReadOnlySpan<char> text, int index)
         => index == 0 || !char.IsLetterOrDigit(text[index - 1]);
+
+    private static bool IsOptionStart(ReadOnlySpan<char> text, int index)
+        => index == 0 || char.IsWhiteSpace(text[index - 1]) || text[index - 1] is '"' or '\'';
 
     private static bool IsNameCharacter(char character)
         => char.IsAsciiLetterOrDigit(character) || character is '_' or '-' or '.' or '[' or ']';
