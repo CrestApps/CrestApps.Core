@@ -1,4 +1,5 @@
-﻿using CrestApps.Core.AI.Mcp.Knowledge;
+﻿using System.Text.Json;
+using CrestApps.Core.AI.Mcp.Knowledge;
 using CrestApps.Core.AI.Mcp.Knowledge.Handlers;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
@@ -7,6 +8,7 @@ using CrestApps.Core.Infrastructure.Indexing;
 using CrestApps.Core.Services;
 using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using Moq;
 
@@ -36,7 +38,11 @@ public sealed class DataSourceFigureResourceHandlerTests
         var blob = Assert.IsType<BlobResourceContents>(Assert.Single(result.Contents));
 
         Assert.Equal("image/png", blob.MimeType);
-        Assert.Equal([1, 2, 3, 4], blob.Blob.ToArray());
+        Assert.Equal([1, 2, 3, 4], blob.DecodedData.ToArray());
+
+        // What the client receives is the base64 text of the bytes, not the bytes themselves.
+        var json = JsonSerializer.SerializeToNode<ResourceContents>(blob, McpJsonUtilities.DefaultOptions);
+        Assert.Equal("AQIDBA==", json["blob"].GetValue<string>());
     }
 
     /// <summary>

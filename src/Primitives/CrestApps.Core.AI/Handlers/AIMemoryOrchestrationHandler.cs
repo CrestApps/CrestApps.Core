@@ -4,6 +4,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tools;
+using CrestApps.Core.Security;
 using CrestApps.Core.Templates.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,7 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
     private readonly IOptionsMonitor<ChatInteractionMemoryOptions> _chatInteractionMemoryOptions;
     private readonly AIToolDefinitionOptions _toolDefinitions;
     private readonly ILogger<AIMemoryOrchestrationHandler> _logger;
+    private readonly IUserAccessor _userAccessor;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AIMemoryOrchestrationHandler"/> class.
@@ -27,18 +29,21 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
     /// <param name="chatInteractionMemoryOptions">The chat interaction memory options.</param>
     /// <param name="toolDefinitions">The tool definitions.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="userAccessor">The caller the memory belongs to.</param>
     public AIMemoryOrchestrationHandler(
         ITemplateService templateService,
         IHttpContextAccessor httpContextAccessor,
         IOptionsMonitor<ChatInteractionMemoryOptions> chatInteractionMemoryOptions,
         IOptions<AIToolDefinitionOptions> toolDefinitions,
-        ILogger<AIMemoryOrchestrationHandler> logger)
+        ILogger<AIMemoryOrchestrationHandler> logger,
+        IUserAccessor userAccessor = null)
     {
         _templateService = templateService;
         _httpContextAccessor = httpContextAccessor;
         _chatInteractionMemoryOptions = chatInteractionMemoryOptions;
         _toolDefinitions = toolDefinitions.Value;
         _logger = logger;
+        _userAccessor = userAccessor;
     }
 
     /// <summary>
@@ -68,7 +73,7 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
             return;
         }
 
-        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_httpContextAccessor);
+        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_userAccessor, _httpContextAccessor);
         if (string.IsNullOrEmpty(userId))
         {
             if (_logger.IsEnabled(LogLevel.Debug))

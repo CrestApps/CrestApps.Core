@@ -98,22 +98,14 @@ public static class McpToolResultMapper
 
                 case DataContent data when data.HasTopLevelMediaType("image"):
 
-                    blocks.Add(new ImageContentBlock
-                    {
-                        Data = data.Data,
-                        MimeType = data.MediaType,
-                    });
+                    // The protocol carries the bytes as base64, which FromBytes encodes.
+                    blocks.Add(ImageContentBlock.FromBytes(data.Data, data.MediaType));
 
                     break;
 
                 case DataContent data:
 
-                    blocks.Add(new BlobResourceContents
-                    {
-                        Uri = data.Uri,
-                        MimeType = data.MediaType,
-                        Blob = data.Data,
-                    }.ToResourceBlock());
+                    blocks.Add(BlobResourceContents.FromBytes(data.Data, data.Uri, data.MediaType).ToResourceBlock());
 
                     break;
 

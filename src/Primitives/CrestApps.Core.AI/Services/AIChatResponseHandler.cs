@@ -2,6 +2,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.ResponseHandling;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CrestApps.Core.AI.Services;
@@ -136,6 +137,12 @@ public sealed class AIChatResponseHandler : IChatResponseHandler
         if (context.ContinuesOnNextPage)
         {
             completionContext.AdditionalProperties[AICompletionContextKeys.ContinuesOnNextPage] = true;
+        }
+
+        // None of them is offered until the tool registry says so.
+        if (context.ClientTools is { Count: > 0 })
+        {
+            OfferedClientTools.Set([]);
         }
 
         // The tools a client declares are offered only where the profile, or the chat interaction, opts in.

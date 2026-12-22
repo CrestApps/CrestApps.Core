@@ -139,12 +139,11 @@ public sealed class DataSourceFigureResourceHandler : McpResourceTypeHandlerBase
         {
             Contents =
             [
-                new BlobResourceContents
-                {
-                    Uri = uri,
-                    MimeType = string.IsNullOrWhiteSpace(entry.MediaType) ? "application/octet-stream" : entry.MediaType,
-                    Blob = content,
-                }
+                // The protocol carries the bytes as base64, which FromBytes encodes.
+                BlobResourceContents.FromBytes(
+                    content,
+                    uri,
+                    string.IsNullOrWhiteSpace(entry.MediaType) ? "application/octet-stream" : entry.MediaType),
             ],
         };
     }

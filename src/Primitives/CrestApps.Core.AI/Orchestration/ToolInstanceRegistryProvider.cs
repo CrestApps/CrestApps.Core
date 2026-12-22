@@ -1,5 +1,6 @@
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.AI.Tooling.Instances;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -121,7 +122,7 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
                 // An administrator's "always ask" on the instance is a floor no approval policy lowers.
                 ApprovalFloor = subject.ApprovalFloor,
                 AccessSubject = subject,
-                CreateAsync = _ => ValueTask.FromResult(SafeCreate(source, instance)),
+                CreateAsync = _ => ValueTask.FromResult(SafeCreate(source, instance, functionName)),
             });
         }
 
@@ -143,11 +144,16 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
         CancellationToken cancellationToken)
         => ValueTask.FromResult(true);
 
-    private AITool SafeCreate(IAIToolInstanceSource source, AIToolInstance instance)
+    private AITool SafeCreate(IAIToolInstanceSource source, AIToolInstance instance, string functionName)
     {
         try
         {
-            return source.CreateTool(instance);
+            var tool = source.CreateTool(instance);
+
+            // The rule and the settings of the instance are read again on each call.
+            return tool is AIFunction function
+                ? new ToolInstanceFunction(function, instance, functionName)
+                : tool;
         }
         catch (Exception ex)
         {

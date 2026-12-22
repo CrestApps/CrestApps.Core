@@ -95,6 +95,14 @@ public sealed class AGUIRunEventWriter
     public Func<string, CancellationToken, ValueTask<string>> ToolDisplayTextResolver { get; set; }
 
     /// <summary>
+    /// Gets or sets what tells whether a tool the client declared was offered to the model as the client's. A client may
+    /// declare a name that a tool of the application has: the application's tool is offered then, and a call to it must
+    /// not wait for the client, whose text would be taken for the tool's result. Without it, every declared tool counts
+    /// as the client's. Set it before the run writes its first tool call.
+    /// </summary>
+    public Func<string, bool> IsClientToolOffered { get; set; }
+
+    /// <summary>
     /// Gets the run id.
     /// </summary>
     public string RunId { get; }
@@ -513,7 +521,7 @@ public sealed class AGUIRunEventWriter
             return;
         }
 
-        var status = _clientToolNames.Contains(call.Name)
+        var status = _clientToolNames.Contains(call.Name) && IsClientToolOffered?.Invoke(call.Name) != false
             ? ChatTurnToolCallStatus.AwaitingClient
             : ChatTurnToolCallStatus.Requested;
 
@@ -539,6 +547,8 @@ public sealed class AGUIRunEventWriter
             record = await StartToolCallAsync(call, messageId, ChatTurnToolCallStatus.Requested, approvalRequestId: null, cancellationToken);
         }
 
+        // A call that came as an approval request runs on the server, whatever tools the client declared.
+        record.Status = ChatTurnToolCallStatus.Requested;
         record.NeedsNoApproval = true;
         record.Refused = refused;
     }

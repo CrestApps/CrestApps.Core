@@ -11,6 +11,7 @@ using CrestApps.Core.AI.Resilience;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.AI.Tools;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using CrestApps.Core.Templates.Services;
 using Microsoft.AspNetCore.Http;
@@ -48,6 +49,7 @@ internal sealed class ConversationMemoryOrchestrationHandler : IOrchestrationCon
     private readonly IServiceProvider _serviceProvider;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ConversationMemoryOrchestrationHandler> _logger;
+    private readonly IUserAccessor _userAccessor;
 
     public ConversationMemoryOrchestrationHandler(
         IAIDeploymentManager deploymentManager,
@@ -58,7 +60,8 @@ internal sealed class ConversationMemoryOrchestrationHandler : IOrchestrationCon
         IOptionsMonitor<ChatInteractionMemoryOptions> chatInteractionMemoryOptions,
         IServiceProvider serviceProvider,
         TimeProvider timeProvider,
-        ILogger<ConversationMemoryOrchestrationHandler> logger)
+        ILogger<ConversationMemoryOrchestrationHandler> logger,
+        IUserAccessor userAccessor = null)
     {
         _deploymentManager = deploymentManager;
         _clientFactory = clientFactory;
@@ -69,6 +72,7 @@ internal sealed class ConversationMemoryOrchestrationHandler : IOrchestrationCon
         _serviceProvider = serviceProvider;
         _timeProvider = timeProvider;
         _logger = logger;
+        _userAccessor = userAccessor;
     }
 
     public Task BuildingAsync(OrchestrationContextBuildingContext context, CancellationToken cancellationToken = default)
@@ -363,7 +367,7 @@ internal sealed class ConversationMemoryOrchestrationHandler : IOrchestrationCon
         var orchestration = context.OrchestrationContext;
 
         // Past conversations belong to a signed-in user; a visitor has none that can be tied to them safely.
-        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_httpContextAccessor);
+        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_userAccessor, _httpContextAccessor);
 
         if (string.IsNullOrEmpty(userId) || orchestration.DisableTools || AIInvocationScope.Current is null)
         {

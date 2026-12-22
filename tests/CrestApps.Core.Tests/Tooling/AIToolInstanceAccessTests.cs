@@ -201,6 +201,41 @@ public sealed class AIToolInstanceAccessTests
         Assert.Equal(valid, context.Result.Succeeded);
     }
 
+    [Fact]
+    public async Task AnOfferedInstance_IsCheckedAgainstTheRuleItHasNow_AndDoesNotRunOnceRemoved()
+    {
+        var instance = CreateHttpInstance("weather", "GET");
+        instance.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.SignedInUsers });
+
+        var instances = new List<AIToolInstance> { instance };
+        using var provider = BuildRegistryProvider(instances);
+        var registryProvider = new ToolInstanceRegistryProvider(provider, provider.GetRequiredService<ILogger<ToolInstanceRegistryProvider>>());
+
+        var entry = Assert.Single(await registryProvider.GetToolsAsync(new AICompletionContext { ToolInstanceNames = ["weather"] }, TestContext.Current.CancellationToken));
+        var tool = await entry.CreateAsync(provider);
+        var current = Assert.IsAssignableFrom<ICurrentAccessSubject>(tool.GetService<ICurrentAccessSubject>());
+
+        Assert.True(await CanCallAsync(await current.GetCurrentSubjectAsync(provider, TestContext.Current.CancellationToken), CreateUser("Editor"), null));
+
+        // An administrator changes the rule, and then removes the tool, while a voice session still offers it.
+        var changed = CreateHttpInstance("weather", "GET");
+        changed.Put(new AIToolInstanceAccessMetadata { Callers = AIToolCallers.Permissions, Permissions = ["Admin"] });
+        instances[0] = changed;
+
+        var subject = await current.GetCurrentSubjectAsync(provider, TestContext.Current.CancellationToken);
+
+        Assert.False(await CanCallAsync(subject, CreateUser("Editor"), null));
+        Assert.True(await CanCallAsync(subject, CreateUser("Administrator"), null));
+
+        instances.Clear();
+
+        Assert.Null(await current.GetCurrentSubjectAsync(provider, TestContext.Current.CancellationToken));
+
+        var result = await ((AIFunction)tool).InvokeAsync(new AIFunctionArguments { Services = provider }, TestContext.Current.CancellationToken);
+
+        Assert.Contains("was not run", result.ToString(), StringComparison.Ordinal);
+    }
+
     private static async Task<bool> CanCallAsync(AIToolAccessSubject subject, ClaimsPrincipal user, string defaultPolicy)
     {
         var services = new ServiceCollection();

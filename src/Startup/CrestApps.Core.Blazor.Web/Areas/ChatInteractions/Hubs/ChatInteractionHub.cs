@@ -11,7 +11,10 @@ using Microsoft.AspNetCore.Authorization;
 
 namespace CrestApps.Core.Blazor.Web.Areas.ChatInteractions.Hubs;
 
-[Authorize]
+/// <summary>
+/// The hub of the chat interactions, which only administrators may use, as the pages that show them.
+/// </summary>
+[Authorize(Policy = "Admin")]
 public sealed class ChatInteractionHub : ChatInteractionHubBase
 {
     private readonly CitationReferenceCollector _citationCollector;

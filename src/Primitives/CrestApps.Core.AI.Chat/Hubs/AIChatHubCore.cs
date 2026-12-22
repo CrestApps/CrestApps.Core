@@ -1103,6 +1103,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             // clients at all.
             Clients = new AGUIHubCallerClients<TClient>(output is null ? null : Clients, turn);
             turn.Events.ToolDisplayTextResolver ??= CreateToolDisplayTextResolver(services);
+            turn.Events.IsClientToolOffered ??= OfferedClientTools.Contains;
 
             try
             {

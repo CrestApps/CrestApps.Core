@@ -1,6 +1,8 @@
+using System.Text.Json;
 using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Services;
 using Microsoft.Extensions.AI;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
 namespace CrestApps.Core.Tests.Core.Mcp;
@@ -111,7 +113,11 @@ public sealed class McpToolResultMapperTests
         var image = Assert.IsType<ImageContentBlock>(result.Content[1]);
 
         Assert.Equal("image/png", image.MimeType);
-        Assert.Equal([1, 2, 3, 4], image.Data.ToArray());
+        Assert.Equal([1, 2, 3, 4], image.DecodedData.ToArray());
+
+        // What the client receives is the base64 text of the bytes, not the bytes themselves.
+        var json = JsonSerializer.SerializeToNode<ContentBlock>(image, McpJsonUtilities.DefaultOptions);
+        Assert.Equal("AQIDBA==", json["data"].GetValue<string>());
     }
 
     /// <summary>

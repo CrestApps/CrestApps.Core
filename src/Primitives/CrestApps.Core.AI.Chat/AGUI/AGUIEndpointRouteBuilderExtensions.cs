@@ -6,6 +6,7 @@ using AGUI.Formatting;
 using CrestApps.Core.AI.AGUI;
 using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Tooling;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -28,8 +29,9 @@ public static class AGUIEndpointRouteBuilderExtensions
 
     /// <summary>
     /// Maps the AG-UI endpoint on the given chat hub. The run goes through the hub's own pipeline, so the hub's
-    /// profile and session authorization apply. Add authorization and rate limiting to the returned builder as the
-    /// host needs.
+    /// profile and session authorization apply, and so do the <c>[Authorize]</c> attributes on the hub's class. An
+    /// <c>[AllowAnonymous]</c> on the hub is not carried over: it would undo the authorization the host adds to the
+    /// returned builder. Add that authorization and rate limiting as the host needs.
     /// </summary>
     /// <typeparam name="THub">The chat hub of the host.</typeparam>
     /// <param name="endpoints">The endpoint route builder.</param>
@@ -43,8 +45,10 @@ public static class AGUIEndpointRouteBuilderExtensions
 
     /// <summary>
     /// Maps the AG-UI endpoint on the given chat hub, whose client contract extends <see cref="IAIChatHubClient"/>.
-    /// The run goes through the hub's own pipeline, so the hub's profile and session authorization apply. Add
-    /// authorization and rate limiting to the returned builder as the host needs.
+    /// The run goes through the hub's own pipeline, so the hub's profile and session authorization apply, and so do the
+    /// <c>[Authorize]</c> attributes on the hub's class. An <c>[AllowAnonymous]</c> on the hub is not carried over: it
+    /// would undo the authorization the host adds to the returned builder. Add that authorization and rate limiting as
+    /// the host needs.
     /// </summary>
     /// <typeparam name="THub">The chat hub of the host.</typeparam>
     /// <typeparam name="TClient">The hub's client contract.</typeparam>
@@ -58,7 +62,11 @@ public static class AGUIEndpointRouteBuilderExtensions
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentException.ThrowIfNullOrEmpty(pattern);
 
+        // SignalR applies these to the hub's own endpoint; the hub is not reached through it here.
+        var authorization = typeof(THub).GetCustomAttributes(inherit: true).OfType<IAuthorizeData>().Cast<object>().ToArray();
+
         return endpoints.MapPost(pattern, (HttpContext httpContext) => RunAsync<THub, TClient>(httpContext))
+            .WithMetadata(authorization)
             .DisableAntiforgery();
     }
 

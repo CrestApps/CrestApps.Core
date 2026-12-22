@@ -192,7 +192,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
 
             if (logger?.IsEnabled(LogLevel.Debug) == true)
             {
-                logger.LogDebug("AI tool '{ToolName}' called {Method} {Uri} -> {StatusCode}.", _name, method.Method, requestUri, (int)response.StatusCode);
+                logger.LogDebug("AI tool '{ToolName}' called {Method} {Uri} -> {StatusCode}.", _name, method.Method, GetLoggedAddress(requestUri), (int)response.StatusCode);
             }
 
             return JsonSerializer.Serialize(new
@@ -211,10 +211,19 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         }
         catch (Exception ex)
         {
-            logger?.LogError(ex, "AI tool '{ToolName}' failed calling {Uri}.", _name, requestUri);
+            logger?.LogError(ex, "AI tool '{ToolName}' failed calling {Uri}.", _name, GetLoggedAddress(requestUri));
 
             return Error($"The request failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Gets what the log shows of a request's address: the server only. The path and the query may hold a secret
+    /// parameter, and the user information may hold a password.
+    /// </summary>
+    private static string GetLoggedAddress(Uri requestUri)
+    {
+        return requestUri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
     }
 
     private Uri BuildRequestUri(AIFunctionArguments arguments, AIToolParameterResolution resolution)

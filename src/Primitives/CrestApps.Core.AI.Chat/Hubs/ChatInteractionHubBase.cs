@@ -942,6 +942,15 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         {
             try
             {
+                // The handlers change the interaction by its id (they end it, or send it to another response handler), so
+                // the caller must be allowed to use it, as every other method of the hub requires.
+                var interaction = await services.GetRequiredService<ICatalogManager<ChatInteraction>>().FindByIdAsync(sessionId);
+
+                if (interaction is null || !await AuthorizeAsync(services, interaction))
+                {
+                    return;
+                }
+
                 var handler = services.GetKeyedService<IChatNotificationActionHandler>(actionName);
                 if (handler is null)
                 {

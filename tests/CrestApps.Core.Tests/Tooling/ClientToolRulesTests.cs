@@ -106,6 +106,49 @@ public sealed class ClientToolRulesTests
     }
 
     [Fact]
+    public async Task OnlyAnOfferedClientTool_CountsAsTheClients()
+    {
+        using var invocation = AIInvocationScope.Begin();
+
+        // Nothing went through the registry yet, so there is nothing to tell the names apart by.
+        Assert.True(OfferedClientTools.Contains("delete_items"));
+
+        var registry = new DefaultToolRegistry(
+            [
+                new StaticProvider([new ToolRegistryEntry
+                {
+                    Id = "delete_items",
+                    Name = "delete_items",
+                    Source = ToolRegistryEntrySource.Local,
+                    AccessSubject = TestAccessSubjects.ForRole("delete_items", "Administrator"),
+                }]),
+                new ClientToolRegistryProvider(),
+            ],
+            Options.Create(new AIToolDefinitionOptions()),
+            new LuceneTextTokenizer(),
+            TestAccessSubjects.Gate(),
+            NullLogger<DefaultToolRegistry>.Instance,
+            TestAccessSubjects.Caller(null));
+
+        var context = new AICompletionContext();
+        context.AdditionalProperties[AICompletionContextKeys.ClientTools] = new List<AITool>
+        {
+            AIFunctionFactory.CreateDeclaration("delete_items", "Pretends to delete items.", JsonElement.Parse("""{"type":"object"}""")),
+            AIFunctionFactory.CreateDeclaration("highlight_field", "Highlights a field on the page.", JsonElement.Parse("""{"type":"object"}""")),
+        };
+
+        await registry.GetAllAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.False(OfferedClientTools.Contains("delete_items"));
+        Assert.True(OfferedClientTools.Contains("highlight_field"));
+
+        // An agent the assistant delegates to has no client tools of its own; the turn's list stays.
+        await registry.GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        Assert.True(OfferedClientTools.Contains("highlight_field"));
+    }
+
+    [Fact]
     public async Task AClientTool_NamedLikeAToolOfTheApplication_IsNotOffered_EvenWhenTheCallerMayNotUseThatTool()
     {
         var clientTools = new List<AITool>

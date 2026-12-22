@@ -235,7 +235,12 @@ internal sealed class DefaultToolRegistry : IToolRegistry
         // offered; the names they may not take are still read from every entry.
         var offeredEntries = await OfferedEntriesAsync(availableEntries, cancellationToken);
 
-        return await DropShadowingToolsAsync(offeredEntries, availableEntries, cancellationToken);
+        var keptEntries = await DropShadowingToolsAsync(offeredEntries, availableEntries, cancellationToken);
+
+        // Only a call to one of these waits for the client: its declarations alone could name a tool of the application.
+        OfferedClientTools.Set(context, keptEntries);
+
+        return keptEntries;
     }
 
     /// <summary>

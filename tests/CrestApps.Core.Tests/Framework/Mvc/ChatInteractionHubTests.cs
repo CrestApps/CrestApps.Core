@@ -1323,11 +1323,54 @@ public sealed class ChatInteractionHubTests
         return profile;
     }
 
+    [Theory]
+    [InlineData("chat-1", true, true)]
+    [InlineData("chat-1", false, false)]
+    [InlineData("unknown", true, false)]
+    public async Task HandleNotificationAction_RunsOnlyForAnInteractionTheCallerMayUse(string sessionId, bool mayUse, bool expected)
+    {
+        // Arrange
+        var interaction = new ChatInteraction { ItemId = "chat-1" };
+        var manager = new Mock<ICatalogManager<ChatInteraction>>();
+        manager.Setup(m => m.FindByIdAsync("chat-1", It.IsAny<CancellationToken>())).ReturnsAsync(interaction);
+
+        var handler = new Mock<IChatNotificationActionHandler>();
+        using var services = new ServiceCollection()
+            .AddSingleton(manager.Object)
+            .AddKeyedSingleton("end-session", handler.Object)
+            .BuildServiceProvider();
+
+        var hubContext = new Mock<HubCallerContext>();
+        hubContext.SetupGet(context => context.ConnectionId).Returns("connection-1");
+
+        using var hub = new TestChatInteractionHub(services)
+        {
+            Context = hubContext.Object,
+            MayUse = mayUse,
+        };
+
+        // Act
+        await hub.HandleNotificationAction(sessionId, "conversation-ended", "end-session");
+
+        // Assert
+        handler.Verify(
+            h => h.HandleAsync(It.Is<ChatNotificationActionContext>(context => context.SessionId == "chat-1"), It.IsAny<CancellationToken>()),
+            expected ? Times.Once : Times.Never);
+    }
+
     private sealed class TestChatInteractionHub : ChatInteractionHubBase
     {
         public TestChatInteractionHub(IServiceProvider services)
             : base(services, TimeProvider.System, NullLogger.Instance)
         {
+        }
+
+        public bool MayUse { get; init; } = true;
+
+        /// <inheritdoc />
+        protected override Task<bool> AuthorizeAsync(IServiceProvider services, ChatInteraction interaction)
+        {
+            return Task.FromResult(MayUse);
         }
 
         public Func<Task> AssistantPromptCreated { get; init; }

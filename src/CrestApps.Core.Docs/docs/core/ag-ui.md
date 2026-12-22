@@ -62,7 +62,7 @@ builder.Services
 
 Map `MapAGUIChat` only when other AG-UI clients (for example a CopilotKit front end) should reach your profiles over HTTP; the chat UI and the widget use the hub.
 
-A hub whose client contract extends `IAIChatHubClient` uses `MapAGUIChat<THub, TClient>()`. The endpoint reads only JSON (`Content-Type: application/json`), which a cross-site page cannot send without the browser asking your site first, so it needs no antiforgery token. Add authorization and rate limiting to the returned builder as your host needs.
+A hub whose client contract extends `IAIChatHubClient` uses `MapAGUIChat<THub, TClient>()`. The endpoint reads only JSON (`Content-Type: application/json`), which a cross-site page cannot send without the browser asking your site first, so it needs no antiforgery token. The `[Authorize]` attributes on the hub's class apply to the endpoint too, but an `[AllowAnonymous]` on it does not. Add authorization and rate limiting to the returned builder as your host needs.
 
 The chat UI uses `RunAgent` by default. Set `protocol: 'legacy'` in the chat configuration to keep the text-only `SendMessage` stream; a hub without `RunAgent` makes the UI fall back to it by itself.
 
