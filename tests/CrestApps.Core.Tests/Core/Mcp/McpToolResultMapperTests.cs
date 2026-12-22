@@ -1,6 +1,8 @@
+using System.Text.Json;
 using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Services;
 using Microsoft.Extensions.AI;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
 namespace CrestApps.Core.Tests.Core.Mcp;
@@ -23,6 +25,20 @@ public sealed class McpToolResultMapperTests
         var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
 
         Assert.Equal("the answer", block.Text);
+    }
+
+    /// <summary>
+    /// Verifies that a result marked as an error says so to the client, and an ordinary result leaves the flag out.
+    /// </summary>
+    [Fact]
+    public void ToCallToolResult_Error_SetsIsError()
+    {
+        var error = McpToolResultMapper.ToCallToolResult("The tool was not run.", isError: true);
+        var success = McpToolResultMapper.ToCallToolResult("the answer");
+
+        Assert.True(error.IsError);
+        Assert.Equal("The tool was not run.", Assert.IsType<TextContentBlock>(Assert.Single(error.Content)).Text);
+        Assert.Null(success.IsError);
     }
 
     /// <summary>
@@ -97,7 +113,11 @@ public sealed class McpToolResultMapperTests
         var image = Assert.IsType<ImageContentBlock>(result.Content[1]);
 
         Assert.Equal("image/png", image.MimeType);
-        Assert.Equal([1, 2, 3, 4], image.Data.ToArray());
+        Assert.Equal([1, 2, 3, 4], image.DecodedData.ToArray());
+
+        // What the client receives is the base64 text of the bytes, not the bytes themselves.
+        var json = JsonSerializer.SerializeToNode<ContentBlock>(image, McpJsonUtilities.DefaultOptions);
+        Assert.Equal("AQIDBA==", json["data"].GetValue<string>());
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Net;
 using System.Reflection;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using CrestApps.Core.AI;
@@ -18,6 +19,7 @@ using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
 using CrestApps.Core.Templates.Services;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -994,6 +996,91 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
+    /// Verifies that the approval request says what the tool is and does, so a call the person rejects is recorded as that.
+    /// </summary>
+    [Fact]
+    public async Task NonStreaming_TheApprovalRequest_SaysWhatTheToolIsAndDoes()
+    {
+        // Arrange
+        var tool = new PausingAgentProbe();
+        var subject = AIToolAccessSubject.Create(AIToolAccessSubjectType.McpTool, tool.Name, "conn", AIToolAccessRule.SignedInUser, AIToolKind.Destructive, true);
+        using var clientContext = CreateCompletionClient(
+            streaming: false,
+            [new SingleToolHandler(new Microsoft.Extensions.AI.ApprovalRequiredAIFunction(tool).WithAccessCheck(subject))],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object,
+            completionResponse: CreateToolCallCompletionResponse(),
+            configureServices: services => services
+                .AddSingleton(TestAccessSubjects.Gate(allowAll: true))
+                .AddSingleton(TestAccessSubjects.Caller(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test")))));
+        using var scope = AIInvocationScope.Begin();
+
+        // Act
+        var response = await clientContext.Client.CompleteAsync(
+            [new AIChatMessage(AIChatRole.User, "Delete item 7.")],
+            new AICompletionContext { ChatDeploymentName = DeploymentName },
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        var request = Assert.Single(response.Messages.SelectMany(message => message.Contents).OfType<Microsoft.Extensions.AI.ToolApprovalRequestContent>());
+        var stored = new ChatTurnToolCall();
+        ToolApprovalRequests.CopyTool(request, stored);
+        Assert.Equal(AIToolAccessSubjectType.McpTool, stored.ToolType);
+        Assert.Equal(AIToolKind.Destructive, stored.ToolKind);
+    }
+
+    /// <summary>
+    /// Verifies that a call that needs an approval but that the gate refuses is never shown to a person, as with the
+    /// function-invoking chat client: the round is not paused, the tool does not run, and the model is told the call
+    /// was refused.
+    /// </summary>
+    /// <param name="streaming">Whether the request streams.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACallThatNeedsAnApproval_ButThatTheGateRefuses_IsRefusedWithoutAskingAPerson(bool streaming)
+    {
+        var tool = new PausingAgentProbe();
+        var checkedTool = new Microsoft.Extensions.AI.ApprovalRequiredAIFunction(tool)
+            .WithAccessCheck(TestAccessSubjects.ForRole(tool.Name, "Administrator"));
+
+        using var clientContext = CreateCompletionClient(
+            streaming,
+            [new SingleToolHandler(checkedTool)],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object,
+            streamingResponse: streaming ? CreateStreamingToolCallResponse() : null,
+            completionResponse: streaming ? null : CreateToolCallCompletionResponse(),
+            configureServices: services => services
+                .AddSingleton(TestAccessSubjects.Gate())
+                .AddSingleton(TestAccessSubjects.Caller(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test")))));
+        using var scope = AIInvocationScope.Begin();
+
+        var context = new AICompletionContext { ChatDeploymentName = DeploymentName };
+        IEnumerable<Microsoft.Extensions.AI.AIContent> contents;
+
+        if (streaming)
+        {
+            var updates = new List<Microsoft.Extensions.AI.ChatResponseUpdate>();
+
+            await foreach (var update in clientContext.Client.CompleteStreamingAsync([new AIChatMessage(AIChatRole.User, "Delete item 7.")], context, TestContext.Current.CancellationToken))
+            {
+                updates.Add(update);
+            }
+
+            contents = updates.SelectMany(update => update.Contents);
+        }
+        else
+        {
+            var response = await clientContext.Client.CompleteAsync([new AIChatMessage(AIChatRole.User, "Delete item 7.")], context, TestContext.Current.CancellationToken);
+
+            contents = response.Messages.SelectMany(message => message.Contents);
+        }
+
+        Assert.DoesNotContain(contents, content => content is Microsoft.Extensions.AI.ToolApprovalRequestContent);
+        Assert.Empty(tool.CallIds);
+        Assert.True(clientContext.Handler.RequestCount > 1);
+    }
+
+    /// <summary>
     /// Verifies a non-streaming request that resumes after a person approved a call runs that call first, then asks
     /// the model, and returns the call with its result before the answer.
     /// </summary>
@@ -1457,6 +1544,7 @@ public sealed class AzureOpenAICompletionClientPromptTests
     /// <param name="chatApi">The connection's <c>ChatApi</c> setting, or <see langword="null"/> to leave it unset.</param>
     /// <param name="streamingResponse">The server-sent events every streaming request is answered with, or <see langword="null"/> for a text answer.</param>
     /// <param name="completionResponse">The JSON every non-streaming request is answered with, or <see langword="null"/> for a text answer.</param>
+    /// <param name="configureServices">Adds services the client reads, such as the access gate, or <see langword="null"/>.</param>
     /// <returns>The disposable client context.</returns>
     private static CompletionClientContext CreateCompletionClient(
         bool streaming,
@@ -1464,7 +1552,8 @@ public sealed class AzureOpenAICompletionClientPromptTests
         IAIClientFactory clientFactory = null,
         string chatApi = null,
         string streamingResponse = null,
-        string completionResponse = null)
+        string completionResponse = null,
+        Action<IServiceCollection> configureServices = null)
     {
         var endpoint = new Uri("https://unit.test/");
         var handler = new RecordingHttpMessageHandler(
@@ -1477,6 +1566,7 @@ public sealed class AzureOpenAICompletionClientPromptTests
             .AddCoreAIProviderHttpClient(AzureOpenAIConstants.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => handler);
         serviceCollection.AddSingleton<AIProviderClientCache>();
+        configureServices?.Invoke(serviceCollection);
 
         var services = serviceCollection.BuildServiceProvider();
         var azureOptions = new AzureClientOptions

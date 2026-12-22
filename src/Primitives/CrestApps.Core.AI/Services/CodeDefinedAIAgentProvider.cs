@@ -202,6 +202,12 @@ internal sealed class CodeDefinedAIAgentProvider : IAIProfileProvider
                 Description = definition.Description,
             };
 
+            profile.Put(new AIAgentAccessMetadata
+            {
+                Callers = definition.Callers,
+                Permissions = [.. definition.Permissions],
+            });
+
             profile.Put(new AgentMetadata
             {
                 Availability = AgentAvailability.OnDemand,

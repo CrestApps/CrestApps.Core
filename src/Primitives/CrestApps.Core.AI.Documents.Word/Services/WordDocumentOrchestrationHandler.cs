@@ -50,7 +50,7 @@ internal sealed class WordDocumentOrchestrationHandler : IOrchestrationContextBu
 
     /// <summary>
     /// Appends the Word guidance when the conversation holds uploaded Word documents and the Word agent is
-    /// enabled. With the agent turned off there is nothing to delegate to, so nothing is added.
+    /// enabled and offered to the caller. Without the agent there is nothing to delegate to, so nothing is added.
     /// </summary>
     /// <param name="context">The built context.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -88,6 +88,12 @@ internal sealed class WordDocumentOrchestrationHandler : IOrchestrationContextBu
             .ToArray();
 
         if (wordDocuments is not { Length: > 0 })
+        {
+            return;
+        }
+
+        // The model is told to delegate only when it gets the agent as a tool.
+        if (!await context.OrchestrationContext.OffersAgentToCallerAsync(WordAgentProvider.AgentName, cancellationToken))
         {
             return;
         }

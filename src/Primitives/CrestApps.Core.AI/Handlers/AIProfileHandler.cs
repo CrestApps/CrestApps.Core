@@ -394,7 +394,7 @@ internal sealed class AIProfileHandler : CatalogEntryHandlerBase<AIProfile>
         AIPropertiesMergeHelper.Merge(currentJson, properties);
         AIPropertiesMergeHelper.MergeNamedEntries(currentJson, existingPropertiesSnapshot);
 
-        profile.Properties = JsonSerializer.Deserialize<Dictionary<string, object>>(currentJson, ExtensibleEntityExtensions.JsonSerializerOptions) ?? [];
+        profile.Properties = AIPropertiesMergeHelper.ToDictionary(currentJson);
     }
 
     private static void MergeSettings(AIProfile profile, JsonObject json)
@@ -410,6 +410,6 @@ internal sealed class AIProfileHandler : CatalogEntryHandlerBase<AIProfile>
         AIPropertiesMergeHelper.Merge(currentSettingsJson, settings);
         AIPropertiesMergeHelper.MergeNamedEntries(currentSettingsJson, existingSettingsSnapshot);
 
-        profile.Settings = JsonSerializer.Deserialize<Dictionary<string, object>>(currentSettingsJson, ExtensibleEntityExtensions.JsonSerializerOptions) ?? [];
+        profile.Settings = AIPropertiesMergeHelper.ToDictionary(currentSettingsJson);
     }
 }

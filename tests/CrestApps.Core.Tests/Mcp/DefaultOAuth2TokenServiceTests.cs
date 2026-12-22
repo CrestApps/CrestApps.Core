@@ -112,6 +112,40 @@ public sealed class DefaultOAuth2TokenServiceTests
         Assert.Equal(2, callCount);
     }
 
+    /// <summary>
+    /// Verifies that a cached token is returned only to a caller with the credential it was issued for. Otherwise someone
+    /// who may edit a connection could move it to a server of their own, type any secret, and have the token sent there.
+    /// </summary>
+    [Theory]
+    [InlineData("secret")]
+    [InlineData("key")]
+    [InlineData("certificate")]
+    public async Task ACachedToken_IsNotReturnedForAnotherCredential(string method)
+    {
+        // Arrange
+        var callCount = 0;
+        var handler = CreateHandler(new TokenResponse("token", "Bearer", 3600), _ => callCount++);
+        var service = CreateService(handler, new CapturingMtlsHandlerFactory(handler));
+        var ct = TestContext.Current.CancellationToken;
+        Func<Task<string>>[] requests = method switch
+        {
+            "secret" => [() => service.AcquireTokenAsync(TokenEndpoint, ClientId, "real", "read", ct), () => service.AcquireTokenAsync(TokenEndpoint, ClientId, "made up", "read", ct)],
+            "key" => CreateRequests(GenerateTestRsaPrivateKeyPem(), GenerateTestRsaPrivateKeyPem(), key => service.AcquireTokenWithPrivateKeyJwtAsync(TokenEndpoint, ClientId, key, "key-001", "read", ct)),
+            _ => CreateRequests(CreateClientCertificatePfx("password"), CreateClientCertificatePfx("password"), certificate => service.AcquireTokenWithMtlsAsync(TokenEndpoint, ClientId, certificate, "password", "read", ct)),
+        };
+
+        // Act
+        await requests[0]();
+        await requests[0]();
+        await requests[1]();
+
+        // Assert
+        Assert.Equal(2, callCount);
+    }
+
+    private static Func<Task<string>>[] CreateRequests<TCredential>(TCredential first, TCredential second, Func<TCredential, Task<string>> acquire)
+        => [() => acquire(first), () => acquire(second)];
+
     [Fact]
     public async Task AcquireTokenAsync_ServerReturnsError_ThrowsHttpRequestException()
     {

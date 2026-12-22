@@ -20,7 +20,6 @@ using CrestApps.Core.AI.Ftp;
 using CrestApps.Core.AI.Markdown;
 using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Mcp.Knowledge;
-using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.WebMcp;
 using CrestApps.Core.AI.WebMcp.Endpoints;
 using CrestApps.Core.AI.Cartesia;
@@ -49,12 +48,10 @@ using CrestApps.Core.SignalR;
 using CrestApps.Core.Startup.Shared.Areas.AIChat.BackgroundServices;
 using CrestApps.Core.Startup.Shared.Areas.AIChat.Services;
 using CrestApps.Core.Startup.Shared.Services;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Mvc.Authorization;
-using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore;
 
 // =============================================================================
@@ -144,6 +141,10 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("Admin", policy => policy.RequireRole("Administrator"));
+
+// Tool instances, MCP and A2A connections and agents saved without their own rule are open to the holders of their
+// default permission: in this sample, administrators.
+builder.Services.Configure<AIToolPermissionOptions>(options => options.DefaultPolicyName = "Admin");
 
 builder.Services
     .AddMvcSampleHostServices(appDataPath)
@@ -290,9 +291,6 @@ builder.Services.AddCoreAITool<SendEmailTool>(SendEmailTool.TheName)
     .RequirePermission(new DenyAnonymousAuthorizationRequirement())
     .Selectable();
 
-// Every tool of this host says who may call it, so a tool that does not is refused instead of run without a check.
-builder.Services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
-
 builder.Services.AddScoped<IChatInteractionSettingsHandler, AIToolInstanceChatInteractionSettingsHandler>();
 
 // =============================================================================
@@ -326,63 +324,17 @@ app.UseHttpsRedirection()
     .UseAuthentication()
     .UseAuthorization();
 
-// Only the MCP endpoint itself: the admin pages that manage MCP connections, prompts and resources also
-// start with an /mcp segment, and must keep using the normal sign-in. Routing sends /mcp/ to the endpoint too,
-// so trailing slashes are trimmed before comparing.
-app.UseWhen(context => string.Equals(context.Request.Path.Value?.TrimEnd('/'), "/mcp", StringComparison.OrdinalIgnoreCase), branch =>
-{
-    branch.Use(async (context, next) =>
-    {
-        var settings = context.RequestServices.GetRequiredService<IOptionsMonitor<McpServerOptions>>().CurrentValue;
-
-        if (settings.AuthenticationType == McpServerAuthenticationType.None)
-        {
-            await next();
-
-            return;
-        }
-
-        if (settings.AuthenticationType == McpServerAuthenticationType.ApiKey)
-        {
-            var authorization = context.Request.Headers.Authorization.ToString();
-            var providedKey = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? authorization["Bearer ".Length..] : authorization.StartsWith("ApiKey ", StringComparison.OrdinalIgnoreCase) ? authorization["ApiKey ".Length..] : authorization;
-            if (!string.IsNullOrEmpty(settings.ApiKey) && string.Equals(providedKey, settings.ApiKey, StringComparison.Ordinal))
-            {
-                await next();
-
-                return;
-            }
-
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-
-            return;
-        }
-
-        if (context.User.Identity?.IsAuthenticated != true)
-        {
-            await context.ChallengeAsync();
-
-            return;
-        }
-
-        if (settings.RequireAccessPermission && !context.User.IsInRole("Administrator"))
-        {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
-
-            return;
-        }
-
-        await next();
-    });
-});
-
 app.MapHub<AIChatHub>("/hubs/ai-chat");
 app.MapHub<ChatInteractionHub>("/hubs/chat-interaction");
 
 // AG-UI: any AG-UI client can chat with the AI profiles through the same pipeline as the chat hub (and its
 // authorization), as Server-Sent Events.
 app.MapAGUIChat<AIChatHub>();
-app.MapMcp("mcp");
+// The MCP server's authentication applies to every endpoint MapMcp maps, and only to them: the admin pages that
+// manage MCP connections, prompts and resources also start with an /mcp segment, and keep using the normal sign-in.
+app.MapMcp("mcp")
+    .RequireMcpServerAuthentication()
+    .RequireMcpOriginCheck();
 app.MapWebMcpTools();
 app.MapA2AHost();
 app.AddChatApiEndpoints();

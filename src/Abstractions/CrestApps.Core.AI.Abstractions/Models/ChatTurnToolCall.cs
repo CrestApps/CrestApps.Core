@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using CrestApps.Core.AI.Tooling;
+
 namespace CrestApps.Core.AI.Models;
 
 /// <summary>
@@ -52,6 +55,13 @@ public sealed class ChatTurnToolCall
     public bool NeedsNoApproval { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the access gate refused the call before anyone was asked to approve it.
+    /// Such a call also needs no approval (<see cref="NeedsNoApproval"/>) and is not shown to a person; the run that
+    /// resumes rejects it as refused instead of running it.
+    /// </summary>
+    public bool Refused { get; set; }
+
+    /// <summary>
     /// Gets or sets the name of the agent that made the call, when the call is one an agent the assistant
     /// delegated to made, and that waits or waited for an approval. It is <see langword="null"/> for a call the
     /// assistant made itself.
@@ -68,4 +78,25 @@ public sealed class ChatTurnToolCall
     /// Gets or sets the id of the assistant's call to the agent named by <see cref="AgentName"/>.
     /// </summary>
     public string AgentCallId { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the tool is, for a call that waits or waited for an approval, so that the audit record of a
+    /// rejected call says it. <see langword="null"/> when it is not known.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AIToolAccessSubjectType? ToolType { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the tool does, for a call that waits or waited for an approval. <see langword="null"/> when it
+    /// is not known.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AIToolKind? ToolKind { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value that tells the tool from another one of the same name, for a call that waits or waited for an
+    /// approval, so an approval never runs another tool. <see langword="null"/> when it is not known.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string ToolIdentity { get; set; }
 }

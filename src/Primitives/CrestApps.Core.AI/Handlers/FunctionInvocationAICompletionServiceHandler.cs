@@ -1,7 +1,6 @@
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
-using CrestApps.Core.Security;
 using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.AI.Handlers;
@@ -14,16 +13,12 @@ namespace CrestApps.Core.AI.Handlers;
 /// <para>
 /// Every entry reaching this handler has already been scoped to its resource's configuration
 /// (profile- or interaction-selected tools, admin-attached MCP connections, and context-driven
-/// system tools).
+/// system tools) and offered to the caller of the request by the registry.
 /// </para>
 /// <para>
-/// For an <strong>AI Session</strong>, the AI Profile is the authorization boundary: a session runs
-/// the profile exactly as configured (it may be anonymous), so no per-user tool check is applied.
-/// For a <strong>Chat Interaction</strong>, the caller-persisted tool selection is re-verified at
-/// send time: each <em>listable</em> (user-selectable) tool is checked against
-/// <see cref="IAIToolAccessEvaluator"/> so a tampered interaction cannot use a selectable tool the
-/// caller lacks access to. System tools (auto-injected) and hidden/dependency tools are never
-/// checked.
+/// The same rules apply to an AI session, a chat interaction and an agent: the materializer offers an entry only when
+/// <see cref="IAIToolAccessGate"/> offers it to the caller, and wraps each tool in the access check that runs before
+/// every call. A visitor gets only the tools every visitor may call.
 /// </para>
 /// </remarks>
 public sealed class FunctionInvocationAICompletionServiceHandler : IAICompletionServiceHandler
@@ -36,22 +31,18 @@ public sealed class FunctionInvocationAICompletionServiceHandler : IAICompletion
     public const string ScopedEntriesKey = "_scopedToolEntries";
 
     private readonly IToolMaterializer _toolMaterializer;
-    private readonly IUserAccessor _userAccessor;
     private readonly ILogger<FunctionInvocationAICompletionServiceHandler> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FunctionInvocationAICompletionServiceHandler"/> class.
     /// </summary>
     /// <param name="toolMaterializer">The shared scoped-entries-to-tools materializer.</param>
-    /// <param name="userAccessor">The accessor that resolves the principal owning the current request.</param>
     /// <param name="logger">The logger.</param>
     public FunctionInvocationAICompletionServiceHandler(
         IToolMaterializer toolMaterializer,
-        IUserAccessor userAccessor,
         ILogger<FunctionInvocationAICompletionServiceHandler> logger)
     {
         _toolMaterializer = toolMaterializer;
-        _userAccessor = userAccessor;
         _logger = logger;
     }
 
@@ -75,18 +66,12 @@ public sealed class FunctionInvocationAICompletionServiceHandler : IAICompletion
 
         context.ChatOptions.Tools ??= [];
 
-        // The per-user access check applies to Chat Interaction requests only. AI Sessions run the
-        // profile exactly as configured (the profile is the authorization boundary) and may be
-        // anonymous, so no session-time tool gate is applied.
-        var isChatInteraction = context.CompletionContext.AdditionalProperties.ContainsKey(AICompletionContextKeys.Interaction);
-
+        // The registry offered these entries to the caller of the request, and the materializer offers each one again
+        // and wraps it in the access check, whether the request is an AI session, a chat interaction or an agent.
         var result = await _toolMaterializer.MaterializeAsync(
             scopedEntries,
             new ToolMaterializationOptions
             {
-                EnforceListableAccess = isChatInteraction,
-                User = isChatInteraction ? _userAccessor.User : null,
-
                 // A tool that requires an approval never runs without one: when this request cannot ask a person,
                 // the tool is replaced with one that tells the model why it was not run.
                 SupportsToolApproval = context.CompletionContext.AdditionalProperties.TryGetValue(AICompletionContextKeys.ToolApprovalSupported, out var approvalValue) &&
@@ -102,13 +87,7 @@ public sealed class FunctionInvocationAICompletionServiceHandler : IAICompletion
             context.ChatOptions.Tools.Add(tool);
         }
 
-        if (result.DeniedToolNames.Count > 0)
-        {
-            // Surface the denial above Debug level. Otherwise the caller only sees a degraded
-            // answer with no indication that the configured tools were removed.
-            _logger.LogWarning(
-                "The current Chat Interaction caller is not authorized to use the following listable AI tools, which were excluded from the request: {ToolNames}.",
-                string.Join(", ", result.DeniedToolNames));
-        }
+        // Tools that describe other tools to the model (findToolsForTask) name only these.
+        context.CompletionContext.SetOfferedToolEntries(scopedEntries, result.Tools);
     }
 }

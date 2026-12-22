@@ -153,13 +153,14 @@ public sealed class AIToolAliasTests
     {
         var options = CreateOptions(services =>
         {
-            services.AddCoreAITool<TestTool>("saveUser").WithDependency("searchForUsers").Selectable();
-            services.AddCoreAITool<TestTool>("listUsers").WithAlias("searchForUsers").Selectable();
+            services.AddCoreAITool<TestTool>("saveUser").WithDependency("searchForUsers").Selectable().AnonymousSafe();
+            services.AddCoreAITool<TestTool>("listUsers").WithAlias("searchForUsers").Selectable().AnonymousSafe();
         });
         var registry = new DefaultToolRegistry(
             [new ProfileToolRegistryProvider(Options.Create(options))],
             Options.Create(options),
             new LuceneTextTokenizer(),
+            TestAccessSubjects.Gate(),
             NullLogger<DefaultToolRegistry>.Instance);
         var context = new AICompletionContext { ToolNames = ["saveUser", "searchForUsers"] };
 
@@ -170,37 +171,18 @@ public sealed class AIToolAliasTests
     }
 
     [Fact]
-    public async Task AccessGrantedForAnEarlierName_StillLetsTheCallerUseTheRenamedTool()
+    public async Task AccessGrantedForAnEarlierName_StillLetsTheUserPickTheRenamedTool()
     {
         var options = CreateOptions(services =>
         {
-            services.AddCoreAITool<TestFunction>("listUsers").WithAlias("searchForUsers", grantsAccess: true).Selectable();
-            services.AddCoreAITool<TestFunction>("getUser").Selectable();
+            services.AddCoreAITool<TestFunction>("listUsers").WithAlias("searchForUsers", grantsAccess: true).Selectable().AnonymousSafe();
+            services.AddCoreAITool<TestFunction>("getUser").Selectable().AnonymousSafe();
         });
         var evaluator = new NamedToolAccessEvaluator("searchForUsers");
-        var listUsers = new TestFunction();
-        var materializer = new DefaultToolMaterializer(
-            evaluator,
-            Options.Create(options),
-            new ServiceCollection().BuildServiceProvider(),
-            NullLogger<DefaultToolMaterializer>.Instance);
-        IReadOnlyList<ToolRegistryEntry> entries =
-        [
-            new() { Id = "listUsers", Name = "listUsers", CreateAsync = _ => new ValueTask<AITool>(listUsers) },
-            new() { Id = "getUser", Name = "getUser", CreateAsync = _ => new ValueTask<AITool>(new TestFunction()) },
-        ];
+        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "editor")], "Test"));
 
-        var result = await materializer.MaterializeAsync(
-            entries,
-            new ToolMaterializationOptions
-            {
-                EnforceListableAccess = true,
-                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "editor")], "Test")),
-            },
-            TestContext.Current.CancellationToken);
-
-        Assert.Equal([listUsers], result.Tools);
-        Assert.Equal(["getUser"], result.DeniedToolNames);
+        Assert.True(await evaluator.IsAuthorizedAsync(user, "listUsers", options.Tools["listUsers"]));
+        Assert.False(await evaluator.IsAuthorizedAsync(user, "getUser", options.Tools["getUser"]));
         Assert.Equal(["listUsers", "searchForUsers", "getUser"], evaluator.CheckedNames);
     }
 

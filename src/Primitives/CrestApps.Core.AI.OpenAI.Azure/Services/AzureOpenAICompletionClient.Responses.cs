@@ -126,6 +126,10 @@ public sealed partial class AzureOpenAICompletionClient
     {
         return _clientFactory.CreateChatClientAsync(deployment, builder =>
         {
+            // On top of the function invocation, as in NamedAICompletionClient: a call that waits for an approval is
+            // checked before a person is asked.
+            builder.UseToolApprovalAccessCheck();
+
             builder.Use((innerClient, services) =>
             {
                 var functionInvokingClient = new FunctionInvokingChatClient(innerClient, _loggerFactory, services)

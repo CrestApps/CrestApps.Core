@@ -37,7 +37,7 @@ public sealed class ToolApprovalWithoutAskingTests
         Assert.Equal(AskingTool.TheName, tool.Name);
         Assert.Equal(host.Get<AskingTool>().JsonSchema.GetRawText(), tool.JsonSchema.GetRawText());
 
-        var result = await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+        var result = await tool.InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal(0, host.Get<AskingTool>().CallCount);
         Assert.Equal(ApprovalUnavailableAIFunction.GetMessage(AskingTool.TheName), result?.ToString());
@@ -51,7 +51,7 @@ public sealed class ToolApprovalWithoutAskingTests
         var tools = await host.ConfigureAsync(supportsApproval: false, isChatInteraction: true, AskingTool.TheName);
 
         var tool = Assert.IsType<ApprovalUnavailableAIFunction>(Assert.Single(tools));
-        await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+        await tool.InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal(0, host.Get<AskingTool>().CallCount);
     }
@@ -76,7 +76,7 @@ public sealed class ToolApprovalWithoutAskingTests
         var tools = await host.ConfigureAsync(supportsApproval: false, isChatInteraction: false, DeleteTool.TheName);
 
         var tool = Assert.IsType<ApprovalUnavailableAIFunction>(Assert.Single(tools));
-        var result = await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+        var result = await tool.InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal(0, host.Get<DeleteTool>().CallCount);
         Assert.Equal(ApprovalUnavailableAIFunction.GetMessage(DeleteTool.TheName), result?.ToString());
@@ -93,8 +93,8 @@ public sealed class ToolApprovalWithoutAskingTests
         Assert.Same(host.Get<OptedOutDeleteTool>(), tools[0].GetService<OptedOutDeleteTool>());
         Assert.Same(host.Get<ListTool>(), tools[1].GetService<ListTool>());
 
-        await ((AIFunction)tools[0]).InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
-        await ((AIFunction)tools[1]).InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+        await ((AIFunction)tools[0]).InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
+        await ((AIFunction)tools[1]).InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal(1, host.Get<OptedOutDeleteTool>().CallCount);
         Assert.Equal(1, host.Get<ListTool>().CallCount);
@@ -122,7 +122,7 @@ public sealed class ToolApprovalWithoutAskingTests
         var tools = await host.ConfigureAsync(supportsApproval: false, isChatInteraction: false, DeleteTool.TheName);
 
         var tool = Assert.IsType<AutoApprovedAIFunction>(Assert.Single(tools));
-        await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+        await tool.InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal(1, host.Get<DeleteTool>().CallCount);
     }
@@ -155,7 +155,7 @@ public sealed class ToolApprovalWithoutAskingTests
         else
         {
             Assert.IsType<ApprovalUnavailableAIFunction>(tool);
-            await ((AIFunction)tool).InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+            await ((AIFunction)tool).InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
         }
 
         Assert.Equal(0, host.Get<AskingTool>().CallCount);
@@ -191,7 +191,7 @@ public sealed class ToolApprovalWithoutAskingTests
         listener.Start();
 
         inThisCall.Value = true;
-        await tool.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
+        await tool.InvokeAsync(host.Arguments(), TestContext.Current.CancellationToken);
         inThisCall.Value = false;
 
         // One Information line for the call: offering the tool logs nothing.
@@ -223,7 +223,7 @@ public sealed class ToolApprovalWithoutAskingTests
         using var host = new ToolHost
         {
             RunToolsWithoutAsking = true,
-            AccessEvaluator = new DenyAllToolAccessEvaluator(),
+            AccessGate = new DenyingGate(),
         };
 
         // Only the approval is skipped: a caller that may not use the tool still does not get it.
@@ -309,6 +309,30 @@ public sealed class ToolApprovalWithoutAskingTests
         Assert.Null(ToolApprovalPolicy.FromSettings(settings));
     }
 
+    /// <summary>
+    /// Verifies that asking again removes a rule under every key the tool pipeline reads as its kind.
+    /// </summary>
+    [Fact]
+    public void AskingAgain_RemovesARuleStoredUnderTheKindsNumberOrWithSpaces()
+    {
+        // Arrange
+        var settings = new AIToolApprovalSettings
+        {
+            Kinds = new Dictionary<string, ToolApprovalRule>
+            {
+                [((int)AIToolKind.Destructive).ToString(System.Globalization.CultureInfo.InvariantCulture)] = new() { Mode = ToolApprovalMode.Never },
+                [" Security "] = new() { Mode = ToolApprovalMode.Never },
+                ["Write"] = new() { Mode = ToolApprovalMode.Never },
+            },
+        };
+
+        // Act
+        settings.SetRunAllWithoutAsking(false);
+
+        // Assert
+        Assert.Equal(["Write"], settings.Kinds.Keys);
+    }
+
     private static ToolApprovalPolicy CreateAllowAllPolicy()
     {
         var settings = new AIToolApprovalSettings();
@@ -330,10 +354,16 @@ public sealed class ToolApprovalWithoutAskingTests
             var services = new ServiceCollection();
 
             services.AddOptions();
-            services.AddCoreAITool<AskingTool>(AskingTool.TheName).RequireApproval().Selectable();
-            services.AddCoreAITool<DeleteTool>(DeleteTool.TheName).AsDestructive().Selectable();
-            services.AddCoreAITool<OptedOutDeleteTool>(OptedOutDeleteTool.TheName).AsDestructive().RequireApproval(false).Selectable();
-            services.AddCoreAITool<ListTool>(ListTool.TheName).AsRead().Selectable();
+
+            // These tests are about approvals, so every caller may use the tools; the access rules of tools are covered
+            // by their own tests.
+            services.AddCoreAITool<AskingTool>(AskingTool.TheName).RequireApproval().Selectable().AnonymousSafe();
+            services.AddCoreAITool<DeleteTool>(DeleteTool.TheName).AsDestructive().Selectable().RequirePermission(TestAccessSubjects.Everyone());
+            services.AddCoreAITool<OptedOutDeleteTool>(OptedOutDeleteTool.TheName).AsDestructive().RequireApproval(false).Selectable().RequirePermission(TestAccessSubjects.Everyone());
+            services.AddLogging();
+            services.AddAuthorizationCore();
+            services.AddSingleton<IUserAccessor>(new SignedInUserAccessor());
+            services.AddCoreAITool<ListTool>(ListTool.TheName).AsRead().Selectable().AnonymousSafe();
 
             _services = services.BuildServiceProvider();
         }
@@ -344,9 +374,18 @@ public sealed class ToolApprovalWithoutAskingTests
         public bool RunToolsWithoutAsking { get; set; }
 
         /// <summary>
-        /// Gets or sets the evaluator that says which tools the caller of a Chat Interaction may use.
+        /// Gets or sets the gate that says which tools the caller may use.
         /// </summary>
-        public IAIToolAccessEvaluator AccessEvaluator { get; set; } = new AllowAllToolAccessEvaluator();
+        public IAIToolAccessGate AccessGate { get; set; }
+
+        /// <summary>
+        /// Creates the arguments of a call, with the services the access check of a tool needs.
+        /// </summary>
+        /// <returns>The arguments.</returns>
+        public AIFunctionArguments Arguments()
+        {
+            return new AIFunctionArguments { Services = _services };
+        }
 
         /// <summary>
         /// Gets or sets the materializer's logger, which the calls that run without asking are logged to.
@@ -383,32 +422,26 @@ public sealed class ToolApprovalWithoutAskingTests
             }
 
             var materializer = new DefaultToolMaterializer(
-                AccessEvaluator,
-                toolDefinitions,
+                AccessGate ?? _services.GetRequiredService<IAIToolAccessGate>(),
                 _services,
-                Logger);
+                Logger,
+                new SignedInUserAccessor());
             var handler = new FunctionInvocationAICompletionServiceHandler(
                 materializer,
-                new AnonymousUserAccessor(),
                 NullLogger<FunctionInvocationAICompletionServiceHandler>.Instance);
             var context = new CompletionServiceConfigureContext(new ChatOptions(), completionContext, true);
 
             await handler.ConfigureAsync(context, TestContext.Current.CancellationToken);
 
-            return context.ChatOptions.Tools ?? [];
+            // Each tool is wrapped in its access check, outside the approval; these tests look at the approval inside.
+            return (context.ChatOptions.Tools ?? [])
+                .Select(tool => tool is AccessCheckedAIFunction { Subject: not null } access ? access.WrappedFunction : tool)
+                .ToList();
         }
 
         public void Dispose()
         {
             _services.Dispose();
-        }
-    }
-
-    private sealed class AllowAllToolAccessEvaluator : IAIToolAccessEvaluator
-    {
-        public Task<bool> IsAuthorizedAsync(ClaimsPrincipal user, string toolName)
-        {
-            return Task.FromResult(true);
         }
     }
 
@@ -433,17 +466,19 @@ public sealed class ToolApprovalWithoutAskingTests
         }
     }
 
-    private sealed class DenyAllToolAccessEvaluator : IAIToolAccessEvaluator
+    private sealed class DenyingGate : IAIToolAccessGate
     {
-        public Task<bool> IsAuthorizedAsync(ClaimsPrincipal user, string toolName)
-        {
-            return Task.FromResult(false);
-        }
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(false);
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(AIToolAccessDecision.Refuse());
     }
 
-    private sealed class AnonymousUserAccessor : IUserAccessor
+    // A signed-in person: the delete tools are destructive, which a visitor never gets through a permission.
+    private sealed class SignedInUserAccessor : IUserAccessor
     {
-        public ClaimsPrincipal User { get; set; } = new(new ClaimsIdentity());
+        public ClaimsPrincipal User { get; set; } = new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test"));
     }
 
     private abstract class CountingTool : AIFunction

@@ -1,5 +1,6 @@
-using System.Security.Claims;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using Microsoft.AspNetCore.Http;
 
 namespace CrestApps.Core.AI.Handlers;
@@ -7,12 +8,14 @@ namespace CrestApps.Core.AI.Handlers;
 internal static class AIMemoryOrchestrationContextHelper
 {
     /// <summary>
-    /// Gets authenticated user id.
+    /// Gets the id of the signed-in user the work runs for. A visitor and a service identity have no memory, even when a
+    /// signed-in staff member's request started the work.
     /// </summary>
+    /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/>.</param>
     /// <param name="httpContextAccessor">The http context accessor.</param>
-    public static string GetAuthenticatedUserId(IHttpContextAccessor httpContextAccessor)
+    public static string GetAuthenticatedUserId(IUserAccessor userAccessor, IHttpContextAccessor httpContextAccessor)
     {
-        return httpContextAccessor.HttpContext?.User?.Identity?.IsAuthenticated == true ? httpContextAccessor.HttpContext.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? httpContextAccessor.HttpContext.User.FindFirstValue(ClaimTypes.Name) : null;
+        return AICurrentUser.GetId(AICurrentUser.Get(userAccessor, httpContextAccessor));
     }
 
     /// <summary>

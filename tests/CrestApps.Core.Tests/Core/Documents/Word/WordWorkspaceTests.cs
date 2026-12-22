@@ -12,6 +12,7 @@ using CrestApps.Core.AI.Ingestion;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -248,8 +249,9 @@ public sealed partial class WordWorkspaceTests
             Documents = [new ChatDocumentInfo { DocumentId = "doc-1", FileName = "report.docx" }],
         };
 
-        var enabled = new OrchestrationContext { CompletionContext = new AICompletionContext() };
-        var disabled = new OrchestrationContext { CompletionContext = new AICompletionContext() };
+        var services = TestAccessSubjects.ServicesWithOpenAgent(WordAgentProvider.AgentName);
+        var enabled = new OrchestrationContext { CompletionContext = new AICompletionContext(), ServiceProvider = services };
+        var disabled = new OrchestrationContext { CompletionContext = new AICompletionContext(), ServiceProvider = services };
         var templates = new FixedTemplateService("Delegate Word work to the Word agent.");
 
         await new WordDocumentOrchestrationHandler(templates, Options.Create(new WordAgentOptions()))

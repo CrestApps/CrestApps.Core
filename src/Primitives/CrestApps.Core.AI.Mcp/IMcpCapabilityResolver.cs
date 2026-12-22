@@ -8,6 +8,12 @@ namespace CrestApps.Core.AI.Mcp;
 /// This runs before intent detection to provide the intent model with relevant
 /// capability context for more accurate routing decisions.
 /// </summary>
+/// <remarks>
+/// A connection is resolved only for a caller who may use it: the access gate offers the caller the connection's own rule
+/// or the per-tool override of one of its tools. A caller a single tool override opens the connection to gets all of its
+/// prompts and resources here, not just that tool's. Tools are still offered one by one by the tool registry, so a host
+/// that shows prompts or resources to such callers decides what they may see.
+/// </remarks>
 public interface IMcpCapabilityResolver
 {
     /// <summary>

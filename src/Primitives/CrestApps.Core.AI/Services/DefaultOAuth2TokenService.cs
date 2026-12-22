@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -65,7 +66,7 @@ public sealed class DefaultOAuth2TokenService : IOAuth2TokenService
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentException.ThrowIfNullOrEmpty(clientSecret);
 
-        var cacheKey = GetCacheKey("cc", tokenEndpoint, clientId, scopes);
+        var cacheKey = GetCacheKey("cc", tokenEndpoint, clientId, scopes, Encoding.UTF8.GetBytes(clientSecret));
         if (_cache.TryGetValue(cacheKey, out string cachedToken))
         {
             return cachedToken;
@@ -102,7 +103,7 @@ public sealed class DefaultOAuth2TokenService : IOAuth2TokenService
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentException.ThrowIfNullOrEmpty(privateKeyPem);
 
-        var cacheKey = GetCacheKey("pkjwt", tokenEndpoint, clientId, scopes);
+        var cacheKey = GetCacheKey("pkjwt", tokenEndpoint, clientId, scopes, Encoding.UTF8.GetBytes(privateKeyPem), keyId);
         if (_cache.TryGetValue(cacheKey, out string cachedToken))
         {
             return cachedToken;
@@ -141,7 +142,7 @@ public sealed class DefaultOAuth2TokenService : IOAuth2TokenService
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(clientCertificateBytes);
 
-        var cacheKey = GetCacheKey("mtls", tokenEndpoint, clientId, scopes);
+        var cacheKey = GetCacheKey("mtls", tokenEndpoint, clientId, scopes, clientCertificateBytes, certificatePassword);
         if (_cache.TryGetValue(cacheKey, out string cachedToken))
         {
             return cachedToken;
@@ -237,9 +238,24 @@ public sealed class DefaultOAuth2TokenService : IOAuth2TokenService
         return Convert.ToBase64String(input).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 
-    private static string GetCacheKey(string grantType, string tokenEndpoint, string clientId, string scopes)
+    /// <summary>
+    /// Gets the cache key of a token. The credential is part of it, as a hash: a token is returned only to a caller that
+    /// has the credential it was issued for, so nobody gets one with a made-up secret while it is cached.
+    /// </summary>
+    private static string GetCacheKey(string grantType, string tokenEndpoint, string clientId, string scopes, byte[] credential, string credentialDetail = null)
     {
-        return $"oauth2_{grantType}_{tokenEndpoint}_{clientId}_{scopes}";
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> length = stackalloc byte[sizeof(int)];
+
+        foreach (var part in new[] { Encoding.UTF8.GetBytes(tokenEndpoint), Encoding.UTF8.GetBytes(clientId), Encoding.UTF8.GetBytes(scopes ?? string.Empty), credential, Encoding.UTF8.GetBytes(credentialDetail ?? string.Empty) })
+        {
+            // Each part is preceded by its length, so two different sets of parts never hash the same text.
+            BinaryPrimitives.WriteInt32LittleEndian(length, part.Length);
+            hash.AppendData(length);
+            hash.AppendData(part);
+        }
+
+        return $"oauth2_{grantType}_{Convert.ToHexString(hash.GetHashAndReset())}";
     }
 
     private sealed class OAuth2TokenResponse

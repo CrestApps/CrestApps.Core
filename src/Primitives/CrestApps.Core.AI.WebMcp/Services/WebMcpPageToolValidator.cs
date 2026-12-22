@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CrestApps.Core.AI.Tooling;
 
 namespace CrestApps.Core.AI.WebMcp.Services;
 
@@ -15,22 +16,22 @@ internal static partial class WebMcpPageToolValidator
     /// <summary>
     /// The most tools a browser tab may offer.
     /// </summary>
-    public const int MaxTools = 64;
+    public const int MaxTools = AIClientToolLimits.MaxTools;
 
     /// <summary>
     /// The longest description a tool may have, in characters.
     /// </summary>
-    public const int MaxDescriptionLength = 2000;
+    public const int MaxDescriptionLength = AIClientToolLimits.MaxDescriptionLength;
 
     /// <summary>
     /// The largest input schema a tool may have, in characters of JSON.
     /// </summary>
-    public const int MaxSchemaLength = 16 * 1024;
+    public const int MaxSchemaLength = AIClientToolLimits.MaxSchemaLength;
 
     /// <summary>
     /// The longest function name AI providers accept.
     /// </summary>
-    public const int MaxFunctionNameLength = 64;
+    public const int MaxFunctionNameLength = AIClientToolLimits.MaxFunctionNameLength;
 
     private static readonly JsonElement _emptySchema = JsonElement.Parse("""{"type":"object","properties":{}}""");
 

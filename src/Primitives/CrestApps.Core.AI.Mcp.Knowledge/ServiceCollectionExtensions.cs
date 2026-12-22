@@ -2,6 +2,7 @@ using CrestApps.Core.AI.Mcp.Knowledge.Handlers;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.Builders;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Localization;
 
 namespace CrestApps.Core.AI.Mcp.Knowledge;
@@ -20,6 +21,9 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddCoreAIKnowledgeMcpResources(this IServiceCollection services, Action<McpResourceTypeEntry> configure = null)
     {
         ArgumentNullException.ThrowIfNull(services);
+
+        services.AddOptions<McpDataSourceFigureOptions>();
+        services.TryAddScoped<IMcpDataSourceReadAuthorizer, DefaultMcpDataSourceReadAuthorizer>();
 
         return services.AddCoreAIMcpResourceType<DataSourceFigureResourceHandler>(DataSourceFigureResourceConstants.Type, entry =>
         {

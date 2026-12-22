@@ -27,9 +27,15 @@ public sealed class McpService
     }
 
     /// <summary>
-    /// Gets or create client.
+    /// Connects a new client to the server of a connection. Despite the name, no client is kept or shared: each call
+    /// opens an HTTP session or starts a local process.
     /// </summary>
+    /// <remarks>
+    /// The caller owns the client and must dispose it with <c>DisposeAsync</c> when it is done, on failure
+    /// and cancellation too. Otherwise the session stays open, or the process keeps running.
+    /// </remarks>
     /// <param name="connection">The connection.</param>
+    /// <returns>The connected client, or <see langword="null"/> when no transport supports the connection.</returns>
     public async Task<McpClient> GetOrCreateClientAsync(McpConnection connection)
     {
         ArgumentNullException.ThrowIfNull(connection);

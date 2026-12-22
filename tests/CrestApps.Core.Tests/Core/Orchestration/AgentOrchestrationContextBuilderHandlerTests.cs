@@ -3,6 +3,7 @@ using CrestApps.Core.AI.Handlers;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Templates.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -81,6 +82,7 @@ public sealed class AgentOrchestrationContextBuilderHandlerTests
         };
 
         agent.Put(new AgentMetadata { Availability = AgentAvailability.AlwaysAvailable });
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
 
         return agent;
     }

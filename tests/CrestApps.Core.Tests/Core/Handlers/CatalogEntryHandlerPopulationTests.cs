@@ -642,6 +642,94 @@ public sealed class CatalogEntryHandlerPopulationTests
         Assert.True(validatingContext.Result.Succeeded);
     }
 
+    [Theory]
+    [InlineData("https://example.test/v2/sse", "https://login.example.test/token2", true, true)]
+    [InlineData("https://other.test/sse", "https://login.example.test/token", false, false)]
+    [InlineData("https://example.test:8443/sse", "https://login.example.test/token", false, false)]
+    [InlineData("https://example.test/sse", "https://login.other.test/token", false, true)]
+    public async Task SseMcpConnectionSettingsHandler_ReusesAStoredSecretOnlyForTheServerItWasEnteredFor(string endpoint, string tokenEndpoint, bool keepsSecret, bool keepsPins)
+    {
+        var connection = new McpConnection { DisplayText = "Server", Source = McpConstants.TransportTypes.Sse };
+        connection.Put(new SseMcpConnectionMetadata
+        {
+            Endpoint = new Uri("https://example.test/sse"),
+            AuthenticationType = ClientAuthenticationType.OAuth2ClientCredentials,
+            OAuth2TokenEndpoint = "https://login.example.test/token",
+            OAuth2ClientId = "client",
+            OAuth2ClientSecret = "stored",
+        });
+        connection.Put(new McpConnectionToolPins());
+
+        await UpdateMcpConnectionAsync(connection, new JsonObject
+        {
+            [nameof(SseMcpConnectionMetadata.Endpoint)] = endpoint,
+            [nameof(SseMcpConnectionMetadata.AuthenticationType)] = nameof(ClientAuthenticationType.OAuth2ClientCredentials),
+            [nameof(SseMcpConnectionMetadata.OAuth2TokenEndpoint)] = tokenEndpoint,
+            [nameof(SseMcpConnectionMetadata.OAuth2ClientId)] = "client",
+            [nameof(SseMcpConnectionMetadata.OAuth2ClientSecret)] = string.Empty,
+        });
+
+        Assert.Equal(keepsSecret ? "stored" : null, connection.GetOrCreate<SseMcpConnectionMetadata>().OAuth2ClientSecret);
+        Assert.Equal(keepsPins, connection.TryGet<McpConnectionToolPins>(out _));
+    }
+
+    [Theory]
+    [InlineData("https://example.test/v2/sse", "Bearer stored")]
+    [InlineData("https://other.test/sse", "")]
+    public async Task SseMcpConnectionSettingsHandler_KeepsTheStoredValueOfAHeaderTheDataLeavesBlank(string endpoint, string expected)
+    {
+        var connection = new McpConnection { DisplayText = "Server", Source = McpConstants.TransportTypes.Sse };
+        connection.Put(new SseMcpConnectionMetadata
+        {
+            Endpoint = new Uri("https://example.test/sse"),
+            AuthenticationType = ClientAuthenticationType.CustomHeaders,
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = "Bearer stored", ["X-Old"] = "old" },
+        });
+
+        await UpdateMcpConnectionAsync(connection, new JsonObject
+        {
+            [nameof(SseMcpConnectionMetadata.Endpoint)] = endpoint,
+            [nameof(SseMcpConnectionMetadata.AuthenticationType)] = nameof(ClientAuthenticationType.CustomHeaders),
+            [nameof(SseMcpConnectionMetadata.AdditionalHeaders)] = new JsonObject { ["Authorization"] = string.Empty, ["X-New"] = "new" },
+        });
+
+        var headers = connection.GetOrCreate<SseMcpConnectionMetadata>().AdditionalHeaders;
+
+        Assert.Equal(["Authorization", "X-New"], headers.Keys.Order());
+        Assert.Equal(expected, headers["Authorization"]);
+        Assert.Equal("new", headers["X-New"]);
+    }
+
+    [Fact]
+    public async Task SseMcpConnectionSettingsHandler_KeepsTheStoredValueOfAnEnvironmentVariableTheDataLeavesBlank()
+    {
+        var connection = new McpConnection { DisplayText = "Server", Source = McpConstants.TransportTypes.StdIo };
+        connection.Put(new StdioMcpConnectionMetadata
+        {
+            Command = "server",
+            EnvironmentVariables = new Dictionary<string, string> { ["API_KEY"] = "stored" },
+        });
+
+        await UpdateMcpConnectionAsync(connection, new JsonObject
+        {
+            [nameof(StdioMcpConnectionMetadata.Command)] = "server",
+            [nameof(StdioMcpConnectionMetadata.EnvironmentVariables)] = new JsonObject { ["API_KEY"] = string.Empty, ["REGION"] = "west" },
+        });
+
+        var variables = connection.GetOrCreate<StdioMcpConnectionMetadata>().EnvironmentVariables;
+
+        Assert.Equal("stored", variables["API_KEY"]);
+        Assert.Equal("west", variables["REGION"]);
+    }
+
+    private static async Task UpdateMcpConnectionAsync(McpConnection connection, JsonObject data)
+    {
+        var dataProtectionProvider = new EphemeralDataProtectionProvider();
+        var handler = new SseMcpConnectionSettingsHandler(CreateHttpContextAccessor(), TimeProvider.System, dataProtectionProvider, new DataProtectionCredentialReader(dataProtectionProvider));
+
+        await handler.UpdatingAsync(new UpdatingContext<McpConnection>(connection, data), CancellationToken);
+    }
+
     private static HttpContextAccessor CreateHttpContextAccessor()
     {
         var identity = new ClaimsIdentity(

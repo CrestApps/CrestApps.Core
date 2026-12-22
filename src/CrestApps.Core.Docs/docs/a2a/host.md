@@ -113,6 +113,8 @@ A simple shared-secret authentication. The client must send the API key in the `
 Authorization: Bearer your-secret-api-key
 ```
 
+The sample hosts' `A2AApiKeyAuthenticationHandler` also accepts `Authorization: ApiKey your-secret-api-key`. A header without a scheme, or with any other scheme, is not read as a key. The key is compared in fixed time, on SHA-256 hashes of both sides, so the comparison does not reveal the key's length either.
+
 ```csharp
 builder.Services.Configure<A2AHostOptions>(options =>
 {
@@ -171,7 +173,9 @@ Each AI profile of type `Agent` becomes either:
 - An **independent Agent Card** (default behavior), or
 - A **skill on a combined Agent Card** (when `ExposeAgentsAsSkill` is `true`)
 
-This includes **code-defined system agents** contributed through `IAIProfileProvider`. For example, the built-in Tabular Data Agent is hidden from the MVC and Blazor agent pickers because it is always available and system-managed, but it is still published through the A2A host because the host reads the merged `IAIProfileManager.GetAsync(AIProfileType.Agent)` result.
+This does not include **code-defined system agents** contributed through `IAIProfileProvider`. For example, the built-in Tabular Data Agent is hidden from the MVC and Blazor agent pickers because it is always available and system-managed. The merged `IAIProfileManager.GetAsync(AIProfileType.Agent)` result holds these agents too, so a host decides whether to publish them. The sample hosts leave out every agent with `AgentMetadata.IsSystem`: the built-in document agents work on the documents of a chat, which an A2A client has none of, and they are open to anyone. A request that names one is answered as not found.
+
+The sample hosts have no page to set who may call an agent (`AIAgentAccessMetadata`), so their agents need the default permission, the `Admin` policy. An API-key or anonymous client is therefore served no agent until the agent's `Callers` are set in code.
 
 ### Agent Card Structure (A2A Protocol)
 
@@ -231,7 +235,7 @@ This approach is useful when:
 - The client's AI model should choose which skill to invoke based on the task
 - You want to simplify discovery for clients that don't need to manage multiple connections
 
-Because system agents are part of the same merged agent list, they also appear here automatically. That means a hidden agent can remain unavailable for manual UI selection while still being discoverable to remote A2A clients.
+System agents do not appear here: the sample hosts leave them out of the cards and of the agents a request may name.
 
 ```csharp
 builder.Services.Configure<A2AHostOptions>(options =>
@@ -298,12 +302,35 @@ app.MapPost("/a2a", async (
     // 1. Authenticate the request based on A2AHostOptions
     // 2. Parse the incoming AgentMessage
     // 3. Route to the appropriate AI profile
-    // 4. Process and return the response
+    // 4. Process and return the response, inside the A2A path so the audit records say how the request came in:
+    using var path = AIToolCallPath.Begin(AIToolCallPath.A2A);
 });
 ```
 
+A host of its own that answers A2A requests runs each request inside `AIToolCallPath.Begin(AIToolCallPath.A2A)`, as the sample hosts do, so the tool calls of the agent are recorded with the `a2a` entry path. Without it they are recorded as `chat`.
+
 :::info
 :::
+
+## The sample hosts' request handling
+
+The MVC and Blazor sample hosts answer each message in one task that ends with the answer. They register the SDK's `A2AServer` behind `A2AHostRequestHandler` (in `CrestApps.Core.Startup.Shared.Services`), with `services.AddA2AHostRequestHandler<TAgentHandler>()`, which also registers the agent handler, the event notifier and an in-memory task store.
+
+The SDK's `A2AServer` keeps every task in one store and serves the task methods from it without asking who created the task. `A2AHostRequestHandler` therefore refuses them, so no client can read, cancel or continue another client's task:
+
+| Request | Answer |
+| --- | --- |
+| `tasks/get`, `tasks/cancel`, `tasks/subscribe` | Refused as an unsupported operation |
+| Creating, getting, listing or deleting a push notification config | Refused: push notifications are not supported |
+| `tasks/list` | An empty list |
+| A message that names a task id | "Task not found", whether a task has that id or not, so a client cannot learn other clients' task ids. Continuing a task by its id is not supported: each message starts a new task |
+
+New messages, streamed or not, and the extended agent card go to the `A2AServer` as before.
+
+Each request reaches only the agents its caller may call:
+
+- A request that names an agent gets that agent or none: a name the caller may not call, or that no agent has, is answered "The requested agent was not found." (`A2AHostAgents.AgentNotFoundText`), never by another agent. A request naming an agent the caller is not offered is handed to the `IAIToolAuditSink` as a denied call of that agent, with the reason `not_offered`. A name no agent has is not audited.
+- The access gate checks the call again right before the agent runs. When it refuses, the A2A client gets the same answer as for an agent that does not exist, "The requested agent was not found.", instead of the refusal the access check writes for a model, so the client learns neither why nor that the agent exists.
 
 ## Security Best Practices
 

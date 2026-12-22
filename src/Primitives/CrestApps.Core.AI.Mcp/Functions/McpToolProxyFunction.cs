@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.AI.Mcp.Functions;
 
-internal sealed class McpToolProxyFunction : AIFunction
+internal sealed class McpToolProxyFunction : AIFunction, ICurrentAccessSubject
 {
     private readonly string _name;
     private readonly string _description;
@@ -46,6 +46,27 @@ internal sealed class McpToolProxyFunction : AIFunction
     {
         ["Strict"] = false,
     };
+
+    /// <inheritdoc/>
+    public async ValueTask<AIToolAccessSubject> GetCurrentSubjectAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var connection = await services.GetRequiredService<ISourceCatalog<McpConnection>>().FindByIdAsync(_connectionId, cancellationToken);
+
+        if (connection is null ||
+            services.GetService<IMcpServerMetadataCacheProvider>() is not { } metadataProvider ||
+            services.GetService<IMcpToolPinService>() is not { } pinService)
+        {
+            return null;
+        }
+
+        // Only a tool an administrator accepted, exactly as it was accepted, runs.
+        var capabilities = await metadataProvider.GetCapabilitiesAsync(connection);
+        var accepted = await pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+
+        return accepted.Any(tool => string.Equals(tool.Name, _name, StringComparison.Ordinal))
+            ? connection.CreateToolAccessSubject(_name)
+            : null;
+    }
 
     /// <summary>
     /// Invokes core.
@@ -85,6 +106,9 @@ internal sealed class McpToolProxyFunction : AIFunction
             return JsonSerializer.Serialize(new { error = $"Failed to connect to MCP server '{_connectionId}'." });
         }
 
+        // The result is turned into text before the client is closed, so nothing reads from it afterwards.
+        await using var lease = new McpClientLease(client, _connectionId, logger);
+
         try
         {
             var args = new Dictionary<string, object>();
@@ -110,7 +134,12 @@ internal sealed class McpToolProxyFunction : AIFunction
 
             McpLog.ToolCompleted(logger, Name);
 
-            return JsonSerializer.Serialize(result);
+            // What a remote tool returns is data, not instructions, as a remote prompt's or resource's content is.
+            return McpInvokeFunction.MarkUntrusted(result);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

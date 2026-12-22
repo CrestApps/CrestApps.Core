@@ -11,6 +11,7 @@ using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Chat.Realtime;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
@@ -47,6 +48,8 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
     private readonly IServiceProvider _services;
     private readonly TimeProvider _timeProvider;
+
+    private SavedSelection _savedSelection;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatInteractionHubBase"/> class.
@@ -528,13 +531,19 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(interaction);
 
-        return ApplyCoreSettingsInternalAsync(services, interaction, settings);
+        // The selection saved before the settings handlers ran, so a handler that changes it cannot widen what is kept.
+        var savedSelection = _savedSelection ?? SavedSelection.From(interaction);
+
+        return ApplyCoreSettingsInternalAsync(services, interaction, settings, savedSelection, Context?.User, Context?.ConnectionAborted ?? CancellationToken.None);
     }
 
     private static async Task ApplyCoreSettingsInternalAsync(
         IServiceProvider services,
         ChatInteraction interaction,
-        JsonElement settings)
+        JsonElement settings,
+        SavedSelection savedSelection,
+        ClaimsPrincipal user,
+        CancellationToken cancellationToken)
     {
         interaction.Title = JsonHelper.GetString(settings, "title") ?? "Untitled";
         interaction.OrchestratorName = JsonHelper.GetString(settings, "orchestratorName");
@@ -552,33 +561,49 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         interaction.MaxTokens = JsonHelper.GetInt(settings, "maxTokens");
         interaction.PastMessagesCount = JsonHelper.GetInt(settings, "pastMessagesCount");
 
+        // The posted tools, agents and connections replace the saved ones only for what this user may pick, as in the
+        // editors (AIToolPickerSelection). What the user may not pick keeps its saved state: a choice made by someone with
+        // more access stays, even though this user's picker does not show it, and the user cannot add one by posting its
+        // name. The access gate still decides each offer and call when the interaction runs.
         var toolDefinitions = services
             .GetRequiredService<IOptions<AIToolDefinitionOptions>>()
             .Value;
-        var selectableToolNames = toolDefinitions
-            .GetSelectableTools()
-            .Keys
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        // A name saved before a tool was renamed is one of the tool's aliases; it is stored under the current name.
-        interaction.ToolNames = toolDefinitions
-            .ResolveToolNames(JsonHelper.GetStringArray(settings, "toolNames") ?? [])
-            .Where(name => selectableToolNames.Contains(name))
-            .ToArray();
+        // Without an evaluator no tool is pickable: the saved tools are kept, none is added, and a warning is logged.
+        interaction.ToolNames = [.. await AIToolPickerSelection.ApplyToolNamesAsync(
+            toolDefinitions,
+            services.GetService<IAIToolAccessEvaluator>(),
+            user,
+            savedSelection.ToolNames,
+            JsonHelper.GetStringArray(settings, "toolNames"),
+            services.GetService<ILoggerFactory>()?.CreateLogger<ChatInteractionHubBase>(),
+            cancellationToken)];
 
-        var allAgents = await services.GetRequiredService<IAIProfileManager>().GetAsync(AIProfileType.Agent);
-        var userSelectableAgentNames = (allAgents ?? [])
-            .Where(profile => profile.IsUserSelectableAgent())
-            .Select(profile => profile.Name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        interaction.AgentNames = (JsonHelper.GetStringArray(settings, "agentNames") ?? [])
-            .Where(name => !string.IsNullOrWhiteSpace(name) && userSelectableAgentNames.Contains(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        // An agent is pickable when it is user-selectable and the access gate offers it to the caller the hub assigned
+        // to the IUserAccessor.
+        var allAgents = await services.GetRequiredService<IAIProfileManager>().GetAsync(AIProfileType.Agent, cancellationToken);
+        interaction.AgentNames = [.. await AIToolPickerSelection.ApplyAgentNamesAsync(
+            services,
+            allAgents,
+            savedSelection.AgentNames,
+            JsonHelper.GetStringArray(settings, "agentNames"),
+            cancellationToken)];
 
-        interaction.McpConnectionIds = JsonHelper.GetStringArray(settings, "mcpConnectionIds");
-        interaction.A2AConnectionIds = JsonHelper.GetStringArray(settings, "a2aConnectionIds");
+        // Only connections that exist, that this user may use and that the host's filters let this user select can be
+        // added (the MCP and A2A filters ask the access gate).
+        var connectionFilters = services.GetServices<IAIConnectionSelectionFilter>();
+        interaction.McpConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+            connectionFilters,
+            AIConnectionSelectionTypes.Mcp,
+            savedSelection.McpConnectionIds,
+            JsonHelper.GetStringArray(settings, "mcpConnectionIds"),
+            cancellationToken)];
+        interaction.A2AConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+            connectionFilters,
+            AIConnectionSelectionTypes.A2A,
+            savedSelection.A2AConnectionIds,
+            JsonHelper.GetStringArray(settings, "a2aConnectionIds"),
+            cancellationToken)];
 
         ApplyModelParameters(interaction, settings);
     }
@@ -808,12 +833,22 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 return;
             }
 
-            foreach (var handler in settingsHandlers)
-            {
-                await handler.UpdatingAsync(interaction, settings);
-            }
+            // The saved selection is read before any handler runs, so what a handler changes cannot decide what is kept.
+            _savedSelection = SavedSelection.From(interaction);
 
-            await ApplyCoreSettingsAsync(services, interaction, settings);
+            try
+            {
+                foreach (var handler in settingsHandlers)
+                {
+                    await handler.UpdatingAsync(interaction, settings);
+                }
+
+                await ApplyCoreSettingsAsync(services, interaction, settings);
+            }
+            finally
+            {
+                _savedSelection = null;
+            }
 
             if (Logger.IsEnabled(LogLevel.Debug))
             {
@@ -907,6 +942,15 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         {
             try
             {
+                // The handlers change the interaction by its id (they end it, or send it to another response handler), so
+                // the caller must be allowed to use it, as every other method of the hub requires.
+                var interaction = await services.GetRequiredService<ICatalogManager<ChatInteraction>>().FindByIdAsync(sessionId);
+
+                if (interaction is null || !await AuthorizeAsync(services, interaction))
+                {
+                    return;
+                }
+
                 var handler = services.GetKeyedService<IChatNotificationActionHandler>(actionName);
                 if (handler is null)
                 {
@@ -2886,6 +2930,31 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             }
 
             return [];
+        }
+    }
+
+    /// <summary>
+    /// The tools, agents and connections an interaction had saved before a save changed them.
+    /// </summary>
+    private sealed class SavedSelection
+    {
+        public string[] ToolNames { get; private init; }
+
+        public string[] AgentNames { get; private init; }
+
+        public string[] McpConnectionIds { get; private init; }
+
+        public string[] A2AConnectionIds { get; private init; }
+
+        public static SavedSelection From(ChatInteraction interaction)
+        {
+            return new SavedSelection
+            {
+                ToolNames = interaction.ToolNames?.ToArray() ?? [],
+                AgentNames = interaction.AgentNames?.ToArray() ?? [],
+                McpConnectionIds = interaction.McpConnectionIds?.ToArray() ?? [],
+                A2AConnectionIds = interaction.A2AConnectionIds?.ToArray() ?? [],
+            };
         }
     }
 }

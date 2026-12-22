@@ -1675,8 +1675,8 @@ else if (_model != null)
         _model.CopilotAuthenticationType = hasCopilotOptions ? (int)copilotOptions.AuthenticationType : 0;
 
         var selectedNames = new HashSet<string>(_model.SelectedToolNames ?? [], StringComparer.OrdinalIgnoreCase);
-        // Only list tools the current user is authorized to select. The default IAIToolAccessEvaluator
-        // permits everything; replace it to enforce a real per-user tool permission model.
+        // Only list tools the current user may select: the default IAIToolAccessEvaluator asks the access gate,
+        // so a tool the user may not call is never listed or saved.
         var currentUser = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         var authorizedTools = await SelectableToolAccessFilter.GetAuthorizedSelectableToolsAsync(ToolOpts.Value, ToolAccessEvaluator, currentUser);
         _model.AvailableTools = authorizedTools

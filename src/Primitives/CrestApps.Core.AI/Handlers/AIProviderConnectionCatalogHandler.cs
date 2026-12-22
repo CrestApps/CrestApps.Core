@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Models;
@@ -159,6 +158,6 @@ internal sealed class AIProviderConnectionCatalogHandler : CatalogEntryHandlerBa
         AIPropertiesMergeHelper.Merge(currentJson, properties);
         AIPropertiesMergeHelper.MergeNamedEntries(currentJson, existingPropertiesSnapshot);
 
-        connection.Properties = JsonSerializer.Deserialize<Dictionary<string, object>>(currentJson, ExtensibleEntityExtensions.JsonSerializerOptions) ?? [];
+        connection.Properties = AIPropertiesMergeHelper.ToDictionary(currentJson);
     }
 }

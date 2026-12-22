@@ -38,8 +38,8 @@ public static class AIToolApprovalSettingsExtensions
 
         foreach (var kind in _approvalKinds)
         {
-            // A stored dictionary can lose its case-insensitive comparer, so remove the kind's key in any casing.
-            foreach (var key in settings.Kinds.Keys.Where(key => string.Equals(key, kind.ToString(), StringComparison.OrdinalIgnoreCase)).ToList())
+            // Every key the tool pipeline reads as this kind goes: its name in any casing, with spaces, or its number.
+            foreach (var key in settings.Kinds.Keys.Where(key => Enum.TryParse<AIToolKind>(key, ignoreCase: true, out var named) && named == kind).ToList())
             {
                 settings.Kinds.Remove(key);
             }

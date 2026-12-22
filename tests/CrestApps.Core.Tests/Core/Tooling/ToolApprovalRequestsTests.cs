@@ -1,4 +1,6 @@
 using System.Text.Json;
+using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
 
@@ -96,6 +98,59 @@ public sealed class ToolApprovalRequestsTests
         Assert.Equal([false, true, true], responses.Select(response => response.Approved));
         Assert.Equal("call-send_email", responses[0].RequestId);
         Assert.Equal(ToolApprovalRequests.NowRequiresApprovalReason, responses[0].Reason);
+    }
+
+    /// <summary>
+    /// Verifies that a person's approval runs only the tool they were asked about: a call whose name now belongs to a tool
+    /// of another connection is rejected, also when an agent made the call, and one stored by an earlier version, which
+    /// doesn't say which tool it was, stays approved.
+    /// </summary>
+    [Theory]
+    [InlineData("crm", false, true)]
+    [InlineData("other", false, false)]
+    [InlineData("crm", true, true)]
+    [InlineData("other", true, false)]
+    [InlineData("other", null, true)]
+    public void RejectApprovalsThatNowNeedAPerson_RejectsAnApprovalGivenForAToolOfAnotherSource(string connectionId, bool? isAgentCall, bool isApproved)
+    {
+        // Arrange: the call was stored while the person was asked, and is read back when the run resumes.
+        var asked = CreateRequest("delete_item");
+        ToolApprovalRequests.SetTool(asked, CreateSubject("crm"));
+        var call = new ChatTurnToolCall { CallId = "call-delete_item", Name = "delete_item", Arguments = "{}", ApprovalRequestId = asked.RequestId, Status = ChatTurnToolCallStatus.AwaitingApproval };
+        ToolApprovalRequests.CopyTool(asked, call);
+        var json = JsonSerializer.Serialize(call);
+        call = JsonSerializer.Deserialize<ChatTurnToolCall>(json);
+
+        if (isAgentCall is null)
+        {
+            call.ToolIdentity = null;
+        }
+
+        IList<ChatMessage> messages;
+
+        if (isAgentCall == true)
+        {
+            var run = new ChatTurnAgentRun { CallId = "agent-1", ToolCalls = [call] };
+            messages = AgentRunHistory.BuildResumeHistory("Clean up.", new AgentRunResumption(run, new Dictionary<string, bool> { [AgentToolApprovals.ComposeId("agent-1", asked.RequestId)] = true }));
+        }
+        else
+        {
+            var request = CreateRequest("delete_item");
+            ToolApprovalRequests.CopyTool(call, request);
+            messages = [new(ChatRole.Assistant, [request]), new(ChatRole.User, [request.CreateResponse(approved: true, reason: null)])];
+        }
+
+        // Act
+        ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(messages, [new ApprovalRequiredAIFunction(AIFunctionFactory.Create(() => "Deleted.", "delete_item").WithAccessCheck(CreateSubject(connectionId)))]);
+
+        // Assert
+        var response = Assert.Single(messages.SelectMany(message => message.Contents).OfType<ToolApprovalResponseContent>());
+        Assert.Equal(isApproved, response.Approved);
+        Assert.Equal(isApproved ? null : ToolApprovalRequests.NowRequiresApprovalReason, response.Reason);
+        Assert.DoesNotContain("crm", json, StringComparison.Ordinal);
+
+        static AIToolAccessSubject CreateSubject(string connectionId)
+            => AIToolAccessSubject.Create(AIToolAccessSubjectType.McpTool, "delete_item", connectionId, AIToolAccessRule.AnonymousSafe, AIToolKind.Destructive, requiresApproval: true);
     }
 
     /// <summary>

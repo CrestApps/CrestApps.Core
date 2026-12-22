@@ -71,4 +71,11 @@ public sealed class ToolRegistryEntry
     /// <see cref="AIToolKind.Unspecified"/>.
     /// </summary>
     public AIToolKind Kind { get; set; }
+
+    /// <summary>
+    /// Gets or sets the tool the <see cref="IAIToolAccessGate"/> decides about: which tool it is, the rule that says who
+    /// may call it, its kind and whether it needs an approval. Every <see cref="IToolRegistryProvider"/> sets it. The tool
+    /// registry drops an entry without one, and the tool materializer neither offers nor creates it.
+    /// </summary>
+    public AIToolAccessSubject AccessSubject { get; set; }
 }

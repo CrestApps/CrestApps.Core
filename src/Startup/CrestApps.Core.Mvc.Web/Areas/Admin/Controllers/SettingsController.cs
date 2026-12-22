@@ -137,6 +137,8 @@ public sealed class SettingsController : Controller
             McpServerExposeAllTools = mcpServerSettings.ExposeAllTools,
             McpServerSelectedToolNames = mcpServerSettings.Tools?.ToArray() ?? [],
             McpServerExposeAllAgents = mcpServerSettings.ExposeAllAgents,
+            McpServerExposeAllPrompts = mcpServerSettings.ExposeAllPrompts,
+            McpServerExposeAllResources = mcpServerSettings.ExposeAllResources,
             McpServerSelectedAgentNames = mcpServerSettings.Agents?.ToArray() ?? [],
             WebMcpExposeAllTools = webMcpSettings.ExposeAllTools,
             WebMcpSelectedToolNames = webMcpSettings.Tools?.ToArray() ?? [],
@@ -410,7 +412,7 @@ public sealed class SettingsController : Controller
                     .ToList(),
         });
 
-        _siteSettings.Set(new McpServerOptions
+        _siteSettings.SetMcpServer(new McpServerOptions
         {
             AuthenticationType = model.McpServerAuthenticationType,
             ApiKey = model.McpServerApiKey?.Trim(),
@@ -423,6 +425,8 @@ public sealed class SettingsController : Controller
                     .Select(name => name.Trim())
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList(),
+            ExposeAllPrompts = model.McpServerExposeAllPrompts,
+            ExposeAllResources = model.McpServerExposeAllResources,
             ExposeAllAgents = model.McpServerExposeAllAgents,
             Agents = model.McpServerExposeAllAgents
                 ? []

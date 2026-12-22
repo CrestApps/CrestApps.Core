@@ -2,15 +2,14 @@ using System.Globalization;
 using System.Security.Claims;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.Models;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CrestApps.Core.AI.Tooling.Parameters;
 
 /// <summary>
-/// Resolves the framework's built-in context keys: the current user's identity from the ambient
-/// <see cref="ClaimsPrincipal"/>, the identifier of the resource driving the completion, and the current
-/// UTC time.
+/// Resolves the framework's built-in context keys: the identity of the signed-in user the tool runs for, the
+/// identifier of the resource driving the completion, and the current UTC time. A tool that runs as a visitor or as a
+/// service identity has no signed-in user, even inside the request of the staff member who started the work.
 /// </summary>
 public sealed class DefaultAIToolParameterContextResolver : IAIToolParameterContextResolver
 {
@@ -79,7 +78,7 @@ public sealed class DefaultAIToolParameterContextResolver : IAIToolParameterCont
     }
 
     private static ClaimsPrincipal GetUser(IServiceProvider services)
-        => services?.GetService<IHttpContextAccessor>()?.HttpContext?.User;
+        => AICurrentUser.Get(services);
 
     private static string GetClaim(IServiceProvider services, string claimType)
     {

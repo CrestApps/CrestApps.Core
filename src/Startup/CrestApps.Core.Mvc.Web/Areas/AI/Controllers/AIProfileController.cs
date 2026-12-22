@@ -369,8 +369,8 @@ public sealed class AIProfileController : Controller
             .OrderBy(template => template.Metadata.Title ?? template.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
         var selectedNames = new HashSet<string>(model.SelectedToolNames ?? [], StringComparer.OrdinalIgnoreCase);
-        // Only list tools the current user is authorized to select. The default IAIToolAccessEvaluator
-        // permits everything; replace it to enforce a real per-user tool permission model.
+        // Only list tools the current user may pick. The default IAIToolAccessEvaluator lets a user pick a tool
+        // the access gate would offer them; replace it to add editor permissions on top.
         var authorizedTools = await SelectableToolAccessFilter.GetAuthorizedSelectableToolsAsync(_toolOptions, _toolAccessEvaluator, User);
         model.AvailableTools = authorizedTools.Select(kvp => new ToolSelectionItem { Name = kvp.Key, Title = kvp.Value.Title ?? kvp.Key, Description = kvp.Value.Description, Category = kvp.Value.Category ?? "Miscellaneous", IsSelected = selectedNames.Contains(kvp.Key) || kvp.Value.IsNamedIn(selectedNames), }).OrderBy(t => t.Category).ThenBy(t => t.Title).ToList();
         var connections = await _a2aConnectionCatalog.GetAllAsync();

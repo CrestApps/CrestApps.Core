@@ -12,14 +12,17 @@ namespace CrestApps.Core.Mvc.Web.Areas.ChatInteractions.Handlers;
 public sealed class AIToolInstanceChatInteractionSettingsHandler : IChatInteractionSettingsHandler
 {
     private readonly ISourceCatalog<AIToolInstance> _toolInstanceCatalog;
+    private readonly IServiceProvider _services;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AIToolInstanceChatInteractionSettingsHandler"/> class.
     /// </summary>
     /// <param name="toolInstanceCatalog">The AI tool instance catalog.</param>
-    public AIToolInstanceChatInteractionSettingsHandler(ISourceCatalog<AIToolInstance> toolInstanceCatalog)
+    /// <param name="services">The services of the request, whose caller is the user.</param>
+    public AIToolInstanceChatInteractionSettingsHandler(ISourceCatalog<AIToolInstance> toolInstanceCatalog, IServiceProvider services)
     {
         _toolInstanceCatalog = toolInstanceCatalog;
+        _services = services;
     }
 
     /// <summary>
@@ -33,9 +36,15 @@ public sealed class AIToolInstanceChatInteractionSettingsHandler : IChatInteract
         JsonElement settings,
         CancellationToken cancellationToken = default)
     {
-        var toolInstanceNames = await GetValidToolInstanceNamesAsync(GetStringArray(settings, "toolInstanceNames"));
+        var saved = interaction.TryGet<AIToolInstanceMetadata>(out var metadata) ? metadata.ToolInstanceNames : null;
 
-        cancellationToken.ThrowIfCancellationRequested();
+        // The shared picker rule: an instance the user may not pick is neither added nor removed.
+        var toolInstanceNames = await AIToolPickerSelection.ApplyToolInstanceNamesAsync(
+            _services,
+            await _toolInstanceCatalog.GetAllAsync(cancellationToken),
+            saved,
+            GetStringArray(settings, "toolInstanceNames"),
+            cancellationToken);
 
         interaction.Alter<AIToolInstanceMetadata>(metadata =>
         {
@@ -55,24 +64,6 @@ public sealed class AIToolInstanceChatInteractionSettingsHandler : IChatInteract
         CancellationToken cancellationToken = default)
     {
         return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Filters selected tool instance names to the names that still exist in the catalog.
-    /// </summary>
-    /// <param name="selectedNames">The selected tool instance names.</param>
-    /// <returns>The valid selected tool instance names.</returns>
-    private async Task<string[]> GetValidToolInstanceNamesAsync(IEnumerable<string> selectedNames)
-    {
-        var validToolInstanceNames = (await _toolInstanceCatalog.GetAllAsync())
-            .Select(instance => instance.Name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return (selectedNames ?? [])
-            .Where(name => !string.IsNullOrWhiteSpace(name) && validToolInstanceNames.Contains(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
     }
 
     /// <summary>

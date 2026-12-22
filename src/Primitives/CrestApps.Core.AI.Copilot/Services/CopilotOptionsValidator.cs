@@ -25,6 +25,11 @@ internal sealed class CopilotOptionsValidator : IValidateOptions<CopilotOptions>
             }
         }
 
+        if (options.SessionTimeout <= TimeSpan.Zero || options.SessionTimeout > CopilotOptionsDefaults.MaxSessionTimeout)
+        {
+            return ValidateOptionsResult.Fail("CopilotOptions.SessionTimeout must be more than zero and at most one day.");
+        }
+
         if (options.AuthenticationType == CopilotAuthenticationType.ApiKey)
         {
             if (string.IsNullOrWhiteSpace(options.ApiKey))

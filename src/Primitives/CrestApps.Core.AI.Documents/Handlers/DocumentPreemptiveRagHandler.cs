@@ -175,7 +175,9 @@ internal sealed class DocumentPreemptiveRagHandler : IPreemptiveRagHandler
             x.ReferenceType == AIReferenceTypes.Document.ChatSession);
         var hasKnowledgeBaseDocumentContext = finalResults.Any(x => x.ReferenceType == AIReferenceTypes.Document.Profile);
 
-        if (!orchestrationContext.DisableTools)
+        // The search tool is named only when it is offered to the caller.
+        if (!orchestrationContext.DisableTools &&
+            await _serviceProvider.IsAIToolOfferedAsync(SystemToolNames.SearchDocuments))
         {
             arguments["searchToolName"] = SystemToolNames.SearchDocuments;
         }

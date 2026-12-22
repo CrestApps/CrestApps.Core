@@ -33,6 +33,14 @@ public static class DataSourceSearchToolServiceCollectionExtensions
                 "Searches one of the existing AI data sources using semantic vector search against its knowledge base index.");
             entry.Category = new LocalizedString(DataSourceSearchToolConstants.Category, DataSourceSearchToolConstants.Category);
 
+            // Searching a data source reads it, as a data source attached to a profile does for whoever reaches the
+            // profile, so a person may open it to anyone.
+            entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.Read,
+                AllowsAnyone = true,
+            };
+
             configure?.Invoke(entry);
         });
 

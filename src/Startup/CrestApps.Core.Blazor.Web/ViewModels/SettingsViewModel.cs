@@ -76,6 +76,10 @@ public sealed class SettingsViewModel
 
     public bool McpServerExposeAllAgents { get; set; }
 
+    public bool McpServerExposeAllPrompts { get; set; }
+
+    public bool McpServerExposeAllResources { get; set; }
+
     public string[] McpServerSelectedAgentNames { get; set; } = [];
 
     public List<McpServerAgentSelectionItem> McpServerAvailableAgents { get; set; } = [];

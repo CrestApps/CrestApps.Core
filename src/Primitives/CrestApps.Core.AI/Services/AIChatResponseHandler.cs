@@ -2,6 +2,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.ResponseHandling;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CrestApps.Core.AI.Services;
@@ -138,9 +139,35 @@ public sealed class AIChatResponseHandler : IChatResponseHandler
             completionContext.AdditionalProperties[AICompletionContextKeys.ContinuesOnNextPage] = true;
         }
 
+        // None of them is offered until the tool registry says so.
         if (context.ClientTools is { Count: > 0 })
+        {
+            OfferedClientTools.Set([]);
+        }
+
+        // The tools a client declares are offered only where the profile, or the chat interaction, opts in.
+        if (context.ClientTools is { Count: > 0 } && AllowsClientTools(context))
         {
             completionContext.AdditionalProperties[AICompletionContextKeys.ClientTools] = context.ClientTools;
         }
+    }
+
+    /// <summary>
+    /// Determines whether the profile or the chat interaction of the request takes the tools its client declares.
+    /// </summary>
+    /// <param name="context">The handler context.</param>
+    /// <returns><see langword="true"/> when either opts in.</returns>
+    internal static bool AllowsClientTools(ChatResponseHandlerContext context)
+    {
+        if (context.Profile is not null &&
+            context.Profile.TryGetSettings<AIClientToolSettings>(out var profileSettings) &&
+            profileSettings.AllowClientTools)
+        {
+            return true;
+        }
+
+        return context.Interaction is not null &&
+            context.Interaction.TryGet<AIClientToolSettings>(out var interactionSettings) &&
+            interactionSettings.AllowClientTools;
     }
 }

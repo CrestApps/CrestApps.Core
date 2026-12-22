@@ -86,6 +86,16 @@ public sealed class SettingsViewModel
     public bool McpServerExposeAllAgents { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether every prompt is exposed to the MCP clients its access rule lets in.
+    /// </summary>
+    public bool McpServerExposeAllPrompts { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether every resource is exposed to the MCP clients its access rule lets in.
+    /// </summary>
+    public bool McpServerExposeAllResources { get; set; }
+
+    /// <summary>
     /// Gets or sets the names of the agents exposed to MCP clients.
     /// </summary>
     public string[] McpServerSelectedAgentNames { get; set; } = [];

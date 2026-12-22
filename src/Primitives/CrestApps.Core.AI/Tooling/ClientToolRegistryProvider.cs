@@ -27,8 +27,14 @@ internal sealed class ClientToolRegistryProvider : IToolRegistryProvider
             return Task.FromResult<IReadOnlyList<ToolRegistryEntry>>([]);
         }
 
+        // The client's declarations were held to the limits when the request was read; they are held again here for
+        // a host that fills the list itself.
         IReadOnlyList<ToolRegistryEntry> entries = tools
-            .Where(tool => !string.IsNullOrWhiteSpace(tool.Name))
+            .Where(tool => AIClientToolLimits.IsValidFunctionName(tool?.Name) &&
+                !(tool.Description?.Length > AIClientToolLimits.MaxDescriptionLength) &&
+                !(tool is AIFunctionDeclaration declaration && declaration.JsonSchema.GetRawText().Length > AIClientToolLimits.MaxSchemaLength))
+            .DistinctBy(tool => tool.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(AIClientToolLimits.MaxTools)
             .Select(tool => new ToolRegistryEntry
             {
                 Id = $"client:{tool.Name}",
@@ -36,6 +42,7 @@ internal sealed class ClientToolRegistryProvider : IToolRegistryProvider
                 Description = tool.Description,
                 Source = ToolRegistryEntrySource.Local,
                 SourceId = "client",
+                AccessSubject = AIToolAccessSubject.ForClientTool(tool.Name, "client"),
                 CreateAsync = _ => ValueTask.FromResult(tool),
             })
             .ToList();
