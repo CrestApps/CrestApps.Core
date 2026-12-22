@@ -20,6 +20,12 @@ npm run build
 
 This site contains the framework-only documentation for `CrestApps.Core`.
 
+## Dependency patches
+
+`npm install` applies temporary fixes to third-party packages from the `patches/`
+folder. When you update dependencies, check [patches/README.md](patches/README.md)
+to see whether a patch can be removed.
+
 ## Versioning
 
 The site keeps a version selector so older releases stay available while `main`

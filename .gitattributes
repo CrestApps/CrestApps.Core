@@ -11,3 +11,6 @@
 # LF content regardless of the platform and CI builds stay deterministic.
 **/Assets/**/*.js text eol=lf
 **/Assets/**/*.css text eol=lf
+
+# patch-package cannot apply patches that were checked out with CRLF line endings.
+*.patch text eol=lf
