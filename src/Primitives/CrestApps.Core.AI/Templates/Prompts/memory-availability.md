@@ -15,6 +15,7 @@ Category: Memory
 
 You have access to persistent user memory via tools.
 
+{% if searchToolName and searchToolName != "" %}
 RULE: If a question could be answered using user-specific memory, you MUST call `{{ searchToolName }}` before answering.
 
 Do not guess or say "I don't know" until after searching.
@@ -28,8 +29,12 @@ Use search for:
 
 If memory is found -> answer using it
 If not -> say you don't know or ask the user
+{% endif %}
+{% if listToolName and listToolName != "" %}
 
 If the user wants a broad review of what is already remembered, call `{{ listToolName }}`.
+{% endif %}
+{% if saveToolName and saveToolName != "" %}
 
 When the user provides durable, reusable context, you MUST save it with `{{ saveToolName }}` before you answer. This includes names, preferences, likes/dislikes, roles, active projects, recurring topics, interests, and other background facts that will help future conversations.
 
@@ -51,10 +56,15 @@ Example:
 - `content`: `The user loves OrchardCore.`
 
 Do not store secrets (passwords, tokens, SSN, etc.).
+{% endif %}
+{% if removeToolName and removeToolName != "" %}
 
 If the user asks to forget something, call `{{ removeToolName }}` first.
+{% endif %}
+{% if tools and tools.size > 0 %}
 
 ### Available memory tools:
 {% for tool in tools %}
 - `{{ tool.Name }}`: {{ tool.Description | strip }}
 {% endfor %}
+{% endif %}

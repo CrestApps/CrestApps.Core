@@ -21,15 +21,23 @@ public sealed class AIToolDefinitionOptions
     public IReadOnlyDictionary<string, string> Aliases => _aliases;
 
     /// <summary>
-    /// Gets or sets a value indicating whether a registered tool that does not declare who may call it is refused.
-    /// Each refused call logs the name of the tool as an error.
+    /// Gets a value indicating whether a registered tool that does not declare who may call it is left out and refused.
+    /// It is always <see langword="true"/>: such a tool is never offered to a model, an MCP client or a browser agent,
+    /// and each call that still reaches it is refused and logs the name of the tool as an error.
     /// </summary>
     /// <remarks>
-    /// The default is <see langword="false"/>, so a host whose tools do not declare a rule yet keeps working: such a
-    /// tool runs without a check. Turn it on once <see cref="GetToolsWithoutAccessRule"/> is empty. A rule that is
-    /// declared is always checked, whatever this is set to.
+    /// Every tool says who may call it, with <c>AnonymousSafe()</c>, <c>RequireSignedInUser()</c>,
+    /// <c>RequirePermission(...)</c> or <c>RequirePolicy&lt;T&gt;()</c>. <see cref="GetToolsWithoutAccessRule"/> lists the
+    /// tools that do not. Setting this property has no effect.
     /// </remarks>
-    public bool RequireAccessRules { get; set; }
+    [Obsolete("A tool without an access rule is never offered or called. This property is always true and setting it has no effect.")]
+    public bool RequireAccessRules
+    {
+        get => true;
+        set
+        {
+        }
+    }
 
     /// <summary>
     /// Gets the definition of the tool registered under the given name, or under an alias equal to it.

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AGUI.Abstractions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
 
 namespace CrestApps.Core.AI.AGUI;
@@ -228,20 +229,45 @@ public sealed class AGUIRunRequest
 
     private static List<AITool> GetClientTools(IList<AGUITool> tools)
     {
+        var clientTools = new List<AITool>();
+
         if (tools is null || tools.Count == 0)
         {
-            return [];
+            return clientTools;
         }
 
-        return tools
-            .Where(tool => tool is not null && !string.IsNullOrWhiteSpace(tool.Name))
-            .Select(tool => (AITool)AIFunctionFactory.CreateDeclaration(
-                tool.Name,
-                tool.Description,
-                tool.Parameters is { ValueKind: JsonValueKind.Object } schema
-                    ? schema
-                    : JsonElement.Parse("""{"type":"object"}""")))
-            .ToList();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var tool in tools)
+        {
+            if (clientTools.Count >= AIClientToolLimits.MaxTools)
+            {
+                break;
+            }
+
+            // A declaration that breaks a limit is dropped, as a WebMCP page tool is: the model is never shown a
+            // client tool with an odd name, a long description or a large schema.
+            if (tool is null ||
+                !AIClientToolLimits.IsValidFunctionName(tool.Name) ||
+                tool.Description?.Length > AIClientToolLimits.MaxDescriptionLength ||
+                !seen.Add(tool.Name))
+            {
+                continue;
+            }
+
+            var schema = tool.Parameters is { ValueKind: JsonValueKind.Object } parameters
+                ? parameters
+                : JsonElement.Parse("""{"type":"object"}""");
+
+            if (schema.GetRawText().Length > AIClientToolLimits.MaxSchemaLength)
+            {
+                continue;
+            }
+
+            clientTools.Add(AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, schema));
+        }
+
+        return clientTools;
     }
 
     private static Dictionary<string, AGUIResume> GetResume(IList<AGUIResume> resume)

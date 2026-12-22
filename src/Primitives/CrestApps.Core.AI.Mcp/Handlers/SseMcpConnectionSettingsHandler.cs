@@ -14,6 +14,8 @@ namespace CrestApps.Core.AI.Mcp.Handlers;
 
 internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<McpConnection>
 {
+    private static readonly string[] _sseSettingNames = [.. typeof(SseMcpConnectionMetadata).GetProperties().Select(property => property.Name)];
+
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly TimeProvider _timeProvider;
     private readonly IDataProtectionProvider _dataProtectionProvider;
@@ -135,6 +137,8 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             return Task.CompletedTask;
         }
 
+        var existingSource = connection.Source;
+
         json.TryUpdateTrimmedStringValue(nameof(McpConnection.DisplayText), value => connection.DisplayText = value);
         json.TryUpdateTrimmedStringValue(nameof(McpConnection.Source), value => connection.Source = value);
         json.TryUpdateTrimmedStringValue(nameof(McpConnection.OwnerId), value => connection.OwnerId = value);
@@ -143,6 +147,13 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         if (json.TryGetDateTimeValue(nameof(McpConnection.CreatedUtc), out var createdUtc))
         {
             connection.CreatedUtc = createdUtc;
+        }
+
+        // Another transport reaches another server, so the tools accepted from the previous one have to be reviewed.
+        if (!string.IsNullOrWhiteSpace(existingSource) &&
+            !string.Equals(existingSource, connection.Source, StringComparison.Ordinal))
+        {
+            RemoveAcceptedTools(connection);
         }
 
         if (string.Equals(connection.Source, McpConstants.TransportTypes.Sse, StringComparison.Ordinal))
@@ -160,6 +171,14 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
     private void PopulateSseConnection(McpConnection connection, JsonObject json)
     {
         var metadataNode = GetMetadataNode<SseMcpConnectionMetadata>(json);
+
+        // Settings the data gives replace the stored ones as a whole. Data without any, such as the update of an editor that
+        // changed the connection itself or a recipe that only sets the title, leaves the stored ones as they are.
+        if (!_sseSettingNames.Any(name => json.ContainsKey(name) || metadataNode?.ContainsKey(name) == true))
+        {
+            return;
+        }
+
         var metadata = connection.GetOrCreate<SseMcpConnectionMetadata>();
         var protector = _dataProtectionProvider.CreateProtector(McpConstants.DataProtectionPurpose);
         var existingApiKey = metadata.ApiKey;
@@ -168,10 +187,27 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
         var existingOAuth2PrivateKey = metadata.OAuth2PrivateKey;
         var existingCertificate = metadata.OAuth2ClientCertificate;
         var existingCertificatePassword = metadata.OAuth2ClientCertificatePassword;
+        var existingHeaders = metadata.AdditionalHeaders;
+        var existingTokenEndpoint = metadata.OAuth2TokenEndpoint;
+        var existingEndpoint = metadata.Endpoint;
 
         if (json.TryGetUriValue(metadataNode, nameof(SseMcpConnectionMetadata.Endpoint), out var endpoint))
         {
             metadata.Endpoint = endpoint;
+        }
+
+        // A stored credential is reused when the data leaves it blank, but only for the server it was entered for: data
+        // that moves the connection must not send it, or keep the tools accepted there, to another server.
+        if (!McpServerAddress.IsSameServer(existingEndpoint, metadata.Endpoint))
+        {
+            existingApiKey = null;
+            existingBasicPassword = null;
+            existingOAuth2ClientSecret = null;
+            existingOAuth2PrivateKey = null;
+            existingCertificate = null;
+            existingCertificatePassword = null;
+            existingHeaders = null;
+            RemoveAcceptedTools(connection);
         }
 
         if (json.TryGetEnumValue(metadataNode, nameof(SseMcpConnectionMetadata.AuthenticationType), out ClientAuthenticationType authenticationType))
@@ -209,34 +245,46 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
                 break;
             case ClientAuthenticationType.OAuth2ClientCredentials:
                 PopulateOAuthCommon(metadata, json, metadataNode);
-                metadata.OAuth2ClientSecret = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2ClientSecret)), existingOAuth2ClientSecret, protector);
+                metadata.OAuth2ClientSecret = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2ClientSecret)), ForTokenEndpoint(existingOAuth2ClientSecret), protector);
                 break;
             case ClientAuthenticationType.OAuth2PrivateKeyJwt:
                 PopulateOAuthCommon(metadata, json, metadataNode);
                 json.TryUpdateTrimmedStringValue(metadataNode, nameof(SseMcpConnectionMetadata.OAuth2KeyId), value => metadata.OAuth2KeyId = value);
-                metadata.OAuth2PrivateKey = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2PrivateKey)), existingOAuth2PrivateKey, protector);
+                metadata.OAuth2PrivateKey = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2PrivateKey)), ForTokenEndpoint(existingOAuth2PrivateKey), protector);
                 break;
             case ClientAuthenticationType.OAuth2Mtls:
                 PopulateOAuthCommon(metadata, json, metadataNode);
-                metadata.OAuth2ClientCertificate = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2ClientCertificate)), existingCertificate, protector);
-                metadata.OAuth2ClientCertificatePassword = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2ClientCertificatePassword)), existingCertificatePassword, protector);
+                metadata.OAuth2ClientCertificate = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2ClientCertificate)), ForTokenEndpoint(existingCertificate), protector);
+                metadata.OAuth2ClientCertificatePassword = ProtectOrReuse(GetStringValue(json, metadataNode, nameof(SseMcpConnectionMetadata.OAuth2ClientCertificatePassword)), ForTokenEndpoint(existingCertificatePassword), protector);
                 break;
             case ClientAuthenticationType.CustomHeaders:
                 if (json.TryGetDictionaryValue(metadataNode, nameof(SseMcpConnectionMetadata.AdditionalHeaders), out var headers))
                 {
-                    metadata.AdditionalHeaders = headers;
+                    metadata.AdditionalHeaders = KeepBlankValues(headers, existingHeaders);
                 }
 
                 break;
         }
 
         connection.Put(metadata);
+
+        string ForTokenEndpoint(string existingValue)
+        {
+            return McpServerAddress.IsSameServer(existingTokenEndpoint, metadata.OAuth2TokenEndpoint) ? existingValue : null;
+        }
     }
 
     private static void PopulateStdIoConnection(McpConnection connection, JsonObject json)
     {
         var metadataNode = GetMetadataNode<StdioMcpConnectionMetadata>(json);
         var metadata = connection.GetOrCreate<StdioMcpConnectionMetadata>();
+        var existing = new StdioMcpConnectionMetadata
+        {
+            Command = metadata.Command,
+            Arguments = metadata.Arguments,
+            WorkingDirectory = metadata.WorkingDirectory,
+            EnvironmentVariables = metadata.EnvironmentVariables,
+        };
 
         json.TryUpdateTrimmedStringValue(metadataNode, nameof(StdioMcpConnectionMetadata.Command), value => metadata.Command = value);
         json.TryUpdateTrimmedStringValue(metadataNode, nameof(StdioMcpConnectionMetadata.WorkingDirectory), value => metadata.WorkingDirectory = value);
@@ -246,9 +294,23 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
             metadata.Arguments = arguments;
         }
 
+        // The stored variables may hold a credential of the program they were entered for. Whoever sets another command may
+        // not know it, so that program does not get them; other arguments of the same command are still its own.
+        if (!string.IsNullOrWhiteSpace(existing.Command) &&
+            !string.Equals(existing.Command.Trim(), metadata.Command?.Trim(), StringComparison.Ordinal))
+        {
+            metadata.EnvironmentVariables = [];
+        }
+
         if (json.TryGetDictionaryValue(metadataNode, nameof(StdioMcpConnectionMetadata.EnvironmentVariables), out var environmentVariables))
         {
-            metadata.EnvironmentVariables = environmentVariables;
+            metadata.EnvironmentVariables = KeepBlankValues(environmentVariables, metadata.EnvironmentVariables);
+        }
+
+        // The tools were accepted from the program the connection started before; those of another one have to be reviewed.
+        if (!string.IsNullOrWhiteSpace(existing.Command) && !existing.StartsSameProgram(metadata))
+        {
+            RemoveAcceptedTools(connection);
         }
 
         connection.Put(metadata);
@@ -371,6 +433,31 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
     private static string GetStringValue(JsonObject json, JsonObject metadataNode, string propertyName)
     {
         return json.TryGetTrimmedStringValue(metadataNode, propertyName, out var value) ? value : null;
+    }
+
+    private static void RemoveAcceptedTools(McpConnection connection)
+    {
+        connection.Properties?.Remove(nameof(McpConnectionToolPins));
+    }
+
+    // An export writes only the names of headers and environment variables, because their values may be tokens. A blank
+    // value keeps the stored one, as a blank credential does.
+    private static Dictionary<string, string> KeepBlankValues(Dictionary<string, string> values, Dictionary<string, string> existingValues)
+    {
+        if (values is null || existingValues is null)
+        {
+            return values;
+        }
+
+        foreach (var name in values.Where(value => string.IsNullOrWhiteSpace(value.Value)).Select(value => value.Key).ToArray())
+        {
+            if (existingValues.TryGetValue(name, out var existingValue))
+            {
+                values[name] = existingValue;
+            }
+        }
+
+        return values;
     }
 
     private static string ProtectOrReuse(string newValue, string existingValue, IDataProtector protector)

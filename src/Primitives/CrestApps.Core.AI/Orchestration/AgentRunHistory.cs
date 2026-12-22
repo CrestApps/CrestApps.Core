@@ -63,11 +63,16 @@ internal static class AgentRunHistory
                     {
                         record.NeedsNoApproval = true;
 
+                        // A call the gate refused before anyone was asked stays refused when the run resumes: it is
+                        // rejected as refused, not approved as a call that only waited for its round.
+                        record.Refused = ToolApprovalRequests.IsRefused(approval);
+
                         break;
                     }
 
                     record.Status = ChatTurnToolCallStatus.AwaitingApproval;
                     record.ApprovalRequestId = approval.RequestId;
+                    ToolApprovalRequests.CopyTool(approval, record);
                     break;
             }
         }
@@ -80,8 +85,9 @@ internal static class AgentRunHistory
     /// </summary>
     /// <param name="task">The task the assistant gave the agent.</param>
     /// <param name="resumption">The paused run and the answers.</param>
+    /// <param name="denials">Receives the calls the person rejected or did not answer, for the audit, or <see langword="null"/>.</param>
     /// <returns>The conversation: the task, the calls that ran with their results, the approval requests and the answers.</returns>
-    public static List<ChatMessage> BuildResumeHistory(string task, AgentRunResumption resumption)
+    public static List<ChatMessage> BuildResumeHistory(string task, AgentRunResumption resumption, ICollection<AIToolApprovalDenial> denials = null)
     {
         ArgumentNullException.ThrowIfNull(resumption);
 
@@ -123,7 +129,8 @@ internal static class AgentRunHistory
 
             var requestId = call.ApprovalRequestId ?? call.CallId;
             var wasAnswered = resumption.Decisions.TryGetValue(AgentToolApprovals.ComposeId(run.CallId, requestId), out var decision);
-            var approved = waitedForItsRound || (wasAnswered && decision);
+            var refused = waitedForItsRound && call.Refused;
+            var approved = !refused && (waitedForItsRound || (wasAnswered && decision));
             var toolCall = new FunctionCallContent(call.CallId, call.Name, ParseArguments(call.Arguments));
 
             // The request of a call that needed no approval is marked, so the agent's completion client rejects it
@@ -132,12 +139,33 @@ internal static class AgentRunHistory
                 ? ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(requestId, toolCall)
                 : new ToolApprovalRequestContent(requestId, toolCall);
 
+            if (!waitedForItsRound)
+            {
+                // The completion client compares what the person was asked about with the tools of the resumed run.
+                ToolApprovalRequests.CopyTool(call, request);
+            }
+
+            if (refused)
+            {
+                request.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
+            }
+
             call.Status = approved
                 ? ChatTurnToolCallStatus.Approved
                 : ChatTurnToolCallStatus.Rejected;
 
             requests.Add(request);
-            responses.Add(request.CreateResponse(approved, ToolApprovalRequests.GetRejectionReason(approved, wasAnswered)));
+
+            // The person's answer is audited: a call rejected, or not answered, never runs. A refused call is not.
+            if (!approved && !refused)
+            {
+                denials?.Add(AIToolApprovalDenial.Create(call, toolCall.Arguments, wasAnswered));
+            }
+
+            // A refused call was audited when the gate refused it; it is rejected with the refusal, not run again.
+            responses.Add(request.CreateResponse(approved, refused
+                ? ToolApprovalRequests.RefusedReason
+                : ToolApprovalRequests.GetRejectionReason(approved, wasAnswered)));
         }
 
         if (requests.Count > 0)

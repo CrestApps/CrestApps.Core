@@ -244,7 +244,10 @@ internal sealed class DefaultRealtimeTurnGrounding : IRealtimeTurnGrounding
             templateId = AITemplateIds.RagScopeNoRefsToolsEnabled;
             arguments = new Dictionary<string, object>
             {
-                ["searchToolNames"] = new[] { SystemToolNames.SearchDataSources, SystemToolNames.SearchDocuments },
+                // Only the search tools offered to the caller are named.
+                ["searchToolNames"] = await turnContext.ServiceProvider.GetOfferedAIToolNamesAsync(
+                    [SystemToolNames.SearchDataSources, SystemToolNames.SearchDocuments],
+                    cancellationToken),
             };
         }
 

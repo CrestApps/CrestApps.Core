@@ -4,6 +4,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -42,10 +43,29 @@ public sealed class DataSourceOrchestrationHandlerTests
         Assert.Empty(context.MustIncludeTools);
     }
 
-    private static DataSourceOrchestrationHandler CreateHandler()
+    [Fact]
+    public async Task BuiltAsync_ASearchToolTheCallerMayNotUse_IsNotNamedInTheSystemMessage()
+    {
+        // No services, so the caller is a visitor, and the tool needs a permission.
+        var handler = CreateHandler(AIToolAccessRule.ForPermission(new RolesAuthorizationRequirement(["Admin"])));
+        var context = new OrchestrationContext
+        {
+            CompletionContext = new AICompletionContext
+            {
+                DataSourceId = "ds1",
+            },
+        };
+
+        await handler.BuiltAsync(new OrchestrationContextBuiltContext(new AIProfile(), context), TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(SystemToolNames.SearchDataSources, context.SystemMessageBuilder.ToString());
+        Assert.DoesNotContain(SystemToolNames.SearchDataSources, context.MustIncludeTools);
+    }
+
+    private static DataSourceOrchestrationHandler CreateHandler(AIToolAccessRule rule = null)
     {
         var toolOptions = new AIToolDefinitionOptions();
-        toolOptions.SetTool(SystemToolNames.SearchDataSources, new AIToolDefinitionEntry(typeof(object)) { Name = SystemToolNames.SearchDataSources, Description = "Searches configured data sources.", Purpose = AIToolPurposes.DataSourceSearch, });
+        toolOptions.SetTool(SystemToolNames.SearchDataSources, new AIToolDefinitionEntry(typeof(object)) { Name = SystemToolNames.SearchDataSources, Description = "Searches configured data sources.", Purpose = AIToolPurposes.DataSourceSearch, AccessRule = rule ?? AIToolAccessRule.AnonymousSafe, });
 
         return new DataSourceOrchestrationHandler(Options.Create(toolOptions), new FakeTemplateService(), NullLogger<DataSourceOrchestrationHandler>.Instance);
     }

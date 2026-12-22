@@ -51,7 +51,10 @@ internal sealed class DataSourceOrchestrationHandler : IOrchestrationContextBuil
             return;
         }
 
-        var dataSourceTools = _toolDefinitions.Tools.Where(tool => tool.Value.HasPurpose(AIToolPurposes.DataSourceSearch)).Select(tool => tool.Value).ToList();
+        // The system prompt names only the tools the caller may be offered.
+        var dataSourceTools = await context.OrchestrationContext.ServiceProvider.GetOfferedAIToolsAsync(
+            _toolDefinitions.Tools.Where(tool => tool.Value.HasPurpose(AIToolPurposes.DataSourceSearch)).Select(tool => tool.Value),
+            cancellationToken);
         if (!context.OrchestrationContext.DisableTools)
         {
             context.OrchestrationContext.MustIncludeTools.AddRange(dataSourceTools.Select(tool => tool.Name));
@@ -61,7 +64,9 @@ internal sealed class DataSourceOrchestrationHandler : IOrchestrationContextBuil
         {
             ["tools"] = dataSourceTools,
         };
-        if (!context.OrchestrationContext.DisableTools)
+        // The search tool is named only when it is offered to the caller.
+        if (!context.OrchestrationContext.DisableTools &&
+            dataSourceTools.Any(tool => string.Equals(tool.Name, SystemToolNames.SearchDataSources, StringComparison.OrdinalIgnoreCase)))
         {
             arguments["searchToolName"] = SystemToolNames.SearchDataSources;
         }

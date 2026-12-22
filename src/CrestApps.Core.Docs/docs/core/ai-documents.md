@@ -65,7 +65,7 @@ This is the recommended path for tasks such as:
 - adding calculated columns
 - exporting an updated spreadsheet for download
 
-Under the hood, tabular workflows are handled by the built-in **Tabular Data Agent**. It is a code-defined, always-available **system agent** that stays hidden from the AI Profile and Chat Interaction agent pickers, yet still participates in orchestration and is exposed through the A2A host for remote clients.
+Under the hood, tabular workflows are handled by the built-in **Tabular Data Agent**. It is a code-defined, always-available **system agent** that stays hidden from the AI Profile and Chat Interaction agent pickers, yet still participates in orchestration. It is not exposed to A2A clients, which have no uploaded documents for it to work on.
 
 #### Seeing the data
 
@@ -119,7 +119,7 @@ A chart embedded in the workbook is for the downloaded file. To render a chart i
 
 `AddPdf()` registers the PDF reader, the PDF writer behind generated files, and the built-in **PDF Agent**
 (`pdf-agent`). Like the Tabular Data Agent it is a code-defined **system agent**: always available to the
-primary model, exposed through the A2A host, and hidden from the agent pickers. The primary model delegates
+primary model, and hidden from the agent pickers and from A2A clients. The primary model delegates
 every request that produces or works on a PDF to it, and every follow-up as well ("now add page numbers",
 "make the title blue").
 
@@ -250,8 +250,8 @@ When your deployment supports vision, users can upload supported image files alo
 
 `AddOpenXml()` registers PowerPoint support: the reader that indexes `.pptx` and `.potx` uploads for search, a
 `.pptx` writer behind generated files, and the built-in **Presentation Agent** (`presentation-agent`). Like
-the Tabular Data Agent it is a code-defined **system agent**: always available to the primary model, exposed
-through the A2A host, and hidden from the agent pickers. The primary model delegates every request that
+the Tabular Data Agent it is a code-defined **system agent**: always available to the primary model, and
+hidden from the agent pickers and from A2A clients. The primary model delegates every request that
 produces or works on a slide deck to it — "make me a 6-slide deck about our Q3 results", "use our company
 template", "turn slide 4 into a timeline", "shorten every slide", "export it as PDF" — and every follow-up as
 well. `generate_file` sends `.pptx` requests to the agent instead of writing a deck itself.
@@ -326,8 +326,8 @@ back to a common sans-serif typeface for the others, and gradients keep their fi
 ### Word documents and the Word Agent
 
 `AddWord()` registers the built-in **Word Agent** (`word-agent`). Like the Tabular Data Agent it is a
-code-defined **system agent**: always available to the primary model, exposed through the A2A host, and hidden
-from the agent pickers. The primary model delegates every request that produces or works on a Word document to
+code-defined **system agent**: always available to the primary model, and hidden from the agent
+pickers and from A2A clients. The primary model delegates every request that produces or works on a Word document to
 it — "write a two-page project proposal with a table of contents", "use our letterhead template", "make every
 heading navy", "add page numbers", "turn tracking on and tighten the summary", "what changed between these two
 versions?" — and every follow-up as well. A steering handler tells the primary model which uploads are Word

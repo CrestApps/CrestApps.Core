@@ -1,7 +1,10 @@
 using System.Text.Json;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Moq;
@@ -124,10 +127,123 @@ public sealed class DefaultMcpServerPromptServiceTests
             });
     }
 
+    [Fact]
+    public async Task NothingIsExposed_UntilTheSettingsExposeIt()
+    {
+        var service = CreateService([CreateCatalogPrompt("catalog")], [CreateServerPrompt("provider")], [CreateServerPrompt("sdk")], McpExposureTestServices.Create(_ => { }));
+
+        Assert.Empty(await service.ListAsync());
+
+        var refused = await Assert.ThrowsAsync<McpException>(async () =>
+            await service.GetAsync(CreateRequest("catalog", arguments: null), TestContext.Current.CancellationToken));
+
+        Assert.Equal("Prompt 'catalog' not found.", refused.Message);
+    }
+
+    [Fact]
+    public async Task TheSettings_ExposeOnlyTheNamedPrompts()
+    {
+        var service = CreateService(
+            [CreateCatalogPrompt("catalog"), CreateCatalogPrompt("hidden")],
+            [CreateServerPrompt("provider")],
+            [],
+            McpExposureTestServices.Create(options => options.Prompts = ["catalog", "PROVIDER"], signedIn: true));
+
+        Assert.Equal(["catalog", "provider"], (await service.ListAsync()).Select(prompt => prompt.Name));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACatalogPrompt_IsListedAndGottenOnlyForTheCallersItsRuleLetsIn(bool signedIn)
+    {
+        var prompt = CreateCatalogPrompt("catalog");
+        prompt.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.SignedInUsers });
+
+        var service = CreateService([prompt], [CreateServerPrompt("catalog")], [], McpExposureTestServices.Create(signedIn: signedIn));
+
+        Assert.Equal(signedIn, (await service.ListAsync()).Any(listed => listed.Name == "catalog"));
+
+        if (signedIn)
+        {
+            Assert.NotNull(await service.GetAsync(CreateRequest("catalog", arguments: null), TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            // A provider prompt of the same name never stands in for the catalog prompt the caller may not use.
+            await Assert.ThrowsAsync<McpException>(async () =>
+                await service.GetAsync(CreateRequest("catalog", arguments: null), TestContext.Current.CancellationToken));
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a prompt registered in code (by a provider or the MCP C# SDK), which carries no rule of its own, is
+    /// listed and gotten only for an authenticated client, a person or a service identity (an API-key client mapped to
+    /// one): a visitor neither sees it nor gets it by guessing its name.
+    /// </summary>
+    [Theory]
+    [InlineData("visitor")]
+    [InlineData("user")]
+    [InlineData("service")]
+    public async Task APromptRegisteredInCode_IsListedAndGottenOnlyForAnAuthenticatedClient(string caller)
+    {
+        var signedIn = caller != "visitor";
+        var service = CreateService([], [CreateServerPrompt("provider")], [CreateServerPrompt("sdk")], McpExposureTestServices.Create(McpExposureTestServices.Principal(caller)));
+
+        var listed = (await service.ListAsync()).Select(prompt => prompt.Name).ToArray();
+
+        Assert.Equal(signedIn ? ["provider", "sdk"] : [], listed);
+
+        foreach (var name in new[] { "provider", "sdk" })
+        {
+            if (signedIn)
+            {
+                Assert.NotNull(await service.GetAsync(CreateRequest(name, arguments: null), TestContext.Current.CancellationToken));
+            }
+            else
+            {
+                var refused = await Assert.ThrowsAsync<McpException>(async () =>
+                    await service.GetAsync(CreateRequest(name, arguments: null), TestContext.Current.CancellationToken));
+
+                Assert.Equal($"Prompt '{name}' not found.", refused.Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that one listing records the prompts it left out in one entry, not one entry per prompt, so a client that
+    /// lists often does not multiply the audit trail.
+    /// </summary>
+    [Fact]
+    public async Task AListing_RecordsThePromptsItLeftOut_InOneEntry()
+    {
+        var sink = new RecordingAIToolAuditSink();
+        var service = CreateService([], [CreateServerPrompt("provider")], [CreateServerPrompt("sdk")], McpExposureTestServices.Create(McpExposureTestServices.Principal("visitor"), auditSink: sink));
+
+        Assert.Empty(await service.ListAsync());
+
+        var record = Assert.Single(sink.Records);
+        Assert.Equal(AIToolAuditOutcome.NotOffered, record.Outcome);
+        Assert.Equal(["provider", "sdk"], record.DeniedTools.Order(StringComparer.Ordinal));
+        Assert.Equal(AIToolCallPath.Mcp, record.Path);
+    }
+
+    [Fact]
+    public async Task ACatalogPromptWithoutRules_NeedsItsDefaultPermission()
+    {
+        var prompt = CreateCatalogPrompt("catalog");
+        prompt.Remove<McpCapabilityAccessMetadata>();
+
+        var service = CreateService([prompt], [], [], McpExposureTestServices.Create(signedIn: true));
+
+        Assert.Empty(await service.ListAsync());
+    }
+
     private static DefaultMcpServerPromptService CreateService(
         IReadOnlyCollection<McpPrompt> catalogPrompts,
         IReadOnlyList<McpServerPrompt> providerPrompts,
-        IReadOnlyList<McpServerPrompt> sdkPrompts)
+        IReadOnlyList<McpServerPrompt> sdkPrompts,
+        IServiceProvider services = null)
     {
         var catalog = new Mock<INamedCatalog<McpPrompt>>();
         catalog
@@ -139,12 +255,13 @@ public sealed class DefaultMcpServerPromptServiceTests
             .Setup(instance => instance.GetPromptsAsync())
             .ReturnsAsync(providerPrompts);
 
-        return new DefaultMcpServerPromptService(catalog.Object, [provider.Object], sdkPrompts);
+        // Unless a test says otherwise, the client is signed in: prompts registered in code are never offered to a visitor.
+        return new DefaultMcpServerPromptService(catalog.Object, [provider.Object], sdkPrompts, services ?? McpExposureTestServices.Create(signedIn: true));
     }
 
     private static McpPrompt CreateCatalogPrompt(string name)
     {
-        return new McpPrompt
+        var prompt = new McpPrompt
         {
             ItemId = name,
             Name = name,
@@ -153,6 +270,11 @@ public sealed class DefaultMcpServerPromptServiceTests
                 Name = name,
             },
         };
+
+        // Unless a test says otherwise, anyone may use the prompt, so the tests are about the merge and the settings.
+        prompt.Put(new McpCapabilityAccessMetadata { Callers = AIToolCallers.Anyone });
+
+        return prompt;
     }
 
     private static McpServerPrompt CreateServerPrompt(string name)

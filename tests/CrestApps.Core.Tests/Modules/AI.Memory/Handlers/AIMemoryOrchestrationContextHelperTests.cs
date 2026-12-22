@@ -13,7 +13,7 @@ public sealed class AIMemoryOrchestrationContextHelperTests
             new Claim(ClaimTypes.NameIdentifier, "user-id"),
             new Claim(ClaimTypes.Name, "admin"));
 
-        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(accessor);
+        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(userAccessor: null, accessor);
 
         Assert.Equal("user-id", userId);
     }
@@ -23,7 +23,7 @@ public sealed class AIMemoryOrchestrationContextHelperTests
     {
         var accessor = CreateAccessor(new Claim(ClaimTypes.Name, "admin"));
 
-        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(accessor);
+        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(userAccessor: null, accessor);
 
         Assert.Equal("admin", userId);
     }

@@ -1,7 +1,9 @@
 using CrestApps.Core.AI.Memory;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tools;
+using CrestApps.Core.Security;
 using CrestApps.Core.Templates.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -16,7 +18,9 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
     private readonly IOptionsMonitor<GeneralAIOptions> _generalAIOptions;
     private readonly IOptionsMonitor<ChatInteractionMemoryOptions> _chatInteractionMemoryOptions;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<AIMemoryPreemptiveRagHandler> _logger;
+    private readonly IUserAccessor _userAccessor;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AIMemoryPreemptiveRagHandler"/> class.
@@ -27,20 +31,25 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
     /// <param name="chatInteractionMemoryOptions">The chat interaction memory options.</param>
     /// <param name="httpContextAccessor">The http context accessor.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="userAccessor">The caller the memory belongs to.</param>
     public AIMemoryPreemptiveRagHandler(
         IAIMemorySearchService memorySearchService,
         ITemplateService templateService,
         IOptionsMonitor<GeneralAIOptions> generalAIOptions,
         IOptionsMonitor<ChatInteractionMemoryOptions> chatInteractionMemoryOptions,
         IHttpContextAccessor httpContextAccessor,
-        ILogger<AIMemoryPreemptiveRagHandler> logger)
+        IServiceProvider serviceProvider,
+        ILogger<AIMemoryPreemptiveRagHandler> logger,
+        IUserAccessor userAccessor = null)
     {
         _memorySearchService = memorySearchService;
         _templateService = templateService;
         _generalAIOptions = generalAIOptions;
         _chatInteractionMemoryOptions = chatInteractionMemoryOptions;
         _httpContextAccessor = httpContextAccessor;
+        _serviceProvider = serviceProvider;
         _logger = logger;
+        _userAccessor = userAccessor;
     }
 
     /// <summary>
@@ -55,7 +64,7 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
     /// <param name="context">The context.</param>
     public async ValueTask<bool> CanHandleAsync(OrchestrationContextBuiltContext context)
     {
-        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_httpContextAccessor);
+        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_userAccessor, _httpContextAccessor);
 
         if (string.IsNullOrEmpty(userId))
         {
@@ -93,7 +102,7 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
     /// <param name="context">The context.</param>
     public async Task HandleAsync(PreemptiveRagContext context)
     {
-        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_httpContextAccessor);
+        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_userAccessor, _httpContextAccessor);
 
         if (string.IsNullOrEmpty(userId))
         {
@@ -127,7 +136,9 @@ internal sealed class AIMemoryPreemptiveRagHandler : IPreemptiveRagHandler
             }).ToList(),
         };
 
-        if (!context.OrchestrationContext.DisableTools)
+        // The search tool is named only when it is offered to the caller.
+        if (!context.OrchestrationContext.DisableTools &&
+            await _serviceProvider.IsAIToolOfferedAsync(SearchUserMemoriesTool.TheName))
         {
             arguments["searchToolName"] = SearchUserMemoriesTool.TheName;
         }

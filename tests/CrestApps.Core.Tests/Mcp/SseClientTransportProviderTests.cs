@@ -7,7 +7,10 @@ using CrestApps.Core.AI.Services;
 using CrestApps.Core.Security;
 using CrestApps.Core.Tests.Support;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol.Client;
 using Moq;
 
@@ -356,7 +359,12 @@ public sealed class SseClientTransportProviderTests
         var logger = NullLogger<DefaultConnectionAuthHeaderBuilder>.Instance;
         var authHeaderBuilder = new DefaultConnectionAuthHeaderBuilder(credentialReader, tokenService, logger);
 
-        return new SseClientTransportProvider(authHeaderBuilder);
+        var services = new ServiceCollection().AddCoreAISseMcpClientTransport().BuildServiceProvider();
+
+        return new SseClientTransportProvider(
+            authHeaderBuilder,
+            services.GetRequiredService<IHttpMessageHandlerFactory>(),
+            services.GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>());
     }
 
     private static async Task<Dictionary<string, string>> GetHeadersAsync(SseClientTransportProvider provider, McpConnection connection)

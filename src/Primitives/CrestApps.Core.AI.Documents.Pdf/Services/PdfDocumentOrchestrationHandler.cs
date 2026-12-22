@@ -72,7 +72,7 @@ internal sealed class PdfDocumentOrchestrationHandler : IOrchestrationContextBui
     }
 
     /// <summary>
-    /// Appends the PDF guidance.
+    /// Appends the PDF guidance, when the request offers the PDF agent to the caller.
     /// </summary>
     /// <remarks>
     /// The guidance is added before the conversation has any PDF as well. Without it, the first "create a PDF
@@ -112,6 +112,12 @@ internal sealed class PdfDocumentOrchestrationHandler : IOrchestrationContextBui
 
         // A sub-agent's orchestration must not be told to delegate to the PDF agent.
         if (AIInvocationScope.Current?.AgentInvocationDepth > 0)
+        {
+            return;
+        }
+
+        // The model is told to delegate only when it gets the agent as a tool.
+        if (!await context.OrchestrationContext.OffersAgentToCallerAsync(PdfAgentProvider.AgentName, cancellationToken))
         {
             return;
         }

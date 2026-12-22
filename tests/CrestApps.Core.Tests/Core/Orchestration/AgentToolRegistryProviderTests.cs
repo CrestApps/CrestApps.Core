@@ -1,6 +1,10 @@
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
+using CrestApps.Core.AI.Tooling;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Moq;
 
 namespace CrestApps.Core.Tests.Core.Orchestration;
@@ -66,6 +70,35 @@ public sealed class AgentToolRegistryProviderTests
 
         var entry = Assert.Single(entries);
         Assert.Equal("other-agent", entry.Name);
+    }
+
+    /// <summary>
+    /// Verifies that an agent that still stores the earlier name of a renamed tool (one of its aliases) is offered, as
+    /// the tool it names is.
+    /// </summary>
+    [Fact]
+    public async Task AnAgent_ThatStoresTheEarlierNameOfARenamedTool_IsStillOffered()
+    {
+        var renamed = new AIToolDefinitionEntry(typeof(AIFunction))
+        {
+            Name = "newName",
+            AccessRule = AIToolAccessRule.AnonymousSafe,
+        };
+        renamed.AddAlias("oldName");
+
+        var toolDefinitions = new AIToolDefinitionOptions();
+        toolDefinitions.SetTool("newName", renamed);
+
+        var agent = BuildOnDemandAgent("ops-agent");
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+        agent.Put(new FunctionInvocationMetadata { Names = ["oldName"] });
+
+        using var services = new ServiceCollection()
+            .AddSingleton(Options.Create(toolDefinitions))
+            .BuildServiceProvider();
+
+        Assert.True(await services.IsAIToolOfferedAsync("oldName", TestContext.Current.CancellationToken));
+        Assert.True(await services.IsAIAgentOfferedAsync(agent, TestContext.Current.CancellationToken));
     }
 
     private static AgentToolRegistryProvider CreateProvider(params AIProfile[] agents)

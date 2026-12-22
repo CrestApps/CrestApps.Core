@@ -1,8 +1,10 @@
 using System.Runtime.CompilerServices;
 
+[assembly: InternalsVisibleTo("CrestApps.Core.AI.A2A")]
 [assembly: InternalsVisibleTo("CrestApps.Core.AI.Chat")]
 [assembly: InternalsVisibleTo("CrestApps.Core.AI.Copilot")]
 [assembly: InternalsVisibleTo("CrestApps.Core.AI.Mcp")]
+[assembly: InternalsVisibleTo("CrestApps.Core.AI.OpenAI.Azure")]
 [assembly: InternalsVisibleTo("CrestApps.OrchardCore.AI")]
 [assembly: InternalsVisibleTo("CrestApps.OrchardCore.AI.Chat")]
 [assembly: InternalsVisibleTo("CrestApps.OrchardCore.AI.Chat.Core")]

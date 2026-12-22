@@ -143,7 +143,7 @@ internal sealed class PreemptiveRagOrchestrationHandler : IOrchestrationContextB
             }
             else
             {
-                var prompt = await _templateService.RenderAsync(AITemplateIds.RagScopeNoRefsToolsEnabled, CreateSearchToolArguments(), cancellationToken);
+                var prompt = await _templateService.RenderAsync(AITemplateIds.RagScopeNoRefsToolsEnabled, await CreateSearchToolArgumentsAsync(buildContext.OrchestrationContext.ServiceProvider, cancellationToken), cancellationToken);
                 if (!string.IsNullOrEmpty(prompt))
                 {
                     buildContext.OrchestrationContext.SystemMessageBuilder.AppendLine();
@@ -216,7 +216,7 @@ internal sealed class PreemptiveRagOrchestrationHandler : IOrchestrationContextB
         if (ragMetadata?.IsInScope == true)
         {
             // IsInScope ON: the model MUST call search tools and MUST NOT use general knowledge.
-            var prompt = await _templateService.RenderAsync(AITemplateIds.RagToolSearchStrict, CreateSearchToolArguments(), cancellationToken);
+            var prompt = await _templateService.RenderAsync(AITemplateIds.RagToolSearchStrict, await CreateSearchToolArgumentsAsync(buildContext.OrchestrationContext.ServiceProvider, cancellationToken), cancellationToken);
             if (!string.IsNullOrEmpty(prompt))
             {
                 buildContext.OrchestrationContext.SystemMessageBuilder.AppendLine();
@@ -226,7 +226,7 @@ internal sealed class PreemptiveRagOrchestrationHandler : IOrchestrationContextB
         else
         {
             // IsInScope OFF: the model MUST try search tools first, then may supplement with general knowledge.
-            var prompt = await _templateService.RenderAsync(AITemplateIds.RagToolSearchRelaxed, CreateSearchToolArguments(), cancellationToken);
+            var prompt = await _templateService.RenderAsync(AITemplateIds.RagToolSearchRelaxed, await CreateSearchToolArgumentsAsync(buildContext.OrchestrationContext.ServiceProvider, cancellationToken), cancellationToken);
             if (!string.IsNullOrEmpty(prompt))
             {
                 buildContext.OrchestrationContext.SystemMessageBuilder.AppendLine();
@@ -235,15 +235,14 @@ internal sealed class PreemptiveRagOrchestrationHandler : IOrchestrationContextB
         }
     }
 
-    private static Dictionary<string, object> CreateSearchToolArguments()
+    private static async Task<Dictionary<string, object>> CreateSearchToolArgumentsAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
+        // Only the search tools offered to the caller are named.
         return new()
         {
-            ["searchToolNames"] = new[]
-            {
-                SystemToolNames.SearchDataSources,
-                SystemToolNames.SearchDocuments,
-            },
+            ["searchToolNames"] = await services.GetOfferedAIToolNamesAsync(
+                [SystemToolNames.SearchDataSources, SystemToolNames.SearchDocuments],
+                cancellationToken),
         };
     }
 }

@@ -20,7 +20,7 @@ else
                 <tr>
                     <th>Title</th>
                     <th>Transport</th>
-                    <th style="width:180px;">Actions</th>
+                    <th style="width:260px;">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -31,6 +31,7 @@ else
                     <td><span class="badge bg-info text-dark">@connection.Source</span></td>
                     <td>
                         <a asp-action="Edit" asp-route-id="@connection.ItemId" class="btn btn-sm btn-outline-primary"><i class="fa-solid fa-pencil"></i> Edit</a>
+                        <a asp-action="Tools" asp-route-id="@connection.ItemId" class="btn btn-sm btn-outline-secondary"><i class="fa-solid fa-screwdriver-wrench"></i> Tools</a>
                         <form asp-action="Delete" asp-route-id="@connection.ItemId" method="post" class="d-inline">
                             <button type="submit" class="btn btn-sm btn-outline-danger" onclick="return confirm('Delete this MCP connection?')"><i class="fa-solid fa-trash"></i> Delete</button>
                         </form>

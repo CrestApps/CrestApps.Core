@@ -252,6 +252,18 @@ public sealed class DefaultOrchestrator : IOrchestrator
     }
 
     /// <summary>
+    /// Whether a registry entry is a remote tool, whose name and description a remote server wrote: an MCP server's
+    /// tool or an A2A agent's skill, by its source or its access subject.
+    /// </summary>
+    /// <param name="entry">The entry.</param>
+    /// <returns><see langword="true"/> for a remote tool.</returns>
+    private static bool IsRemoteTool(ToolRegistryEntry entry)
+    {
+        return entry.Source is ToolRegistryEntrySource.McpServer or ToolRegistryEntrySource.A2AAgent ||
+            entry.AccessSubject?.Type is AIToolAccessSubjectType.McpTool or AIToolAccessSubjectType.A2AAgent;
+    }
+
+    /// <summary>
     /// Runs the planning phase: a lightweight LLM call to identify required capabilities.
     /// Uses the utility model when configured, falling back to the default deployment.
     /// </summary>
@@ -269,12 +281,21 @@ public sealed class DefaultOrchestrator : IOrchestrator
         {
             var arguments = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
             {
-                ["tools"] = availableTools.Select(t => new
-                {
-                    t.Name,
-                    t.Description,
-                    Source = t.Source.ToString(),
-                }).ToList(),
+                // A remote server wrote the name and the description of its tools: they are cleaned, cut and marked as
+                // untrusted data before they reach the planning prompt.
+                ["tools"] = availableTools.Select(t => IsRemoteTool(t)
+                    ? new
+                    {
+                        Name = RemoteToolText.LimitName(t.Name),
+                        Description = RemoteToolText.MarkUntrusted(t.Description),
+                        Source = t.Source.ToString(),
+                    }
+                    : new
+                    {
+                        t.Name,
+                        t.Description,
+                        Source = t.Source.ToString(),
+                    }).ToList(),
             };
 
             var planningSystemPrompt = await _aiTemplateService.RenderAsync(AITemplateIds.TaskPlanning, arguments, cancellationToken);

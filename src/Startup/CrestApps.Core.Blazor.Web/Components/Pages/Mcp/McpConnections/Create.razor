@@ -5,7 +5,7 @@
 @using CrestApps.Core.AI.Mcp.Models
 @using CrestApps.Core.Blazor.Web.ViewModels
 @using CrestApps.Core.Services
-@inject ICatalog<McpConnection> Catalog
+@inject ISourceCatalogManager<McpConnection> Catalog
 @inject IDataProtectionProvider DataProtectionProvider
 @inject IStoreCommitter StoreCommitter
 @inject NavigationManager Navigation
@@ -223,7 +223,9 @@
         Apply(_model, connection);
         await Catalog.CreateAsync(connection);
         await StoreCommitter.CommitAsync();
-        Navigation.NavigateTo("/mcp/connections");
+
+        // A connection offers no tools until they are accepted, so creating one opens its tools page.
+        Navigation.NavigateTo($"/mcp/connections/tools/{connection.ItemId}");
     }
 
     private void Validate(McpConnectionViewModel model, bool isEditing)

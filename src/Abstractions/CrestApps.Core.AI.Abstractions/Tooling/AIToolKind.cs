@@ -7,8 +7,9 @@ namespace CrestApps.Core.AI.Tooling;
 public enum AIToolKind
 {
     /// <summary>
-    /// The tool has no kind. It behaves as it did before kinds existed: it needs an approval only when its
-    /// registration asks for one, and a setting that exposes every tool includes it.
+    /// The tool has no kind. It needs an approval only when its registration asks for one. A setting that exposes
+    /// every tool, such as <c>ExposeAllTools</c> of the MCP server and of WebMCP, leaves it out: such a client gets it
+    /// only when the setting names it, because nothing says what it does.
     /// </summary>
     Unspecified,
 

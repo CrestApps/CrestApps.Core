@@ -129,10 +129,10 @@ public sealed class AIToolAccessRuleTests
     }
 
     [Theory]
-    [InlineData(Caller.Nobody, false)]
+    [InlineData(Caller.Nobody, true)]
     [InlineData(Caller.Visitor, true)]
     [InlineData(Caller.SignedIn, true)]
-    public async Task APermissionTheApplicationGrantsToVisitors_LetsAVisitorCallTheTool_ButNotACallNobodyMakes(Caller caller, bool runs)
+    public async Task APermissionTheApplicationGrantsToVisitors_LetsAVisitorCallTheTool_AndACallNobodyIsNamedForIsAVisitors(Caller caller, bool runs)
     {
         // The authorization service decides, as when a permission is granted to a role every visitor has.
         var call = await InvokeAsync(
@@ -266,48 +266,30 @@ public sealed class AIToolAccessRuleTests
     [InlineData(Caller.Nobody)]
     [InlineData(Caller.Visitor)]
     [InlineData(Caller.Editor)]
-    public async Task AToolWithoutARule_RunsAsBefore_UntilTheHostRequiresRules(Caller caller)
+    public async Task AToolWithoutARule_IsRefused_WhateverTheHostSets(Caller caller)
     {
-        var before = await InvokeAsync(services => services.AddCoreAITool<RecordingTool>(ToolName), caller);
+        var byDefault = await InvokeAsync(services => services.AddCoreAITool<RecordingTool>(ToolName), caller);
 
-        Assert.True(before.ToolRan);
+        Assert.False(byDefault.ToolRan);
+        Assert.Contains("was not run", Assert.IsType<string>(byDefault.Result), StringComparison.Ordinal);
 
-        var after = await InvokeAsync(
+        var optedOut = await InvokeAsync(
             services =>
             {
                 services.AddCoreAITool<RecordingTool>(ToolName);
-                services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
+#pragma warning disable CS0618 // The obsolete switch no longer turns the rule requirement off.
+                services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
+#pragma warning restore CS0618
             },
             caller);
 
-        Assert.False(after.ToolRan);
-        Assert.Contains("was not run", Assert.IsType<string>(after.Result), StringComparison.Ordinal);
+        Assert.False(optedOut.ToolRan);
     }
 
     [Fact]
-    public async Task AToolWithoutADefinition_IsRefused_WhenTheHostRequiresRules()
+    public async Task AToolWithoutADefinition_IsRefused()
     {
-        var call = await InvokeAsync(
-            services =>
-            {
-                services.AddCoreAIToolServices<RecordingTool>(ToolName);
-                services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
-            },
-            Caller.Editor);
-
-        Assert.False(call.ToolRan);
-    }
-
-    [Fact]
-    public async Task ADeclaredRule_IsCheckedEvenWhenTheHostDoesNotRequireRules()
-    {
-        var call = await InvokeAsync(
-            services =>
-            {
-                services.AddCoreAITool<RecordingTool>(ToolName).RequirePermission(new RoleRequirement("Editor"));
-                services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = false);
-            },
-            Caller.Visitor);
+        var call = await InvokeAsync(services => services.AddCoreAIToolServices<RecordingTool>(ToolName), Caller.Editor);
 
         Assert.False(call.ToolRan);
     }
@@ -338,19 +320,36 @@ public sealed class AIToolAccessRuleTests
             {
                 if (registerFirst)
                 {
-                    services.AddScoped<IAIToolCallAuthorizer, AllowingAuthorizer>();
+                    services.AddScoped<IAIToolAccessGate, AllowingGate>();
                 }
 
                 services.AddCoreAITool<RecordingTool>(ToolName).RequirePermission(new RoleRequirement("Editor"));
 
                 if (!registerFirst)
                 {
-                    services.AddScoped<IAIToolCallAuthorizer, AllowingAuthorizer>();
+                    services.AddScoped<IAIToolAccessGate, AllowingGate>();
                 }
             },
             Caller.Nobody);
 
         Assert.True(call.ToolRan);
+    }
+
+    [Fact]
+    public async Task AnAuthorizerAHostStillRegisters_CannotLetThroughACallTheGateRefuses()
+    {
+        // The gate is the one decision for offering and calling; an obsolete authorizer cannot let a call through.
+        var call = await InvokeAsync(
+            services =>
+            {
+#pragma warning disable CS0618 // The obsolete authorizer is what this test registers.
+                services.AddScoped<IAIToolCallAuthorizer, AllowingAuthorizer>();
+#pragma warning restore CS0618
+                services.AddCoreAITool<RecordingTool>(ToolName).RequirePermission(new RoleRequirement("Editor"));
+            },
+            Caller.SignedIn);
+
+        Assert.False(call.ToolRan);
     }
 
     [Fact]
@@ -424,16 +423,8 @@ public sealed class AIToolAccessRuleTests
         });
 
         Assert.IsType<HostedTool>(provider.GetKeyedService<AITool>("safe"));
-        Assert.IsType<HostedTool>(provider.GetKeyedService<AITool>("none"));
+        Assert.Null(provider.GetKeyedService<AITool>("none"));
         Assert.Null(provider.GetKeyedService<AITool>("permission"));
-
-        using var strict = CreateProvider(services =>
-        {
-            services.AddCoreAITool<HostedTool>("none");
-            services.Configure<AIToolDefinitionOptions>(options => options.RequireAccessRules = true);
-        });
-
-        Assert.Null(strict.GetKeyedService<AITool>("none"));
     }
 
     private static AIToolDefinitionOptions CreateOptions(Action<IServiceCollection> configure)
@@ -587,9 +578,58 @@ public sealed class AIToolAccessRuleTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task AnAuthorizerAHostStillRegisters_IsAskedAfterTheGate_AndBothMustAllow(bool authorizerAllows, bool runs)
+    {
+        // A host that registered its own authorizer meant to refuse some calls: ignoring it would let them through.
+        var call = await InvokeAsync(
+            services =>
+            {
+#pragma warning disable CS0618 // The obsolete authorizer is what this test registers.
+                services.AddSingleton<IAIToolCallAuthorizer>(new FixedAuthorizer(authorizerAllows));
+#pragma warning restore CS0618
+                services.AddCoreAITool<RecordingTool>(ToolName).RequirePermission(new RoleRequirement("Editor"));
+            },
+            Caller.Editor);
+
+        Assert.Equal(runs, call.ToolRan);
+    }
+
+#pragma warning disable CS0618 // The obsolete authorizer is what a test registers.
+    private sealed class FixedAuthorizer : IAIToolCallAuthorizer
+    {
+        private readonly bool _allows;
+
+        public FixedAuthorizer(bool allows)
+        {
+            _allows = allows;
+        }
+
+        public ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(_allows ? AIToolAccessDecision.Allow() : AIToolAccessDecision.Refuse());
+        }
+    }
+
     private sealed class AllowingAuthorizer : IAIToolCallAuthorizer
     {
         public ValueTask<AIToolAccessDecision> AuthorizeAsync(AIToolAccessContext context, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(AIToolAccessDecision.Allow());
+        }
+    }
+#pragma warning restore CS0618
+
+    private sealed class AllowingGate : IAIToolAccessGate
+    {
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(true);
+        }
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
         {
             return ValueTask.FromResult(AIToolAccessDecision.Allow());
         }

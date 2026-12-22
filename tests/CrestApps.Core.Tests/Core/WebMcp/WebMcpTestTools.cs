@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CrestApps.Core.Tests.Core.WebMcp;
 
@@ -91,6 +92,25 @@ internal sealed class ServicesProbeTestTool : AIFunction
     protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult<object>(arguments.Services is null ? "no services" : "services");
+    }
+}
+
+/// <summary>
+/// A test tool that answers with the identifier of the user its call runs as.
+/// </summary>
+internal sealed class UserProbeTestTool : AIFunction
+{
+    public const string TheName = "user_probe_tool";
+
+    public override string Name => TheName;
+
+    public override string Description => "Reports the user it runs as.";
+
+    protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        var user = arguments.Services?.GetService<CrestApps.Core.Security.IUserAccessor>()?.User;
+
+        return ValueTask.FromResult<object>(user?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "nobody");
     }
 }
 

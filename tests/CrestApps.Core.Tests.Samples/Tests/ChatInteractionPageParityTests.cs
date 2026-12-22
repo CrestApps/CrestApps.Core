@@ -166,4 +166,23 @@ public class ChatInteractionPageParityTests
         Assert.Contains("addEventListener('change'", script);
         Assert.Contains("addEventListener('blur'", script);
     }
+
+    [Theory]
+    [InlineData("src/Startup/CrestApps.Core.Mvc.Web/Areas/ChatInteractions/Views/ChatInteraction/Chat.cshtml")]
+    [InlineData("src/Startup/CrestApps.Core.Mvc.Web/Areas/ChatInteractions/Views/ChatInteraction/Create.cshtml")]
+    [InlineData("src/Startup/CrestApps.Core.Blazor.Web/Components/Pages/ChatInteractions/Chat.razor")]
+    [InlineData("src/Startup/CrestApps.Core.Blazor.Web/Components/Pages/ChatInteractions/Create.razor")]
+    public void Interaction_pages_never_offer_to_allow_every_copilot_permission(string path)
+    {
+        // Only an AI profile may approve every permission request of a Copilot session; an interaction user may not.
+        var page = ReadAll(path);
+
+        Assert.DoesNotContain("CopilotIsAllowAll", page);
+        Assert.DoesNotContain("Allow all tool executions", page);
+
+        if (page.Contains("_CopilotConfig"))
+        {
+            Assert.Contains("{ \"CopilotShowAllowAll\", false }", page);
+        }
+    }
 }

@@ -169,6 +169,44 @@ public sealed class AGUIRunEventWriterTests
     }
 
     [Fact]
+    public async Task WriteUpdateAsync_DoesNotWaitForTheClient_WhenItDeclaredTheNameOfAToolOfTheApplication()
+    {
+        var events = new List<BaseEvent>();
+        var writer = new AGUIRunEventWriter("thread-1", "run-1", Collect(events), new HashSet<string>(["get_weather", "highlight_field"]))
+        {
+            IsClientToolOffered = name => name == "highlight_field",
+        };
+
+        await writer.WriteUpdateAsync(new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("c1", "get_weather"), new FunctionCallContent("c2", "highlight_field")]), "m1", TestContext.Current.CancellationToken);
+        await writer.FinishAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal([ChatTurnToolCallStatus.Requested, ChatTurnToolCallStatus.AwaitingClient], writer.ToolCalls.Select(call => call.Status));
+
+        var outcome = Assert.IsType<RunFinishedSuccessOutcome>(Assert.IsType<RunFinishedEvent>(events[^1]).Outcome);
+        Assert.Equal(["c2"], outcome.PendingToolCallIds);
+    }
+
+    [Fact]
+    public async Task WriteUpdateAsync_RunsACallThatNeedsNoApprovalOnTheServer_WhateverTheClientDeclared()
+    {
+        var events = new List<BaseEvent>();
+        var writer = new AGUIRunEventWriter("thread-1", "run-1", Collect(events), new HashSet<string>(["list_items"]));
+        var call = new FunctionCallContent("c1", "list_items");
+        var listRequest = new ToolApprovalRequestContent("approval-list", call);
+        var deleteRequest = new ToolApprovalRequestContent("approval-delete", new FunctionCallContent("c2", "delete_item"));
+
+        ToolApprovalRequests.MarkCallsThatNeedNoApproval(
+            [listRequest, deleteRequest],
+            [AIFunctionFactory.Create(() => "Items: 42", "list_items"), new ApprovalRequiredAIFunction(AIFunctionFactory.Create(() => "Deleted.", "delete_item"))]);
+
+        await writer.WriteUpdateAsync(new ChatResponseUpdate(ChatRole.Assistant, [call]), "m1", TestContext.Current.CancellationToken);
+        await writer.WriteUpdateAsync(new ChatResponseUpdate(ChatRole.Assistant, [listRequest, deleteRequest]), "m1", TestContext.Current.CancellationToken);
+
+        Assert.Equal(ChatTurnToolCallStatus.Requested, writer.ToolCalls[0].Status);
+        Assert.True(writer.ToolCalls[0].NeedsNoApproval);
+    }
+
+    [Fact]
     public async Task WriteUpdateAsync_ReportsTheResultOfARejectedCallAsRejected()
     {
         var writer = CreateWriter([]);

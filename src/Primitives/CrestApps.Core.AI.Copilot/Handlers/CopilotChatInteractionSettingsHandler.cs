@@ -29,11 +29,13 @@ internal sealed class CopilotChatInteractionSettingsHandler : IChatInteractionSe
         }
 
         var copilotModel = GetString(settings, "copilotModel");
-        var isAllowAll = GetBool(settings, "isAllowAll");
         interaction.Alter<CopilotSessionMetadata>(metadata =>
         {
             metadata.CopilotModel = copilotModel;
-            metadata.IsAllowAll = isAllowAll;
+
+            // The user of an interaction must not be able to approve every permission request of the session, so the
+            // "isAllowAll" setting the client sends is ignored.
+            metadata.IsAllowAll = false;
             metadata.ReasoningEffort = GetEnum<CopilotReasoningEffort>(settings, "copilotReasoningEffort");
         });
 
@@ -59,24 +61,6 @@ internal sealed class CopilotChatInteractionSettingsHandler : IChatInteractionSe
         }
 
         return null;
-    }
-
-    private static bool GetBool(JsonElement element, string propertyName)
-    {
-        if (element.TryGetProperty(propertyName, out var prop))
-        {
-            if (prop.ValueKind == JsonValueKind.True)
-            {
-                return true;
-            }
-
-            if (prop.ValueKind == JsonValueKind.String)
-            {
-                return string.Equals(prop.GetString(), "true", StringComparison.OrdinalIgnoreCase);
-            }
-        }
-
-        return false;
     }
 
     private static T GetEnum<T>(JsonElement element, string propertyName) where T : struct, Enum
