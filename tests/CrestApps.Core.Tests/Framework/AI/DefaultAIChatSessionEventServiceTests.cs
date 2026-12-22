@@ -13,6 +13,9 @@ public sealed class DefaultAIChatSessionEventServiceTests
         var capturedEvent = default(AIChatSessionEvent);
         var store = new Mock<IAIChatSessionEventStore>(MockBehavior.Strict);
         store
+            .Setup(x => x.FindBySessionIdAsync("session-1", TestContext.Current.CancellationToken))
+            .ReturnsAsync((AIChatSessionEvent)null);
+        store
             .Setup(x => x.SaveAsync(It.IsAny<AIChatSessionEvent>(), TestContext.Current.CancellationToken))
             .Callback<AIChatSessionEvent, CancellationToken>((chatSessionEvent, _) => capturedEvent = chatSessionEvent)
             .Returns(Task.CompletedTask);
@@ -31,6 +34,21 @@ public sealed class DefaultAIChatSessionEventServiceTests
         Assert.Equal("profile-1", capturedEvent.ProfileId);
         Assert.Equal("client-1", capturedEvent.VisitorId);
         Assert.Equal(0, capturedEvent.MessageCount);
+        store.VerifyAll();
+    }
+
+    [Fact]
+    public async Task RecordSessionStartedAsync_WhenTheStartWasRecorded_SavesNothing()
+    {
+        var store = new Mock<IAIChatSessionEventStore>(MockBehavior.Strict);
+        store
+            .Setup(x => x.FindBySessionIdAsync("session-1", TestContext.Current.CancellationToken))
+            .ReturnsAsync(new AIChatSessionEvent { SessionId = "session-1" });
+
+        var service = new DefaultAIChatSessionEventService(store.Object, TimeProvider.System);
+
+        await service.RecordSessionStartedAsync(new AIChatSession { SessionId = "session-1" }, TestContext.Current.CancellationToken);
+
         store.VerifyAll();
     }
 

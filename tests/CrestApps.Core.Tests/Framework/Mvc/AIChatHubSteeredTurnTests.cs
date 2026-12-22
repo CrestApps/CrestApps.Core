@@ -3,6 +3,8 @@ using System.Threading.Channels;
 using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Chat.AGUI;
 using CrestApps.Core.AI.Chat.Hubs;
+using CrestApps.Core.AI.Chat.Services;
+using CrestApps.Core.AI.Handlers;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Security;
@@ -10,6 +12,7 @@ using CrestApps.Core.Tests.Core.Orchestration;
 using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
@@ -243,6 +246,146 @@ public sealed class AIChatHubSteeredTurnTests
         Assert.Single(model.Requests);
         Assert.Equal(["user:Find the way.", "assistant:Let me look."], host.SavedPrompts.Select(prompt => $"{prompt.Role}:{prompt.Content}"));
         Assert.True(host.SavedPrompts[^1].IsStopped);
+    }
+
+    [Fact]
+    public async Task AMessageTakenBackWhileItIsChecked_NeverReachesTheModel()
+    {
+        var isChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var security = new Mock<IPromptSecurityService>();
+        security
+            .Setup(service => service.ValidateInputAsync(It.IsAny<PromptSecurityContext>(), It.IsAny<CancellationToken>()))
+            .Returns<PromptSecurityContext, CancellationToken>(async (context, _) =>
+            {
+                if (context.Prompt == "Go left.")
+                {
+                    isChecking.TrySetResult();
+                    await finishCheck.Task;
+                }
+
+                return PromptSecurityResult.Safe;
+            });
+
+        await using var host = new ChatTurnTestHost(services => services.AddSingleton(security.Object));
+        var work = new WorkTool();
+        var model = new RoundsChatClient([WorkTool.Call("c1")], [new TextContent("Done.")]);
+
+        host.StreamAnswer = answer => work.StreamAsync(model, answer.History);
+
+        var events = host.Run("Find the way.", CancellationToken.None);
+
+        await work.WaitForCallAsync();
+
+        var steer = host.CreateHub().SteerRun(ChatTurnTestHost.SessionId, "card-1", "Go left.");
+
+        await isChecking.Task.WaitAsync(TimeSpan.FromSeconds(10), TestToken);
+        Assert.False(await host.CreateHub().WithdrawSteer(ChatTurnTestHost.SessionId, "card-1"));
+
+        finishCheck.SetResult();
+        Assert.False((await steer).IsAccepted);
+
+        work.Finish("A fork.");
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+
+        Assert.Equal(["user:Find the way.", "call:c1", "result:c1"], TurnSteeringTests.Describe(model.Requests[1]));
+        Assert.Equal(["user:Find the way.", "assistant:Done."], host.SavedPrompts.Select(prompt => $"{prompt.Role}:{prompt.Content}"));
+    }
+
+    [Fact]
+    public async Task ASteeredRunThatPausesForAnApproval_IsResumedWithEveryCallAndTheMessage()
+    {
+        await using var host = new ChatTurnTestHost();
+        var work = new WorkTool();
+        var model = new RoundsChatClient(
+            [WorkTool.Call("c1")],
+            [WorkTool.Call("c2")],
+            [new ToolApprovalRequestContent("a1", new FunctionCallContent("c3", "delete"))]);
+
+        host.StreamAnswer = answer => work.StreamAsync(model, answer.History);
+
+        var events = host.Run("Find the way.", CancellationToken.None);
+
+        await host.NextAnswerAsync(TestToken);
+        await work.WaitForCallAsync();
+        Assert.True((await host.CreateHub().SteerRun(ChatTurnTestHost.SessionId, "card-1", "Go left.")).IsAccepted);
+        work.Finish("A fork.");
+        await work.WaitForCallAsync();
+        work.Finish("A door.");
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+
+        host.StreamAnswer = null;
+
+        var resumedEvents = host.CreateHub().RunAgent(host.CreateInput(new
+        {
+            resume = new[] { new { interruptId = "a1", status = "resolved", payload = new { approved = true } } },
+        }), TestToken);
+        var resumed = await host.NextAnswerAsync(TestToken);
+
+        resumed.Write("Deleted.");
+        resumed.Complete();
+        await ChatTurnTestHost.ReadToEndAsync(resumedEvents, TestToken);
+
+        Assert.Equal(
+            ["user:Find the way.", "call:c1", "result:c1", "user:Go left.", "call:c2", "result:c2"],
+            TurnSteeringTests.Describe(resumed.History.SkipLast(2)));
+        Assert.IsType<ToolApprovalRequestContent>(Assert.Single(resumed.History[^2].Contents));
+        Assert.True(Assert.IsType<ToolApprovalResponseContent>(Assert.Single(resumed.History[^1].Contents)).Approved);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheSessionStartIsRecordedOnce_WhenTheFirstTurnHasMoreMessagesOrIsStopped(bool isSteered)
+    {
+        var saved = new List<AIChatSessionEvent>();
+        var store = new Mock<IAIChatSessionEventStore>();
+        store
+            .Setup(value => value.FindBySessionIdAsync(ChatTurnTestHost.SessionId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => saved.FirstOrDefault());
+        store
+            .Setup(value => value.SaveAsync(It.IsAny<AIChatSessionEvent>(), It.IsAny<CancellationToken>()))
+            .Returns<AIChatSessionEvent, CancellationToken>((value, _) =>
+            {
+                if (!saved.Contains(value))
+                {
+                    saved.Add(value);
+                }
+
+                return Task.CompletedTask;
+            });
+
+        await using var host = new ChatTurnTestHost(services => services.AddSingleton<IAIChatSessionHandler>(new DefaultAIChatSessionAnalyticsHandler(
+            new DefaultAIChatSessionEventService(store.Object, TimeProvider.System),
+            NullLogger<DefaultAIChatSessionAnalyticsHandler>.Instance)));
+        using var stop = new CancellationTokenSource();
+        var work = new WorkTool();
+        var model = isSteered
+            ? new RoundsChatClient([WorkTool.Call("c1")], [new TextContent("Went left.")], [new TextContent("You are welcome.")])
+            : new RoundsChatClient([WorkTool.Call("c1")], [new TextContent("You are welcome.")]);
+
+        host.Profile.Put(new AnalyticsMetadata { EnableSessionMetrics = true });
+        host.StreamAnswer = answer => work.StreamAsync(model, answer.History);
+
+        var events = host.Run("Find the way.", stop.Token);
+
+        await work.WaitForCallAsync();
+
+        if (isSteered)
+        {
+            Assert.True((await host.CreateHub().SteerRun(ChatTurnTestHost.SessionId, "card-1", "Go left.")).IsAccepted);
+            work.Finish("A fork.");
+        }
+        else
+        {
+            stop.Cancel();
+        }
+
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+        Assert.Equal(isSteered ? 1 : 0, saved.Count);
+
+        await ChatTurnTestHost.ReadToEndAsync(host.Run("Thanks.", CancellationToken.None), TestToken);
+        Assert.Equal(ChatTurnTestHost.SessionId, Assert.Single(saved).SessionId);
     }
 
     [Fact]

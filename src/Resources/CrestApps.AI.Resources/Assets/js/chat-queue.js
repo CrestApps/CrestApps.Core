@@ -201,8 +201,11 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                     const stored = { id: card.id, text: card.text };
 
                     // Another page has to find out what became of a message the server has.
-                    if (card.state === states.steering || card.state === states.settling || card.state === states.next) {
-                        stored.state = card.state === states.next ? states.next : states.steering;
+                    if (isWithServer(card)) {
+                        stored.state = states.steering;
+                        stored.steerId = card.steerId;
+                    } else if (card.state === states.next) {
+                        stored.state = states.next;
                     }
 
                     return stored;
@@ -424,11 +427,16 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         function steer(card) {
             card.isRestored = false;
             card.settledState = null;
+            // The server never takes a message under an id it was taken back with, so each attempt has its own.
+            const steerId = createCardId();
+            // The answer can take the message, or end, before the server replies. The user can also have sent it again.
+            const isWaiting = () => card.state === states.steering && card.steerId === steerId && cards.includes(card);
+
+            card.steerId = steerId;
             setState(card, states.steering);
 
-            options.steer(card.id, card.text).then(result => {
-                // The answer can take the message, or end, before this arrives.
-                if (card.state !== states.steering || !cards.includes(card)) {
+            options.steer(steerId, card.text).then(result => {
+                if (!isWaiting()) {
                     return;
                 }
 
@@ -443,7 +451,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                     isSteeringMissing = true;
                 }
 
-                if (card.state !== states.steering || !cards.includes(card)) {
+                if (!isWaiting()) {
                     return;
                 }
 
@@ -498,7 +506,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 sendNextSoon();
             };
 
-            options.withdraw(card.id).then(finish, error => {
+            options.withdraw(card.steerId).then(finish, error => {
                 if (isMissingMethod(error)) {
                     finish(false);
 
@@ -638,6 +646,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                     const state = storedCards[index].state;
 
                     card.isRestored = true;
+                    card.steerId = storedCards[index].steerId;
 
                     if (state === states.steering && options.withdraw) {
                         settle(card, isResuming ? states.next : states.queued);
@@ -679,7 +688,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
             /* A message joined the answer. The chat shows it where it did. */
             steerApplied(id) {
-                const card = cards.find(card => card.id === id);
+                const card = cards.find(card => card.steerId === id);
 
                 if (card) {
                     detach(card);
@@ -688,7 +697,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
             /* The answer ends without a message the server had. */
             steerNotApplied(id) {
-                const card = cards.find(card => card.id === id);
+                const card = cards.find(card => card.steerId === id);
 
                 if (card && card.settledState === states.removed) {
                     detach(card);

@@ -9,7 +9,8 @@ namespace CrestApps.Core.AI.Chat;
 public interface IAIChatSessionEventService : IAIChatSessionAnalyticsRecorder, IAIChatSessionConversionGoalRecorder
 {
     /// <summary>
-    /// Records that a chat session has started.
+    /// Records that a chat session has started. It is called after every complete answer, and does nothing when the start
+    /// was recorded before.
     /// </summary>
     /// <param name="chatSession">The chat session.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>

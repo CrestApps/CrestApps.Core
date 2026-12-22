@@ -180,6 +180,23 @@ public sealed class TurnSteeringTests
     }
 
     [Fact]
+    public async Task AMessageThatWasTakenBackBeforeItArrived_IsRefused()
+    {
+        using var scope = AIInvocationScope.Begin();
+        var probe = new TurnSteeringProbe(scope.Context);
+
+        TurnSteering.TryClaim(new object());
+
+        Assert.Null(await probe.Steering.WithdrawAsync("s1"));
+        Assert.False(probe.Add("s1", "Go left."));
+        Assert.True(probe.Add("s2", "Go left."));
+
+        var round = await probe.Steering.StartRoundAsync();
+
+        Assert.Equal("s2", Assert.Single(round.Messages).Id);
+    }
+
+    [Fact]
     public async Task WithdrawAsync_WaitsForAMessageThatIsBeingSaved()
     {
         var saved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

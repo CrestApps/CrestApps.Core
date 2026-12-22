@@ -759,6 +759,36 @@ test('without an answer of the server the message is not sent, and the server is
     assert.deepStrictEqual(chat.sent(), ['first'], 'a lost connection pauses the queue');
 });
 
+test('each attempt to give a message to the answer has its own id', async () => {
+    const replies = [];
+    const chat = await startToolWork({ hub: { SteerRun: () => new Promise(resolve => { replies.push(resolve); }) } }, 'second');
+
+    // The server still checks the message when the user stops the answer, so it says it never had it.
+    await chat.sendNow(0);
+    await chat.stop();
+    assert.deepStrictEqual(chat.labels(), ['Queued']);
+
+    await chat.send('third');
+    chat.runs[1].write('TOOL_CALL_START', { toolCallId: 'c2', toolCallName: 'work' });
+    await chat.sendNow(0);
+
+    const [first, second] = chat.invoked('SteerRun').map(call => call[2]);
+
+    assert.notStrictEqual(first, second);
+    assert.strictEqual(chat.invoked('WithdrawSteer')[0][2], first);
+
+    // The reply to the first attempt says nothing about the second.
+    replies[0]({ isAccepted: false });
+    await settle();
+    assert.ok(!chat.runs[1].isStopped);
+    assert.deepStrictEqual(chat.labels(), ['Sending at the next step']);
+
+    replies[1]({ isAccepted: true });
+    chat.runs[1].custom('crestapps.steer_applied', applied([second, 'second']));
+    await settle();
+    assert.deepStrictEqual(chat.texts(), []);
+});
+
 test('a message the server has can be removed', async () => {
     const chat = await startToolWork({}, 'second');
 
@@ -773,7 +803,7 @@ test('a message the server has can be removed', async () => {
 for (const isApplied of [false, true]) {
     test(`a page the agent opened finds out what became of the message (${isApplied ? 'it joined the answer' : 'it did not join it'})`, async () => {
         const chat = await startChat({
-            stored: ['second', { text: 'third', state: 'steering' }],
+            stored: ['second', { text: 'third', state: 'steering', steerId: 'attempt-1' }],
             marker: { sessionId: SESSION, depth: 1, at: Date.now() },
             hub: { WithdrawSteer: () => isApplied },
         });
@@ -783,6 +813,7 @@ for (const isApplied of [false, true]) {
         await settle();
 
         assert.strictEqual(chat.runs.length, 1);
+        assert.strictEqual(chat.invoked('WithdrawSteer')[0][2], 'attempt-1');
 
         if (isApplied) {
             assert.ok(chat.runs[0].input.forwardedProps.continueRun, 'the answer goes on');

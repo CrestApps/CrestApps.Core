@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using CrestApps.Core.AI.Capabilities;
+using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Deployments;
@@ -79,7 +80,7 @@ public sealed class DataExtractionService
         var settings = profile.GetOrCreateSettings<AIProfileDataExtractionSettings>();
         var promptCount = prompts.Count(p => p.Role == ChatRole.User);
 
-        if (!ShouldExtract(settings, promptCount))
+        if (!ShouldExtract(settings, promptCount, GetNewPrompts(prompts).Count(prompt => prompt.Role == ChatRole.User)))
         {
             return null;
         }
@@ -105,7 +106,7 @@ public sealed class DataExtractionService
         return changeSet;
     }
 
-    private static bool ShouldExtract(AIProfileDataExtractionSettings settings, int promptCount)
+    private static bool ShouldExtract(AIProfileDataExtractionSettings settings, int promptCount, int newPromptCount)
     {
         if (!settings.EnableDataExtraction)
         {
@@ -122,7 +123,53 @@ public sealed class DataExtractionService
             return false;
         }
 
-        return promptCount % settings.ExtractionCheckInterval == 0;
+        // Several messages can be new, so the one the check is due at is not always the last.
+        return promptCount / settings.ExtractionCheckInterval > (promptCount - newPromptCount) / settings.ExtractionCheckInterval;
+    }
+
+    /// <summary>
+    /// Gets what was not extracted from yet: the user's messages since the last complete answer, and the answers before
+    /// each. Usually that is one of both. There are more when messages joined the turn while it ran, and when the user
+    /// stopped the turns before it, which nothing was extracted from.
+    /// </summary>
+    /// <param name="prompts">The prompts of the session.</param>
+    /// <returns>The prompts, the oldest first.</returns>
+    private static List<AIChatSessionPrompt> GetNewPrompts(IReadOnlyList<AIChatSessionPrompt> prompts)
+    {
+        var newPrompts = new List<AIChatSessionPrompt>();
+        AIChatSessionPrompt oldestMessage = null;
+
+        for (var i = prompts.Count - 1; i >= 0; i--)
+        {
+            var prompt = prompts[i];
+
+            if (prompt.Role == ChatRole.User)
+            {
+                oldestMessage = prompt;
+                newPrompts.Add(prompt);
+            }
+            else if (prompt.Role == ChatRole.Assistant && oldestMessage is not null)
+            {
+                newPrompts.Add(prompt);
+
+                // A complete answer: it was not stopped, and the message after it did not join it.
+                if (!prompt.IsStopped && !oldestMessage.TryGet<SteerMetadata>(out _))
+                {
+                    break;
+                }
+            }
+        }
+
+        newPrompts.Reverse();
+
+        return newPrompts;
+    }
+
+    private static string JoinContents(List<AIChatSessionPrompt> prompts, ChatRole role)
+    {
+        return string.Join("\n\n", prompts
+            .Where(prompt => prompt.Role == role && !string.IsNullOrWhiteSpace(prompt.Content))
+            .Select(prompt => prompt.Content.Trim()));
     }
 
     private static List<DataExtractionEntry> GetFieldsToExtract(AIProfileDataExtractionSettings settings, AIChatSession session)
@@ -504,32 +551,15 @@ public sealed class DataExtractionService
         IReadOnlyList<AIChatSessionPrompt> prompts,
         CancellationToken cancellationToken)
     {
-        string lastUserMessage = null;
-        string lastAssistantMessage = null;
+        var newPrompts = GetNewPrompts(prompts);
+        var lastUserMessage = JoinContents(newPrompts, ChatRole.User);
 
-        for (var i = prompts.Count - 1; i >= 0; i--)
-        {
-            if (lastUserMessage is null && prompts[i].Role == ChatRole.User)
-            {
-                lastUserMessage = prompts[i].Content?.Trim();
-
-                for (var j = i - 1; j >= 0; j--)
-                {
-                    if (prompts[j].Role == ChatRole.Assistant)
-                    {
-                        lastAssistantMessage = prompts[j].Content?.Trim();
-                        break;
-                    }
-                }
-
-                break;
-            }
-        }
-
-        if (string.IsNullOrEmpty(lastUserMessage))
+        if (lastUserMessage.Length == 0)
         {
             return null;
         }
+
+        var lastAssistantMessage = JoinContents(newPrompts, ChatRole.Assistant);
 
         var arguments = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
         {

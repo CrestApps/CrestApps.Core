@@ -113,7 +113,10 @@
 						id: card.id,
 						text: card.text
 					};
-					if (card.state === states.steering || card.state === states.settling || card.state === states.next) stored.state = card.state === states.next ? states.next : states.steering;
+					if (isWithServer(card)) {
+						stored.state = states.steering;
+						stored.steerId = card.steerId;
+					} else if (card.state === states.next) stored.state = states.next;
 					return stored;
 				}));
 			}
@@ -266,16 +269,19 @@
 			function steer(card) {
 				card.isRestored = false;
 				card.settledState = null;
+				const steerId = createCardId();
+				const isWaiting = () => card.state === states.steering && card.steerId === steerId && cards.includes(card);
+				card.steerId = steerId;
 				setState(card, states.steering);
-				options.steer(card.id, card.text).then((result) => {
-					if (card.state !== states.steering || !cards.includes(card)) return;
+				options.steer(steerId, card.text).then((result) => {
+					if (!isWaiting()) return;
 					if (result && result.errorMessage) {
 						setState(card, states.refused, result.errorMessage);
 						sendNextSoon();
 					} else if (!result || !result.isAccepted) stopAndSend(card);
 				}, (error) => {
 					if (isMissingMethod(error)) isSteeringMissing = true;
-					if (card.state !== states.steering || !cards.includes(card)) return;
+					if (!isWaiting()) return;
 					if (isSteeringMissing) stopAndSend(card);
 					else settle(card, states.next);
 				});
@@ -296,7 +302,7 @@
 					if (!cards.some(isWithServer)) options.settled?.();
 					sendNextSoon();
 				};
-				options.withdraw(card.id).then(finish, (error) => {
+				options.withdraw(card.steerId).then(finish, (error) => {
 					if (isMissingMethod(error)) {
 						finish(false);
 						return;
@@ -374,6 +380,7 @@
 					stored.forEach((card, index) => {
 						const state = storedCards[index].state;
 						card.isRestored = true;
+						card.steerId = storedCards[index].steerId;
 						if (state === states.steering && options.withdraw) settle(card, isResuming ? states.next : states.queued);
 						else if (state === states.next && isResuming) setState(card, states.next);
 					});
@@ -395,11 +402,11 @@
 					sendNextSoon();
 				},
 				steerApplied(id) {
-					const card = cards.find((card) => card.id === id);
+					const card = cards.find((card) => card.steerId === id);
 					if (card) detach(card);
 				},
 				steerNotApplied(id) {
-					const card = cards.find((card) => card.id === id);
+					const card = cards.find((card) => card.steerId === id);
 					if (card && card.settledState === states.removed) detach(card);
 					else if (card && isWithServer(card)) {
 						setState(card, card.settledState || states.next);

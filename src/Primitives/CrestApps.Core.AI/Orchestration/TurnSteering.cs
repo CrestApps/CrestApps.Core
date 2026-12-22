@@ -21,6 +21,7 @@ public sealed class TurnSteering
     private readonly Lock _lock = new();
     private readonly List<SteerMessage> _pending = [];
     private readonly HashSet<string> _appliedIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _withdrawnIds = new(StringComparer.Ordinal);
 
     // Read and written by the loop only, which runs one round at a time.
     private readonly List<(string CallId, ChatMessage Message)> _applied = [];
@@ -107,7 +108,7 @@ public sealed class TurnSteering
 
     /// <summary>
     /// Hands a message to the turn. It is refused when the turn has no loop that takes it, when the assistant is not
-    /// working through tool calls, and once the turn has ended.
+    /// working through tool calls, when it was taken back before it got here, and once the turn has ended.
     /// </summary>
     /// <param name="message">The message.</param>
     /// <returns><see langword="true"/> when the turn took the message.</returns>
@@ -117,7 +118,7 @@ public sealed class TurnSteering
 
         lock (_lock)
         {
-            if (!CanTakeMessages() || Knows(message.Id))
+            if (!CanTakeMessages() || Knows(message.Id) || _withdrawnIds.Contains(message.Id))
             {
                 return false;
             }
@@ -143,7 +144,8 @@ public sealed class TurnSteering
     }
 
     /// <summary>
-    /// Takes back a message the turn has not used yet. Waits for one that is being saved for the model.
+    /// Takes back a message the turn has not used yet. Waits for one that is being saved for the model. A message the turn
+    /// does not have can still be on its way, held up by the checks of the hub, so the turn refuses it from here on.
     /// </summary>
     /// <param name="id">The id of the message.</param>
     /// <returns><see langword="true"/> when the message was taken back, <see langword="false"/> when it is part of the
@@ -168,6 +170,11 @@ public sealed class TurnSteering
 
                 if (!_applying.Any(message => message.Id == id))
                 {
+                    if (!_isClosed)
+                    {
+                        _withdrawnIds.Add(id);
+                    }
+
                     return null;
                 }
 
