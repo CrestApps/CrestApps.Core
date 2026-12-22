@@ -851,6 +851,76 @@ public sealed class AIToolInstanceParameterTests
         return services.BuildServiceProvider();
     }
 
+    [Fact]
+    public async Task HttpApiRequest_KeepsParameterValuesOutOfTheLog_WhenACallFails()
+    {
+        var instance = CreateInstance(
+        [
+            new()
+            {
+                Name = "key",
+                Type = AIToolParameterType.String,
+                Fill = AIToolParameterFill.Fixed,
+                DefaultValue = "s3cret-key",
+                Binding = "Query:api_key",
+            },
+        ]);
+
+        var settings = new HttpApiRequestToolSettings
+        {
+            BaseUrl = "https://api.example.com/v1",
+            AllowModelProvidedPath = false,
+            AllowModelProvidedQuery = false,
+            AllowModelProvidedBody = false,
+        };
+
+        var handler = new FailingHandler();
+        var logs = new CollectingLoggerProvider();
+        var services = new ServiceCollection()
+            .AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
+            .AddSingleton<IHttpClientFactory>(new ParameterHttpClientFactory(handler));
+        using var provider = services.BuildServiceProvider();
+
+        await new HttpApiRequestToolFunction("get_weather", "Gets the weather.", settings, instance)
+            .InvokeAsync(new AIFunctionArguments { Services = provider }, TestContext.Current.CancellationToken);
+
+        Assert.Contains("s3cret-key", handler.RequestUri.ToString(), StringComparison.Ordinal);
+        Assert.Contains(logs.Messages, message => message.Contains("https://api.example.com", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs.Messages, message => message.Contains("s3cret-key", StringComparison.Ordinal));
+    }
+
+    private sealed class FailingHandler : HttpMessageHandler
+    {
+        public Uri RequestUri { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestUri = request.RequestUri;
+
+            throw new HttpRequestException("The server is down.");
+        }
+    }
+
+    private sealed class CollectingLoggerProvider : ILoggerProvider, ILogger
+    {
+        public List<string> Messages { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull
+            => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+            => Messages.Add(formatter(state, exception) + exception);
+
+        public void Dispose()
+        {
+        }
+    }
+
     private static ServiceProvider BuildServices(HttpMessageHandler handler, string userId)
     {
         var services = new ServiceCollection();

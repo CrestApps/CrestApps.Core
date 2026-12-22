@@ -5,6 +5,8 @@ using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Speech;
+using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -22,6 +24,9 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
     private readonly ITextTokenizer _tokenizer;
     private readonly McpCapabilityResolverOptions _resolverOptions;
     private readonly ILogger<DefaultMcpCapabilityResolver> _logger;
+    private readonly IAIToolAccessGate _accessGate;
+    private readonly IUserAccessor _userAccessor;
+    private readonly IMcpToolPinService _pinService;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DefaultMcpCapabilityResolver"/> class.
@@ -34,6 +39,15 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
     /// <param name="tokenizer">The tokenizer.</param>
     /// <param name="resolverOptions">The resolver options.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="accessGate">
+    /// The access gate, which decides whether the caller may use a connection before its server is asked for its
+    /// capabilities, or <see langword="null"/> when none is registered: then no connection is asked.
+    /// </param>
+    /// <param name="userAccessor">The accessor of the caller, or <see langword="null"/> when there is none: then the caller is a visitor.</param>
+    /// <param name="pinService">
+    /// The service of the tools an administrator accepted, which gives the only tools of a connection that are resolved, or
+    /// <see langword="null"/> when none is registered: then no tool is resolved, only prompts and resources.
+    /// </param>
     public DefaultMcpCapabilityResolver(
         ISourceCatalog<McpConnection> store,
         IMcpServerMetadataCacheProvider metadataProvider,
@@ -42,7 +56,10 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         IAIDeploymentManager deploymentManager,
         ITextTokenizer tokenizer,
         IOptions<McpCapabilityResolverOptions> resolverOptions,
-        ILogger<DefaultMcpCapabilityResolver> logger)
+        ILogger<DefaultMcpCapabilityResolver> logger,
+        IAIToolAccessGate accessGate = null,
+        IUserAccessor userAccessor = null,
+        IMcpToolPinService pinService = null)
     {
         _store = store;
         _metadataProvider = metadataProvider;
@@ -52,6 +69,9 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         _tokenizer = tokenizer;
         _resolverOptions = resolverOptions.Value;
         _logger = logger;
+        _accessGate = accessGate;
+        _userAccessor = userAccessor;
+        _pinService = pinService;
     }
 
     /// <summary>
@@ -85,16 +105,24 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
             }
 
             var capabilitiesList = new List<McpServerCapabilities>(connections.Count);
+            var caller = AIToolCaller.From(_userAccessor);
 
             foreach (var connection in connections)
             {
+                // A caller who may use none of a connection's tools must not make the application call its server with
+                // the connection's stored credentials, the same rule the tool registry applies before listing tools.
+                if (!await McpConnectionAccess.CanUseAsync(_accessGate, connection, caller, cancellationToken))
+                {
+                    continue;
+                }
+
                 try
                 {
                     var capabilities = await _metadataProvider.GetCapabilitiesAsync(connection);
 
                     if (capabilities is not null)
                     {
-                        capabilitiesList.Add(capabilities);
+                        capabilitiesList.Add(await WithAcceptedToolsAsync(connection, capabilities, caller, cancellationToken));
                     }
                 }
                 catch (Exception ex)
@@ -139,6 +167,16 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
                 cancellationToken);
 
             var keywordCandidates = KeywordMatch(prompt, entries);
+
+            // A host may register its own embedding cache, which may return capabilities this caller is not offered: one
+            // is resolved only when it is one of this caller's entries. They are left out before the merge,
+            // where one could take the place of an offered capability with its name or a better match's place in the top.
+            // Candidates are merged ignoring case, so they are matched to the entries the same way.
+            var offered = entries
+                .Select(entry => $"{entry.Type}\n{entry.ConnectionId}\n{entry.Name}")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            embeddingCandidates?.RemoveAll(candidate => !offered.Contains($"{candidate.CapabilityType}\n{candidate.ConnectionId}\n{candidate.CapabilityName}"));
+
             var mergedCandidates = MergeCandidates(embeddingCandidates, keywordCandidates);
 
             if (mergedCandidates.Count > 0)
@@ -403,6 +441,62 @@ internal sealed class DefaultMcpCapabilityResolver : IMcpCapabilityResolver
         }
 
         return await _aiClientFactory.CreateEmbeddingGeneratorAsync(deployment);
+    }
+
+    /// <summary>
+    /// Gets a copy of a server's capabilities with only the tools an administrator accepted, as the tool registry offers
+    /// them: a tool nobody accepted, or one that changed since it was accepted, is neither resolved nor embedded.
+    /// </summary>
+    private async Task<McpServerCapabilities> WithAcceptedToolsAsync(McpConnection connection, McpServerCapabilities capabilities, AIToolCaller caller, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<McpServerCapability> tools = [];
+
+        if (_pinService is not null && capabilities.Tools is { Count: > 0 })
+        {
+            var accepted = await _pinService.GetAcceptedToolsAsync(connection, capabilities, cancellationToken);
+            var offered = new List<McpServerCapability>(accepted.Count);
+
+            // A tool is resolved for a caller only when the caller is offered it, by its own rule or the connection's:
+            // a connection may be usable for one tool and not for the others.
+            foreach (var tool in accepted)
+            {
+                // A tool without a name is never resolved, and has no rule to check.
+                if (string.IsNullOrWhiteSpace(tool.Name))
+                {
+                    continue;
+                }
+
+                var subject = connection.CreateToolAccessSubject(tool.Name);
+
+                if (_accessGate is null
+                    ? subject.Rule?.IsAnonymousSafe == true
+                    : await _accessGate.CanOfferAsync(subject, caller, cancellationToken))
+                {
+                    offered.Add(tool);
+                }
+            }
+
+            tools = offered;
+        }
+
+        // The connection's own rule decides who may use its prompts and resources: a caller who may use the connection
+        // only for one of its tools does not learn about them.
+        var connectionSubject = connection.CreateConnectionAccessSubject();
+        var canReadContent = _accessGate is null
+            ? connectionSubject.Rule?.IsAnonymousSafe == true
+            : await _accessGate.CanOfferAsync(connectionSubject, caller, cancellationToken);
+
+        return new McpServerCapabilities
+        {
+            ConnectionId = capabilities.ConnectionId,
+            ConnectionDisplayText = capabilities.ConnectionDisplayText,
+            Tools = tools,
+            Prompts = canReadContent ? capabilities.Prompts : [],
+            Resources = canReadContent ? capabilities.Resources : [],
+            ResourceTemplates = canReadContent ? capabilities.ResourceTemplates : [],
+            FetchedUtc = capabilities.FetchedUtc,
+            IsHealthy = capabilities.IsHealthy,
+        };
     }
 
     private static List<CapabilityEntry> BuildCapabilityEntries(List<McpServerCapabilities> capabilitiesList)

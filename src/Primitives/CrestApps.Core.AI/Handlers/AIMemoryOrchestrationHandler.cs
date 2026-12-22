@@ -4,6 +4,7 @@ using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Tools;
+using CrestApps.Core.Security;
 using CrestApps.Core.Templates.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,7 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
     private readonly IOptionsMonitor<ChatInteractionMemoryOptions> _chatInteractionMemoryOptions;
     private readonly AIToolDefinitionOptions _toolDefinitions;
     private readonly ILogger<AIMemoryOrchestrationHandler> _logger;
+    private readonly IUserAccessor _userAccessor;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AIMemoryOrchestrationHandler"/> class.
@@ -27,18 +29,21 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
     /// <param name="chatInteractionMemoryOptions">The chat interaction memory options.</param>
     /// <param name="toolDefinitions">The tool definitions.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="userAccessor">The caller the memory belongs to.</param>
     public AIMemoryOrchestrationHandler(
         ITemplateService templateService,
         IHttpContextAccessor httpContextAccessor,
         IOptionsMonitor<ChatInteractionMemoryOptions> chatInteractionMemoryOptions,
         IOptions<AIToolDefinitionOptions> toolDefinitions,
-        ILogger<AIMemoryOrchestrationHandler> logger)
+        ILogger<AIMemoryOrchestrationHandler> logger,
+        IUserAccessor userAccessor = null)
     {
         _templateService = templateService;
         _httpContextAccessor = httpContextAccessor;
         _chatInteractionMemoryOptions = chatInteractionMemoryOptions;
         _toolDefinitions = toolDefinitions.Value;
         _logger = logger;
+        _userAccessor = userAccessor;
     }
 
     /// <summary>
@@ -68,7 +73,7 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
             return;
         }
 
-        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_httpContextAccessor);
+        var userId = AIMemoryOrchestrationContextHelper.GetAuthenticatedUserId(_userAccessor, _httpContextAccessor);
         if (string.IsNullOrEmpty(userId))
         {
             if (_logger.IsEnabled(LogLevel.Debug))
@@ -92,9 +97,21 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
 
         context.OrchestrationContext.CompletionContext.AdditionalProperties[AICompletionContextKeys.HasMemory] = true;
         AIInvocationScope.Current?.Items.TryAdd(MemoryConstants.CompletionContextKeys.UserId, userId);
-        var memoryTools = _toolDefinitions.Tools.Where(t => t.Value.HasPurpose(AIToolPurposes.Memory)).Select(t => t.Value).ToList();
+        // The system prompt names only the tools the caller may be offered.
+        var memoryTools = await context.OrchestrationContext.ServiceProvider.GetOfferedAIToolsAsync(
+            _toolDefinitions.Tools.Where(t => t.Value.HasPurpose(AIToolPurposes.Memory)).Select(t => t.Value),
+            cancellationToken);
         context.OrchestrationContext.MustIncludeTools.AddRange(memoryTools.Select(tool => tool.Name));
-        var header = await _templateService.RenderAsync(MemoryConstants.TemplateIds.MemoryAvailability, new Dictionary<string, object> { ["tools"] = memoryTools, ["searchToolName"] = SearchUserMemoriesTool.TheName, ["listToolName"] = ListUserMemoriesTool.TheName, ["saveToolName"] = SaveUserMemoryTool.TheName, ["removeToolName"] = RemoveUserMemoryTool.TheName, }, cancellationToken);
+        var offeredNames = memoryTools.Select(tool => tool.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var arguments = new Dictionary<string, object> { ["tools"] = memoryTools, };
+
+        // A memory tool is named in the instructions only when it is offered to the caller.
+        AddToolName(arguments, offeredNames, "searchToolName", SearchUserMemoriesTool.TheName);
+        AddToolName(arguments, offeredNames, "listToolName", ListUserMemoriesTool.TheName);
+        AddToolName(arguments, offeredNames, "saveToolName", SaveUserMemoryTool.TheName);
+        AddToolName(arguments, offeredNames, "removeToolName", RemoveUserMemoryTool.TheName);
+
+        var header = await _templateService.RenderAsync(MemoryConstants.TemplateIds.MemoryAvailability, arguments, cancellationToken);
         if (!string.IsNullOrEmpty(header))
         {
             context.OrchestrationContext.SystemMessageBuilder.AppendLine();
@@ -104,6 +121,14 @@ internal sealed class AIMemoryOrchestrationHandler : IOrchestrationContextBuilde
         if (_logger.IsEnabled(LogLevel.Debug))
         {
             _logger.LogDebug("Enabled memory orchestration for {ResourceType} and exposed tools: {Tools}.", context.Resource.GetType().Name, string.Join(", ", memoryTools.Select(tool => tool.Name)));
+        }
+    }
+
+    private static void AddToolName(Dictionary<string, object> arguments, HashSet<string> offeredNames, string key, string toolName)
+    {
+        if (offeredNames.Contains(toolName))
+        {
+            arguments[key] = toolName;
         }
     }
 }

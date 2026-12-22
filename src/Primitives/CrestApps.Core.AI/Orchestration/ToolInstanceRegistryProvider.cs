@@ -1,9 +1,11 @@
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.AI.Tooling.Instances;
 using CrestApps.Core.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Orchestration;
 
@@ -64,6 +66,7 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
             return [];
         }
 
+        var aiOptions = _serviceProvider.GetService<IOptions<AIOptions>>()?.Value;
         var entries = new List<ToolRegistryEntry>();
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -102,6 +105,10 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
                 ? instance.Description
                 : functionName;
 
+            // Who may call the instance, its kind and its approval come from the instance's own rules held to what its
+            // source requires; the gate offers it only to the callers the rule lets in.
+            var subject = aiOptions.CreateToolInstanceSubject(instance, functionName);
+
             entries.Add(new ToolRegistryEntry
             {
                 Id = $"tool-instance:{instance.Name}",
@@ -109,7 +116,13 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
                 Description = description,
                 Source = ToolRegistryEntrySource.Local,
                 SourceId = instance.Source,
-                CreateAsync = _ => ValueTask.FromResult(SafeCreate(source, instance)),
+                Kind = subject.Kind,
+                RequiresApproval = subject.RequiresApproval,
+
+                // An administrator's "always ask" on the instance is a floor no approval policy lowers.
+                ApprovalFloor = subject.ApprovalFloor,
+                AccessSubject = subject,
+                CreateAsync = _ => ValueTask.FromResult(SafeCreate(source, instance, functionName)),
             });
         }
 
@@ -131,11 +144,16 @@ public class ToolInstanceRegistryProvider : IToolRegistryProvider
         CancellationToken cancellationToken)
         => ValueTask.FromResult(true);
 
-    private AITool SafeCreate(IAIToolInstanceSource source, AIToolInstance instance)
+    private AITool SafeCreate(IAIToolInstanceSource source, AIToolInstance instance, string functionName)
     {
         try
         {
-            return source.CreateTool(instance);
+            var tool = source.CreateTool(instance);
+
+            // The rule and the settings of the instance are read again on each call.
+            return tool is AIFunction function
+                ? new ToolInstanceFunction(function, instance, functionName)
+                : tool;
         }
         catch (Exception ex)
         {

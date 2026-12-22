@@ -61,6 +61,19 @@ public sealed class AIAgentDefinition
     public IList<string> SupportingToolNames { get; } = [];
 
     /// <summary>
+    /// Gets or sets who may call the agent. The default, <see cref="Tooling.AIToolCallers.Default"/>, needs the agent's
+    /// default permission, as an agent stored as a profile does (Orchard Core's <c>AccessAIAgent_{name}</c>). Each tool
+    /// the agent runs is also offered and checked for the same caller.
+    /// </summary>
+    public Tooling.AIToolCallers Callers { get; set; }
+
+    /// <summary>
+    /// Gets the names of the permissions, any of which lets a caller call the agent, when <see cref="Callers"/> is
+    /// <see cref="Tooling.AIToolCallers.Permissions"/>.
+    /// </summary>
+    public IList<string> Permissions { get; } = [];
+
+    /// <summary>
     /// Adds tools to the agent, in the order given. Blank names and names the agent already has are skipped.
     /// </summary>
     /// <param name="toolNames">The names of the tools.</param>

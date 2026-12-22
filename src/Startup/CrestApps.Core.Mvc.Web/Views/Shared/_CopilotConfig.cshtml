@@ -10,6 +10,8 @@
       - CopilotModel (string)
       - CopilotReasoningEffort (enum)
       - CopilotIsAllowAll (bool)
+      - CopilotShowAllowAll (bool, default true): false on chat interaction pages, whose user may not approve every
+        permission request of a session; only an AI profile can
       - CopilotAvailableModels (List<SelectListItem>)
 *@
 
@@ -24,6 +26,7 @@
     var copilotModel = ViewData["CopilotModel"] as string ?? "";
     var copilotReasoningEffort = (CrestApps.Core.AI.Copilot.Models.CopilotReasoningEffort)(ViewData["CopilotReasoningEffort"] ?? CrestApps.Core.AI.Copilot.Models.CopilotReasoningEffort.None);
     var isAllowAll = (bool)(ViewData["CopilotIsAllowAll"] ?? false);
+    var showAllowAll = (bool)(ViewData["CopilotShowAllowAll"] ?? true);
     var copilotModels = ViewData["CopilotModels"] as List<Microsoft.AspNetCore.Mvc.Rendering.SelectListItem> ?? [];
     var orchestratorName = CrestApps.Core.AI.Copilot.Services.CopilotOrchestrator.OrchestratorName;
 }
@@ -104,14 +107,17 @@
                     <div class="form-text">Select the reasoning effort level for the Copilot model.</div>
                 </div>
 
-                <div class="mb-3 @(isAuth ? "" : "d-none")" id="@(prefix)-copilot-flags-group">
-                    <div class="form-check">
-                        <input type="checkbox" name="CopilotIsAllowAll" value="true" class="form-check-input"
-                               id="@(prefix)-CopilotIsAllowAll" @(isAllowAll ? "checked" : "") />
-                        <label for="@(prefix)-CopilotIsAllowAll" class="form-check-label">Allow all tool executions</label>
+                @if (showAllowAll)
+                {
+                    <div class="mb-3 @(isAuth ? "" : "d-none")" id="@(prefix)-copilot-flags-group">
+                        <div class="form-check">
+                            <input type="checkbox" name="CopilotIsAllowAll" value="true" class="form-check-input"
+                                   id="@(prefix)-CopilotIsAllowAll" @(isAllowAll ? "checked" : "") />
+                            <label for="@(prefix)-CopilotIsAllowAll" class="form-check-label">Allow all tool executions</label>
+                        </div>
+                        <div class="form-text">When checked, the Copilot CLI runs with the --allow-all flag.</div>
                     </div>
-                    <div class="form-text">When checked, the Copilot CLI runs with the --allow-all flag.</div>
-                </div>
+                }
             }
             else if (isApiKey)
             {
@@ -134,14 +140,17 @@
                     <div class="form-text">Select the reasoning effort level for the Copilot model.</div>
                 </div>
 
-                <div class="mb-3">
-                    <div class="form-check">
-                        <input type="checkbox" name="CopilotIsAllowAll" value="true" class="form-check-input"
-                               id="@(prefix)-CopilotIsAllowAll" @(isAllowAll ? "checked" : "") />
-                        <label for="@(prefix)-CopilotIsAllowAll" class="form-check-label">Allow all tool executions</label>
+                @if (showAllowAll)
+                {
+                    <div class="mb-3">
+                        <div class="form-check">
+                            <input type="checkbox" name="CopilotIsAllowAll" value="true" class="form-check-input"
+                                   id="@(prefix)-CopilotIsAllowAll" @(isAllowAll ? "checked" : "") />
+                            <label for="@(prefix)-CopilotIsAllowAll" class="form-check-label">Allow all tool executions</label>
+                        </div>
+                        <div class="form-text">When checked, the Copilot CLI runs with the --allow-all flag.</div>
                     </div>
-                    <div class="form-text">When checked, the Copilot CLI runs with the --allow-all flag.</div>
-                </div>
+                }
             }
         </div>
     </div>

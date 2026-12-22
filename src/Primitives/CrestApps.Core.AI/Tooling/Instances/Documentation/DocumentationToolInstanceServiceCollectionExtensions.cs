@@ -58,6 +58,13 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
                 "Searches a documentation site by crawling its sitemap.xml (for example a public Docusaurus site).");
             entry.Category = new LocalizedString(DocumentationToolConstants.Category, DocumentationToolConstants.Category);
 
+            // Documentation search reads public pages, so a person may open it to anyone.
+            entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.Read,
+                AllowsAnyone = true,
+            };
+
             configure?.Invoke(entry);
         });
 
@@ -88,6 +95,13 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
                 "indexes are both understood, and which one a site publishes is detected, so there is no format to choose.");
             entry.Category = new LocalizedString(DocumentationToolConstants.Category, DocumentationToolConstants.Category);
 
+            // Documentation search reads public pages, so a person may open it to anyone.
+            entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.Read,
+                AllowsAnyone = true,
+            };
+
             configure?.Invoke(entry);
         });
 
@@ -116,6 +130,13 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
                 DocumentationToolConstants.AlgoliaSourceName,
                 "Searches a documentation site through the hosted Algolia DocSearch query API.");
             entry.Category = new LocalizedString(DocumentationToolConstants.Category, DocumentationToolConstants.Category);
+
+            // Documentation search reads public pages, so a person may open it to anyone.
+            entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.Read,
+                AllowsAnyone = true,
+            };
 
             configure?.Invoke(entry);
         });
@@ -146,6 +167,13 @@ public static class DocumentationToolInstanceServiceCollectionExtensions
                 DocumentationToolConstants.WebsiteSearchSourceName,
                 "Searches a site through its own search API (defaults to the WordPress REST search endpoint) instead of crawling it.");
             entry.Category = new LocalizedString(DocumentationToolConstants.Category, DocumentationToolConstants.Category);
+
+            // Documentation search reads public pages, so a person may open it to anyone.
+            entry.Access = new AIToolInstanceSourceAccess
+            {
+                MinimumKind = AIToolKind.Read,
+                AllowsAnyone = true,
+            };
 
             configure?.Invoke(entry);
         });

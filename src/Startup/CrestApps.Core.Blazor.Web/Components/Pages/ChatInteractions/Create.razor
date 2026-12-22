@@ -4,6 +4,7 @@
 @using CrestApps.Core.AI.A2A.Models
 @using CrestApps.Core.AI.Chat
 @using CrestApps.Core.AI.Claude.Models
+@using CrestApps.Core.AI.Connections
 @using CrestApps.Core.AI.Claude.Services
 @using CrestApps.Core.AI.Copilot.Models
 @using CrestApps.Core.AI.Copilot.Services
@@ -16,8 +17,10 @@
 @using CrestApps.Core.AI.Tooling
 @using CrestApps.Core.Blazor.Web.ViewModels
 @using CrestApps.Core.Infrastructure.Indexing
+@using CrestApps.Core.Security
 @using CrestApps.Core.Services
 @using CrestApps.Core.Templates.Services
+@using Microsoft.Extensions.Logging
 @using Microsoft.Extensions.Options
 @inject IOptions<ChatDocumentsOptions> ChatDocumentOptions
 @inject ICatalogManager<ChatInteraction> InteractionManager
@@ -35,12 +38,16 @@
 @inject IOptions<OrchestratorOptions> OrchestratorOptionsAccessor
 @inject IOptions<AIToolDefinitionOptions> ToolOptionsAccessor
 @inject IAIToolAccessEvaluator ToolAccessEvaluator
+@inject IEnumerable<IAIConnectionSelectionFilter> ConnectionFilters
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject IOptionsSnapshot<ClaudeOptions> ClaudeOptionsAccessor
 @inject ClaudeClientService ClaudeClientService
 @inject IOptionsMonitor<CopilotOptions> CopilotOptionsAccessor
 @inject ISearchIndexProfileStore IndexProfileStore
 @inject IAIDeploymentManager DeploymentManager
+@inject IServiceProvider Services
+@inject IUserAccessor UserAccessor
+@inject ILogger<Create> Logger
 
 <PageTitle>New Chat Interaction - Blazor AI Integration Sample</PageTitle>
 
@@ -560,23 +567,37 @@
             .Select(o => new SelectOption(o.Value.Title ?? o.Key, o.Key))
             .ToList();
 
+        // Only the connections, tool instances and agents the user may pick are listed, by the rules the save applies. A
+        // circuit has no HTTP request, so the checks run in a scope of the signed-in user.
+        var pickerUser = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        List<A2AConnection> connections;
+        List<McpConnection> mcpConnections;
+        List<AIToolInstance> toolInstances;
+        List<AIProfile> agentProfiles;
+
+        using (UserAccessor.BeginScope(pickerUser))
+        {
+            connections = await PickableAIToolSources.GetConnectionsAsync(Services, await A2AConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.A2A);
+            mcpConnections = await PickableAIToolSources.GetConnectionsAsync(Services, await McpConnectionCatalog.GetAllAsync(), AIConnectionSelectionTypes.Mcp);
+            toolInstances = await PickableAIToolSources.GetToolInstancesAsync(Services, await ToolInstanceCatalog.GetAllAsync());
+            agentProfiles = await PickableAIToolSources.GetAgentsAsync(Services, await ProfileManager.GetAsync(AIProfileType.Agent));
+        }
+
         // A2A Connections
-        var connections = await A2AConnectionCatalog.GetAllAsync();
         _model.AvailableA2AConnections = connections
             .OrderBy(c => c.DisplayText, StringComparer.OrdinalIgnoreCase)
             .Select(c => new A2AConnectionSelectionItem { ItemId = c.ItemId, DisplayText = c.DisplayText, Endpoint = c.Endpoint })
             .ToList();
 
         // MCP Connections
-        var mcpConnections = await McpConnectionCatalog.GetAllAsync();
         _model.AvailableMcpConnections = mcpConnections
             .OrderBy(c => c.DisplayText, StringComparer.OrdinalIgnoreCase)
             .Select(c => new McpConnectionSelectionItem { ItemId = c.ItemId, DisplayText = c.DisplayText, Source = c.Source })
             .ToList();
 
         // AI Tools
-        // Only list tools the current user is authorized to select. The default IAIToolAccessEvaluator
-        // permits everything; replace it to enforce a real per-user tool permission model.
+        // Only list tools the current user may select: the default IAIToolAccessEvaluator asks the access gate,
+        // so a tool the user may not call is never listed or saved.
         var currentUser = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         var authorizedTools = await SelectableToolAccessFilter.GetAuthorizedSelectableToolsAsync(ToolOptionsAccessor.Value, ToolAccessEvaluator, currentUser);
         _model.AvailableTools = authorizedTools
@@ -591,7 +612,6 @@
             .ToList();
 
         // AI Tool Instances
-        var toolInstances = await ToolInstanceCatalog.GetAllAsync();
         var selectedToolInstanceNames = new HashSet<string>(_model.SelectedToolInstanceNames ?? [], StringComparer.OrdinalIgnoreCase);
         _model.AvailableToolInstances = toolInstances
             .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
@@ -606,9 +626,7 @@
             .ToList();
 
         // AI Agents
-        var agentProfiles = await ProfileManager.GetAsync(AIProfileType.Agent);
         _model.AvailableAgents = agentProfiles
-            .Where(p => p.IsUserSelectableAgent())
             .OrderBy(p => p.DisplayText ?? p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(p => new AgentSelectionItem { Name = p.Name, DisplayText = p.DisplayText ?? p.Name })
             .ToList();
@@ -720,19 +738,51 @@
         interaction.PresencePenalty = _model.PresencePenalty;
         interaction.MaxTokens = _model.MaxTokens;
         interaction.PastMessagesCount = _model.PastMessagesCount;
-        interaction.A2AConnectionIds = _model.AvailableA2AConnections.Where(c => c.IsSelected).Select(c => c.ItemId).ToList();
-        interaction.McpConnectionIds = _model.AvailableMcpConnections.Where(c => c.IsSelected).Select(c => c.ItemId).ToList();
-        interaction.ToolNames = _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name).ToList();
         _model.SelectedToolInstanceNames = _model.AvailableToolInstances.Where(i => i.IsSelected).Select(i => i.Name).ToArray();
-        interaction.AgentNames = _model.AvailableAgents.Where(a => a.IsSelected).Select(a => a.Name).ToList();
+        var agentProfiles = await ProfileManager.GetAsync(AIProfileType.Agent);
+
+        // A new interaction has nothing saved, so the shared picker rule keeps only what the user may pick. The chat page
+        // saves later changes through the hub, by the same rule. A circuit event has no HTTP request, so every picker
+        // check runs in a scope of the signed-in user: the connection filters and the access gate read the caller from
+        // IUserAccessor, and outside the scope they would see a visitor and drop what the user ticked.
+        string[] toolInstanceNames;
+
+        using (UserAccessor.BeginScope(authState.User))
+        {
+            interaction.A2AConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+                ConnectionFilters,
+                AIConnectionSelectionTypes.A2A,
+                savedConnectionIds: null,
+                _model.AvailableA2AConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
+            interaction.McpConnectionIds = [.. await AIToolPickerSelection.ApplyConnectionIdsAsync(
+                ConnectionFilters,
+                AIConnectionSelectionTypes.Mcp,
+                savedConnectionIds: null,
+                _model.AvailableMcpConnections.Where(c => c.IsSelected).Select(c => c.ItemId))];
+            interaction.ToolNames = [.. await AIToolPickerSelection.ApplyToolNamesAsync(
+                ToolOptionsAccessor.Value,
+                ToolAccessEvaluator,
+                authState.User,
+                savedToolNames: null,
+                _model.AvailableTools.Where(t => t.IsSelected).Select(t => t.Name),
+                Logger)];
+            interaction.AgentNames = [.. await AIToolPickerSelection.ApplyAgentNamesAsync(
+                Services,
+                agentProfiles,
+                savedAgentNames: null,
+                _model.AvailableAgents.Where(a => a.IsSelected).Select(a => a.Name))];
+            toolInstanceNames = await AIToolPickerSelection.ApplyToolInstanceNamesAsync(
+                Services,
+                await ToolInstanceCatalog.GetAllAsync(),
+                savedNames: null,
+                _model.SelectedToolInstanceNames);
+        }
+
         interaction.CreatedUtc = DateTime.UtcNow;
 
         interaction.Alter<AIToolInstanceMetadata>(metadata =>
         {
-            metadata.ToolInstanceNames = _model.SelectedToolInstanceNames
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            metadata.ToolInstanceNames = toolInstanceNames;
         });
 
         interaction.Alter<AIDeploymentParametersMetadata>(metadata =>

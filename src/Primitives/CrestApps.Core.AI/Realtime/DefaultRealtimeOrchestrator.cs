@@ -496,8 +496,8 @@ public sealed class DefaultRealtimeOrchestrator : IRealtimeOrchestrator
         }
 
         // Realtime configures its tools once, at session open, and every one of them sits in the model's context
-        // for every response of the conversation. The profile is the authorization boundary, as with AI Sessions,
-        // so no per-user gate is applied.
+        // for every response of the conversation. The registry and the materializer offer only the tools the caller
+        // who opened the session may use, for a profile as for a chat interaction, and each call is checked again.
         var entries = await _toolRegistry.GetAllAsync(context.CompletionContext, cancellationToken);
 
         if (entries.Count == 0)
@@ -533,6 +533,9 @@ public sealed class DefaultRealtimeOrchestrator : IRealtimeOrchestrator
 
         var result = await _toolMaterializer.MaterializeAsync(entries, options, cancellationToken);
 
+        // Tools that describe other tools to the model (findToolsForTask) name only these.
+        context.CompletionContext.SetOfferedToolEntries(entries, result.Tools);
+
         return result.Tools;
     }
 
@@ -556,6 +559,9 @@ public sealed class DefaultRealtimeOrchestrator : IRealtimeOrchestrator
         }
 
         invocation.CompletionContext = context.CompletionContext;
+
+        // The tools of a voice session run for as long as it lasts, so the session's scope names their path.
+        invocation.Items[AIToolCallPath.ItemKey] = AIToolCallPath.Voice;
         invocation.DataSourceId = context.CompletionContext?.DataSourceId;
 
         return true;

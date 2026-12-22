@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.Deployments;
@@ -246,7 +245,7 @@ internal sealed class AIDeploymentCatalogHandler : CatalogEntryHandlerBase<AIDep
         AIPropertiesMergeHelper.Merge(currentJson, properties);
         AIPropertiesMergeHelper.MergeNamedEntries(currentJson, existingPropertiesSnapshot);
 
-        deployment.Properties = JsonSerializer.Deserialize<Dictionary<string, object>>(currentJson, ExtensibleEntityExtensions.JsonSerializerOptions) ?? [];
+        deployment.Properties = AIPropertiesMergeHelper.ToDictionary(currentJson);
     }
 
     private bool HasContainedConnection(string clientName)

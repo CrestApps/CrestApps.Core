@@ -412,6 +412,9 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
 
         if (SupportFunctionInvocation(context, deployment.ModelName))
         {
+            // On top of the function invocation: a call that waits for an approval is checked before a person is
+            // asked, so nobody approves a call the access gate would refuse.
+            builder.UseToolApprovalAccessCheck();
             builder.UseFunctionInvocation(LoggerFactory, ConfigureFunctionInvocation);
             builder.UseTurnSteering();
         }

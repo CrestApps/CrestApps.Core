@@ -95,6 +95,14 @@ public sealed class AGUIRunEventWriter
     public Func<string, CancellationToken, ValueTask<string>> ToolDisplayTextResolver { get; set; }
 
     /// <summary>
+    /// Gets or sets what tells whether a tool the client declared was offered to the model as the client's. A client may
+    /// declare a name that a tool of the application has: the application's tool is offered then, and a call to it must
+    /// not wait for the client, whose text would be taken for the tool's result. Without it, every declared tool counts
+    /// as the client's. Set it before the run writes its first tool call.
+    /// </summary>
+    public Func<string, bool> IsClientToolOffered { get; set; }
+
+    /// <summary>
     /// Gets the run id.
     /// </summary>
     public string RunId { get; }
@@ -405,12 +413,12 @@ public sealed class AGUIRunEventWriter
 
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
             case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent approvalCall && ToolApprovalRequests.NeedsNoApproval(approval):
-                await WriteCallThatNeedsNoApprovalAsync(approvalCall, messageId, cancellationToken);
+                await WriteCallThatNeedsNoApprovalAsync(approvalCall, ToolApprovalRequests.IsRefused(approval), messageId, cancellationToken);
                 break;
 
             case ToolApprovalRequestContent approval when approval.ToolCall is FunctionCallContent approvalCall:
                 await WriteApprovalRequestAsync(
-                    approval.RequestId,
+                    approval,
                     approvalCall,
                     GetAdditionalProperty<FunctionCallContent>(approval, AgentToolApprovalProperties.AgentCall),
                     GetAdditionalProperty<ChatTurnAgentRun>(approval, AgentToolApprovalProperties.AgentRun),
@@ -513,11 +521,16 @@ public sealed class AGUIRunEventWriter
             return;
         }
 
-        var status = _clientToolNames.Contains(call.Name)
+        var status = IsCallToClientTool(call)
             ? ChatTurnToolCallStatus.AwaitingClient
             : ChatTurnToolCallStatus.Requested;
 
         await StartToolCallAsync(call, messageId, status, approvalRequestId: null, cancellationToken);
+    }
+
+    private bool IsCallToClientTool(FunctionCallContent call)
+    {
+        return _clientToolNames.Contains(call.Name) && IsClientToolOffered?.Invoke(call.Name) != false;
     }
 
     /// <summary>
@@ -527,17 +540,22 @@ public sealed class AGUIRunEventWriter
     /// never takes it for an interrupt to answer.
     /// </summary>
     /// <param name="call">The tool call.</param>
+    /// <param name="refused">Whether the access gate refused the call before anyone was asked: it stays refused when
+    /// the run resumes, instead of being approved as a call that only waited for its round.</param>
     /// <param name="messageId">The id of the assistant message.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the events are written.</returns>
-    private async ValueTask WriteCallThatNeedsNoApprovalAsync(FunctionCallContent call, string messageId, CancellationToken cancellationToken)
+    private async ValueTask WriteCallThatNeedsNoApprovalAsync(FunctionCallContent call, bool refused, string messageId, CancellationToken cancellationToken)
     {
         if (!_toolCallsById.TryGetValue(call.CallId, out var record))
         {
             record = await StartToolCallAsync(call, messageId, ChatTurnToolCallStatus.Requested, approvalRequestId: null, cancellationToken);
         }
 
+        // A call that came as an approval request runs on the server, whatever tools the client declared.
+        record.Status = ChatTurnToolCallStatus.Requested;
         record.NeedsNoApproval = true;
+        record.Refused = refused;
     }
 
     /// <summary>
@@ -545,7 +563,7 @@ public sealed class AGUIRunEventWriter
     /// assistant delegated to made the call, the assistant's call to the agent waits too, the agent's paused run is
     /// kept for the resume, and the interrupt names the agent.
     /// </summary>
-    /// <param name="requestId">The id of the approval request, which becomes the id of the interrupt.</param>
+    /// <param name="request">The approval request, whose id becomes the id of the interrupt.</param>
     /// <param name="call">The tool call that waits.</param>
     /// <param name="agentCall">The assistant's call to the agent that made the tool call, or <see langword="null"/> when the assistant made it.</param>
     /// <param name="agentRun">The agent's paused run, or <see langword="null"/>.</param>
@@ -553,13 +571,15 @@ public sealed class AGUIRunEventWriter
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the events are written.</returns>
     private async ValueTask WriteApprovalRequestAsync(
-        string requestId,
+        ToolApprovalRequestContent request,
         FunctionCallContent call,
         FunctionCallContent agentCall,
         ChatTurnAgentRun agentRun,
         string messageId,
         CancellationToken cancellationToken)
     {
+        var requestId = request.RequestId;
+
         if (string.IsNullOrEmpty(agentCall?.CallId))
         {
             agentCall = null;
@@ -606,6 +626,14 @@ public sealed class AGUIRunEventWriter
         record.AgentName = agentCall?.Name;
         record.AgentDisplayText = agentDisplayText;
         record.AgentCallId = agentCall?.CallId;
+        ToolApprovalRequests.CopyTool(request, record);
+
+        // A call to a tool the client declared waits here only because of the other calls of its round. It is kept as the
+        // client's, so the answer is never recorded for, or given to, a tool of the application with the same name.
+        if (record.ToolType is null && agentCall is null && IsCallToClientTool(call))
+        {
+            record.ToolType = AIToolAccessSubjectType.ClientTool;
+        }
 
         var metadata = new Dictionary<string, object>
         {

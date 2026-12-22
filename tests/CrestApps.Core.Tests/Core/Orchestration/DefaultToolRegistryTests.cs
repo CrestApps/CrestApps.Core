@@ -1,9 +1,13 @@
+using System.Security.Claims;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Speech;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Tests.Tooling;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -306,17 +310,108 @@ public sealed class DefaultToolRegistryTests
         Assert.Null(provider.Context);
     }
 
+    [Fact]
+    public async Task GetAllAsync_LeavesOutAnEntryWithoutAnAccessSubject()
+    {
+        var bare = CreateEntry("bare", "bare");
+        bare.AccessSubject = null;
+        var registry = CreateRegistry([new RecordingToolRegistryProvider([bare, CreateEntry("open", "open")])]);
+
+        var result = await registry.GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["open"], result.Select(entry => entry.Id));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("Visitor", false)]
+    [InlineData("Editor", true)]
+    public async Task GetAllAsync_AndSearch_ReturnOnlyTheEntriesTheGateOffersToTheCaller(string role, bool offered)
+    {
+        var guarded = CreateEntry("guarded", "send email");
+        guarded.AccessSubject = TestAccessSubjects.ForRole("send email", "Editor");
+        var user = role is null
+            ? null
+            : new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.Role, role)],
+                role == "Visitor" ? null : "test"));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAuthorizationCore();
+        using var provider = services.BuildServiceProvider();
+        var gate = new DefaultAIToolAccessGate(provider, NullLogger<DefaultAIToolAccessGate>.Instance);
+
+        var registry = CreateRegistry(
+            [new RecordingToolRegistryProvider([guarded, CreateEntry("open", "open")])],
+            gate: gate,
+            user: user);
+
+        var all = await registry.GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+        var search = await registry.SearchAsync("send email", 5, new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(offered, all.Any(entry => entry.Id == "guarded"));
+        Assert.Equal(offered, search.Any(entry => entry.Id == "guarded"));
+        Assert.Contains(all, entry => entry.Id == "open");
+    }
+
+    [Fact]
+    public async Task GetAllAsync_DoesNotAddADependencyTheCallerMayNotUse()
+    {
+        var definitionServices = new ServiceCollection();
+        definitionServices.AddCoreAITool<DependencyTestTool>("parent").AnonymousSafe().WithDependency("child");
+        using var definitionProvider = definitionServices.BuildServiceProvider();
+        var options = definitionProvider.GetRequiredService<IOptions<AIToolDefinitionOptions>>().Value;
+        var child = CreateEntry("child", "child");
+        child.AccessSubject = TestAccessSubjects.ForRole("child", "Editor");
+        var registry = CreateRegistry([new RecordingToolRegistryProvider([CreateEntry("parent", "parent"), child])], options);
+
+        var result = await registry.GetAllAsync(new AICompletionContext(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["parent"], result.Select(entry => entry.Id));
+    }
+
     private static DefaultToolRegistry CreateRegistry(
         IToolRegistryProvider[] providers,
         AIToolDefinitionOptions options = null,
         ITextTokenizer tokenizer = null,
-        ILogger<DefaultToolRegistry> logger = null)
+        ILogger<DefaultToolRegistry> logger = null,
+        IAIToolAccessGate gate = null,
+        ClaimsPrincipal user = null)
     {
         return new DefaultToolRegistry(
             providers,
             Options.Create(options ?? new AIToolDefinitionOptions()),
             tokenizer ?? new LuceneTextTokenizer(),
-            logger ?? NullLogger<DefaultToolRegistry>.Instance);
+            gate ?? TestAccessSubjects.Gate(),
+            logger ?? NullLogger<DefaultToolRegistry>.Instance,
+            TestAccessSubjects.Caller(user));
+    }
+
+    /// <summary>
+    /// Verifies that a tool left out for its name is logged once, not on every request that lists it, and that another
+    /// problem of the same tool is still logged.
+    /// </summary>
+    [Fact]
+    public void ANameProblem_IsLoggedOncePerTool()
+    {
+        // Arrange
+        var entry = new ToolRegistryEntry
+        {
+            Name = $"collides_{Guid.NewGuid():N}",
+            SourceId = "connection-1",
+            AccessSubject = TestAccessSubjects.Open("collides"),
+        };
+
+        // Act
+        var first = DefaultToolRegistry.ShouldWarn("remote", entry);
+        var again = DefaultToolRegistry.ShouldWarn("remote", entry);
+        var other = DefaultToolRegistry.ShouldWarn("application", entry);
+
+        // Assert
+        Assert.True(first);
+        Assert.False(again);
+        Assert.True(other);
     }
 
     private static ToolRegistryEntry CreateEntry(
@@ -331,6 +426,7 @@ public sealed class DefaultToolRegistryTests
             Name = name,
             Description = description,
             Source = source,
+            AccessSubject = TestAccessSubjects.Open(name),
         };
     }
 
@@ -358,6 +454,14 @@ public sealed class DefaultToolRegistryTests
 
             return _tokenize(text);
         }
+    }
+
+    private sealed class DependencyTestTool : AIFunction
+    {
+        public override string Name => "parent";
+
+        protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+            => ValueTask.FromResult<object>("ran");
     }
 
     private sealed class RecordingToolRegistryProvider : IToolRegistryProvider

@@ -42,6 +42,28 @@ public sealed class InMemoryMcpCapabilityEmbeddingCacheTests
         });
     }
 
+    /// <summary>
+    /// Verifies that a tool that is no longer offered, such as one whose acceptance was revoked, is not resolved from the
+    /// embeddings made while it was: changed capabilities are embedded again without the cache being invalidated.
+    /// </summary>
+    [Fact]
+    public async Task GetOrCreateEmbeddingsAsync_CapabilitiesThatChanged_AreEmbeddedAgain()
+    {
+        var generator = new FakeEmbeddingGenerator(new float[] { 1f, 2f });
+
+        await _cache.GetOrCreateEmbeddingsAsync(
+            [CreateCapabilities("conn1", "Server A", tools: [new McpServerCapability { Name = "delete_records", Description = "Deletes." }, new McpServerCapability { Name = "list_records", Description = "Lists." }])],
+            generator,
+            TestContext.Current.CancellationToken);
+
+        var result = await _cache.GetOrCreateEmbeddingsAsync(
+            [CreateCapabilities("conn1", "Server A", tools: [new McpServerCapability { Name = "list_records", Description = "Lists." }])],
+            generator,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["list_records"], result.Select(entry => entry.CapabilityName));
+    }
+
     [Fact]
     public async Task GetOrCreateEmbeddingsAsync_CachesResults_OnSecondCall()
     {

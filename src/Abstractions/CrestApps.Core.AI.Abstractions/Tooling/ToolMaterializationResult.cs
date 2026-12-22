@@ -14,8 +14,9 @@ public sealed class ToolMaterializationResult
     public IReadOnlyList<AITool> Tools { get; init; } = [];
 
     /// <summary>
-    /// Gets the names of listable tools that were excluded because the caller was not authorized to use
-    /// them. Empty when <see cref="ToolMaterializationOptions.EnforceListableAccess"/> is disabled.
+    /// Gets an empty list. The tools the caller may not use are left out without a trace, by the registry and the
+    /// materializer, so nothing reports their names.
     /// </summary>
+    [Obsolete("The tools a caller may not use are left out without a trace. This list is always empty.")]
     public IReadOnlyList<string> DeniedToolNames { get; init; } = [];
 }

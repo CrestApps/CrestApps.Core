@@ -1,0 +1,218 @@
+@page "/mcp/connections/tools/{Id}"
+@attribute [Authorize(Policy = "Admin")]
+@using CrestApps.Core.AI.Mcp
+@using CrestApps.Core.AI.Mcp.Models
+@using CrestApps.Core.AI.Mcp.Services
+@using CrestApps.Core.AI.Tooling
+@using CrestApps.Core.Services
+@using CrestApps.Core.Startup.Shared.Services
+@inject ISourceCatalogManager<McpConnection> Catalog
+@inject IMcpServerMetadataCacheProvider MetadataProvider
+@inject IMcpToolPinService PinService
+@inject IStoreCommitter StoreCommitter
+
+<PageTitle>MCP Host Tools</PageTitle>
+
+@if (_notFound)
+{
+    <div class="alert alert-warning">Connection not found.</div>
+}
+else if (_review == null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2><i class="fa-solid fa-screwdriver-wrench"></i> Tools of '@_displayText'</h2>
+        <div>
+            <a href="/mcp/connections/edit/@Id" class="btn btn-outline-primary"><i class="fa-solid fa-pencil"></i> Edit connection</a>
+            <a href="/mcp/connections" class="btn btn-outline-secondary">Back</a>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_message))
+    {
+        <div class="alert @(_messageIsError ? "alert-danger" : "alert-success")">@_message</div>
+    }
+
+    @if (_review.TooManyTools)
+    {
+        <div class="alert alert-danger">The server lists more than @DefaultMcpToolPinService.MaxToolsPerListing tools, so none of its tools is offered to the AI, accepted or not. Ask its owner to expose fewer tools.</div>
+    }
+
+    @if (!_review.IsHealthy)
+    {
+        <div class="alert alert-warning">The server did not answer, so its tools could not be listed. Tools already accepted stay accepted and show as Unknown: you can revoke them, and accepting them changes nothing until the server answers. Try again later.</div>
+    }
+    else if (_review.PendingCount > 0)
+    {
+        <div class="alert alert-info">@_review.PendingCount tool(s) wait for your review. A tool is offered to the AI only after you accept it, and again after each change the server makes to it.</div>
+    }
+
+    @if (_review.Items.Count == 0)
+    {
+        <div class="alert alert-secondary">The server lists no tools, and none was accepted before.</div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-striped table-hover align-middle">
+                <thead class="table-dark">
+                    <tr>
+                        <th style="width: 40px;"></th>
+                        <th>Tool</th>
+                        <th style="width: 220px;">State</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in _review.Items)
+                    {
+                        var change = item.Change;
+                        var selection = item.Selection;
+                        var id = "tool-" + item.Name;
+                        <tr>
+                            <td><input class="form-check-input" type="checkbox" id="@id" checked="@_selected.Contains(selection)" @onchange="e => Toggle(selection, e)" /></td>
+                            <td>
+                                <label for="@id"><code>@change.Name</code></label>
+                                @* What is shown is what the model reads: the text without hidden characters, cut where the model's copy is cut. *@
+                                @if (!string.IsNullOrEmpty(change.Tool?.Description))
+                                {
+                                    var cleanDescription = RemoteToolText.Sanitize(change.Tool.Description);
+                                    <div class="small text-muted">@RemoteToolText.Limit(change.Tool.Description)</div>
+                                    if (cleanDescription.Length > RemoteToolText.MaxDescriptionLength)
+                                    {
+                                        <div class="small text-warning">The model reads only the first @RemoteToolText.MaxDescriptionLength of the description's @cleanDescription.Length characters.</div>
+                                    }
+                                }
+                                @if (change.Tool?.InputSchema is { } schema)
+                                {
+                                    <details class="small">
+                                        <summary>Full input schema</summary>
+                                        <pre class="mb-0">@RemoteToolText.SanitizeSchema(schema).ToString()</pre>
+                                    </details>
+                                }
+                            </td>
+                            <td>
+                                @if (item.IsUnknown)
+                                {
+                                    <span class="badge bg-light text-dark border" title="Accepted before; the server did not answer, so whether it still lists this tool is not known. Revoke stops offering it; accepting it changes nothing.">Unknown</span>
+                                }
+                                else
+                                {
+                                    switch (change.State)
+                                    {
+                                        case McpToolPinState.New:
+                                            <span class="badge bg-info text-dark" title="Never accepted: not offered until it is accepted.">New</span>
+                                            break;
+                                        case McpToolPinState.Changed:
+                                            <span class="badge bg-warning text-dark" title="Its description or input changed since it was accepted: not offered until it is accepted again.">Changed</span>
+                                            break;
+                                        case McpToolPinState.Removed:
+                                            <span class="badge bg-secondary" title="Accepted before, no longer listed by the server. Accept to forget it.">Removed</span>
+                                            break;
+                                        default:
+                                            <span class="badge bg-success" title="Listed as it was accepted: offered to the AI.">Accepted</span>
+                                            break;
+                                    }
+                                }
+                                @switch (item.NotOffered)
+                                {
+                                    case McpToolNotOfferedReason.HiddenSchemaText:
+                                        <span class="badge bg-danger" title="A name, value or pattern in its input schema has characters a person cannot see, so it is never offered, even when accepted.">Will not be offered</span>
+                                        break;
+                                    case McpToolNotOfferedReason.TooManyTools:
+                                        <span class="badge bg-danger" title="The server lists too many tools, so none of them is offered, even when accepted.">Will not be offered</span>
+                                        break;
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <button type="button" class="btn btn-success" @onclick="AcceptAsync"><i class="fa-solid fa-check"></i> Accept selected</button>
+        <button type="button" class="btn btn-outline-danger" @onclick="RevokeAsync"><i class="fa-solid fa-ban"></i> Revoke selected</button>
+    }
+}
+
+@code {
+    [Parameter]
+    public string Id { get; set; }
+
+    private readonly HashSet<string> _selected = new(StringComparer.Ordinal);
+    private McpToolReview _review;
+    private string _displayText;
+    private bool _notFound;
+    private string _message;
+    private bool _messageIsError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var connection = await Catalog.FindByIdAsync(Id);
+
+        if (connection == null)
+        {
+            _notFound = true;
+
+            return;
+        }
+
+        _displayText = connection.DisplayText;
+        // The administrator reviews what the server lists now, not what was cached before.
+        await MetadataProvider.InvalidateAsync(connection.ItemId);
+        _review = PinService.GetReview(connection, await MetadataProvider.GetCapabilitiesAsync(connection));
+        _selected.Clear();
+    }
+
+    private void Toggle(string selection, ChangeEventArgs e)
+    {
+        if (e.Value is true)
+        {
+            _selected.Add(selection);
+        }
+        else
+        {
+            _selected.Remove(selection);
+        }
+    }
+
+    private Task AcceptAsync()
+        => DecideAsync(accept: true);
+
+    private Task RevokeAsync()
+        => DecideAsync(accept: false);
+
+    private async Task DecideAsync(bool accept)
+    {
+        var connection = await Catalog.FindByIdAsync(Id);
+
+        if (connection == null)
+        {
+            _notFound = true;
+
+            return;
+        }
+
+        var (message, isError) = accept
+            ? McpToolReviewMessages.Accepted(await PinService.AcceptReviewedAsync(connection, await MetadataProvider.GetCapabilitiesAsync(connection), _selected))
+            : McpToolReviewMessages.Revoked(await PinService.RevokeReviewedAsync(connection, _selected));
+
+        _message = message;
+        _messageIsError = isError;
+
+        if (isError)
+        {
+            return;
+        }
+
+        await StoreCommitter.CommitAsync();
+
+        await LoadAsync();
+    }
+}

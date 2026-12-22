@@ -87,7 +87,13 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
         }
 
         var rawPath = variables.TryGetValue("path", out var pathValue) ? pathValue : string.Empty;
-        var remotePath = "/" + SanitizePath(rawPath);
+
+        // Every path is read under the connection's root folder: the path has no "." or ".." segments (SanitizePath
+        // refuses them), so it cannot climb out of the root.
+        if (!TryGetRemotePath(GetRootPath(metadata), rawPath, out var remotePath))
+        {
+            return CreateErrorResult(resource.Resource.Uri, $"The requested {TransportName} path is outside the folder this resource may read.");
+        }
         var maxBytes = ResolveMaxResourceBytes(metadata);
 
         using var stream = new MemoryStream();
@@ -175,6 +181,42 @@ public abstract class RemoteFileResourceHandlerBase<TMetadata> : McpResourceType
 
         return null;
     }
+
+    /// <summary>
+    /// Builds the remote path of a request under a root folder.
+    /// </summary>
+    /// <param name="rootPath">The root folder, or <see langword="null"/> or empty for the server's root.</param>
+    /// <param name="requestedPath">The path the request names, relative to the root.</param>
+    /// <param name="remotePath">The absolute remote path.</param>
+    /// <returns><see langword="false"/> when the root or the path climbs out of the root, or has invalid characters.</returns>
+    protected internal static bool TryGetRemotePath(string rootPath, string requestedPath, out string remotePath)
+    {
+        remotePath = null;
+
+        try
+        {
+            var root = SanitizePath(rootPath?.Trim().Trim('/', '\\'));
+            var path = SanitizePath(requestedPath);
+
+            remotePath = string.IsNullOrEmpty(root)
+                ? "/" + path
+                : string.IsNullOrEmpty(path) ? "/" + root : "/" + root + "/" + path;
+
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Gets the folder on the remote server that the resource reads under. <see langword="null"/> or empty is the
+    /// server's root.
+    /// </summary>
+    /// <param name="metadata">The connection metadata.</param>
+    /// <returns>The root folder.</returns>
+    protected virtual string GetRootPath(TMetadata metadata) => null;
 
     /// <summary>
     /// Performs additional metadata validation before attempting to download.

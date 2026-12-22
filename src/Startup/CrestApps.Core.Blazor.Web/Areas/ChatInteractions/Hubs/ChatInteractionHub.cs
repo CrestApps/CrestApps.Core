@@ -11,7 +11,10 @@ using Microsoft.AspNetCore.Authorization;
 
 namespace CrestApps.Core.Blazor.Web.Areas.ChatInteractions.Hubs;
 
-[Authorize]
+/// <summary>
+/// The hub of the chat interactions, which only administrators may use, as the pages that show them.
+/// </summary>
+[Authorize(Policy = "Admin")]
 public sealed class ChatInteractionHub : ChatInteractionHubBase
 {
     private readonly CitationReferenceCollector _citationCollector;
@@ -66,17 +69,19 @@ public sealed class ChatInteractionHub : ChatInteractionHubBase
     {
         await base.ApplyCoreSettingsAsync(services, interaction, settings);
 
-        var validToolInstanceNames = (await services.GetRequiredService<ISourceCatalog<AIToolInstance>>().GetAllAsync())
-            .Select(instance => instance.Name)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var saved = interaction.TryGet<AIToolInstanceMetadata>(out var savedMetadata) ? savedMetadata.ToolInstanceNames : null;
+
+        // The shared picker rule: an instance the user may not pick is neither added nor removed.
+        var toolInstanceNames = await AIToolPickerSelection.ApplyToolInstanceNamesAsync(
+            services,
+            await services.GetRequiredService<ISourceCatalog<AIToolInstance>>().GetAllAsync(),
+            saved,
+            JsonHelper.GetStringArray(settings, "toolInstanceNames"),
+            Context.ConnectionAborted);
 
         interaction.Alter<AIToolInstanceMetadata>(metadata =>
         {
-            metadata.ToolInstanceNames = (JsonHelper.GetStringArray(settings, "toolInstanceNames") ?? [])
-                .Where(name => !string.IsNullOrWhiteSpace(name) && validToolInstanceNames.Contains(name))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            metadata.ToolInstanceNames = toolInstanceNames;
         });
     }
 

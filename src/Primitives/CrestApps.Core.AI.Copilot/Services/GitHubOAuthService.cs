@@ -460,17 +460,15 @@ public sealed class GitHubOAuthService
             return [];
         }
 
+        string directory = null;
+
         try
         {
+            directory = CopilotOrchestrator.CreateSessionDirectory();
+
             // Use the Copilot SDK to list models. The SDK's CLI server handles
             // authentication and returns only models the user actually has access to.
-            var clientOptions = new CopilotClientOptions
-            {
-                GitHubToken = accessToken,
-                Logger = _logger,
-            };
-
-            await using var client = new CopilotClient(clientOptions);
+            await using var client = new CopilotClient(CreateModelListingClientOptions(accessToken, directory, _logger));
 
             var models = await client.ListModelsAsync(cancellationToken);
 
@@ -490,6 +488,35 @@ public sealed class GitHubOAuthService
 
             return [];
         }
+        finally
+        {
+            if (directory is not null)
+            {
+                CopilotOrchestrator.DeleteSessionDirectory(directory, _logger);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Creates the options of the Copilot client that lists the models a user may use. The client is kept from the host
+    /// as a session's is: it runs in the SDK's empty mode, with a private directory of its own as its base and working
+    /// directory, and signs in only with the user's token, never with the GitHub login of the account the site runs as.
+    /// </summary>
+    /// <param name="accessToken">The user's GitHub access token.</param>
+    /// <param name="directory">The empty directory of the runtime, from <see cref="CopilotOrchestrator.CreateSessionDirectory"/>.</param>
+    /// <param name="logger">The logger, or <see langword="null"/>.</param>
+    /// <returns>The client options.</returns>
+    internal static CopilotClientOptions CreateModelListingClientOptions(string accessToken, string directory, ILogger logger)
+    {
+        var clientOptions = new CopilotClientOptions
+        {
+            GitHubToken = accessToken,
+            Logger = logger,
+        };
+
+        CopilotOrchestrator.IsolateClientFromHost(clientOptions, directory);
+
+        return clientOptions;
     }
 
     private static bool IsLocalUrl(string url)

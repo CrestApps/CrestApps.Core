@@ -3,6 +3,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -341,6 +342,7 @@ public sealed class DefaultToolRegistryDependencyTests
             providers,
             Options.Create(options),
             new LuceneTextTokenizer(),
+            TestAccessSubjects.Gate(),
             logger ?? NullLogger<DefaultToolRegistry>.Instance);
     }
 
@@ -372,6 +374,7 @@ public sealed class DefaultToolRegistryDependencyTests
             Id = id ?? name,
             Name = name,
             Description = description,
+            AccessSubject = TestAccessSubjects.Open(name),
         };
     }
 

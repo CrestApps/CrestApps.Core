@@ -7,6 +7,7 @@ using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Templates.Models;
 using CrestApps.Core.Templates.Services;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -32,7 +33,7 @@ public sealed class DocumentOrchestrationHandlerTests
     private static AIToolDefinitionOptions CreateToolOptionsWithDocTools()
     {
         var options = new AIToolDefinitionOptions();
-        options.SetTool("read_document", new AIToolDefinitionEntry(typeof(object)) { Name = "read_document", Description = "Reads document content", Purpose = AIToolPurposes.DocumentProcessing, });
+        options.SetTool("read_document", new AIToolDefinitionEntry(typeof(object)) { Name = "read_document", Description = "Reads document content", Purpose = AIToolPurposes.DocumentProcessing, AccessRule = AIToolAccessRule.AnonymousSafe, });
 
         return options;
     }
@@ -426,6 +427,7 @@ public sealed class DocumentOrchestrationHandlerTests
         {
             CompletionContext = new AICompletionContext(),
             Documents = interaction.Documents,
+            ServiceProvider = TestAccessSubjects.ServicesWithOpenAgent("tabular-data-agent"),
         };
 
         await handler.BuiltAsync(new OrchestrationContextBuiltContext(interaction, context), TestContext.Current.CancellationToken);

@@ -2,14 +2,19 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using CrestApps.Core.AI.A2A.Models;
+using CrestApps.Core.AI.A2A.Services;
 using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Chat.Handlers;
 using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Chat.Services;
 using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Connections;
 using CrestApps.Core.AI.DataSources;
 using CrestApps.Core.AI.Exceptions;
+using CrestApps.Core.AI.Mcp.Models;
+using CrestApps.Core.AI.Mcp.Services;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
@@ -21,6 +26,7 @@ using CrestApps.Core.Services;
 using CrestApps.Core.Startup.Shared.Services;
 using CrestApps.Core.Tests.Core.Orchestration;
 using CrestApps.Core.Tests.Support;
+using CrestApps.Core.Tests.Tooling;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -73,6 +79,8 @@ public sealed class ChatInteractionHubTests
             .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
             .AddSingleton<IChatInteractionSettingsHandler>(new PromptTemplateChatInteractionSettingsHandler())
             .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(CreateAllowingEvaluator())
+            .AddSingleton(CreateOfferingGate())
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions))
             .BuildServiceProvider();
 
@@ -160,6 +168,8 @@ public sealed class ChatInteractionHubTests
             .AddSingleton(managerMock.Object)
             .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
             .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(CreateAllowingEvaluator())
+            .AddSingleton(CreateOfferingGate())
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions))
             .BuildServiceProvider();
 
@@ -184,6 +194,323 @@ public sealed class ChatInteractionHubTests
 
         Assert.Equal(["selectable-tool"], interaction.ToolNames);
         Assert.Equal(["selectable-agent"], interaction.AgentNames);
+    }
+
+    /// <summary>
+    /// Verifies that the settings a user saves add only the tools the user may pick, as the editors do, and keep the
+    /// tools already on the interaction that someone with more access chose, whether or not the user posts them.
+    /// </summary>
+    [Fact]
+    public async Task SaveSettings_AddsOnlyToolsTheUserMayPick_AndKeepsTheOnesAlreadyChosen()
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "chat-tool-picks",
+            Title = "Tool picks",
+            ToolNames = ["kept-tool", "removed-tool"],
+        };
+
+        var managerMock = new Mock<ICatalogManager<ChatInteraction>>();
+        managerMock.Setup(manager => manager.FindByIdAsync(interaction.ItemId))
+            .Returns(new ValueTask<ChatInteraction>(interaction));
+        managerMock.Setup(manager => manager.UpdateAsync(interaction, null))
+            .Returns(ValueTask.CompletedTask);
+
+        var toolOptions = new AIToolDefinitionOptions();
+        toolOptions.SetTool("kept-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("removed-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("allowed-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("denied-tool", new AIToolDefinitionEntry(typeof(object)));
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var evaluator = new Mock<IAIToolAccessEvaluator>();
+        evaluator.Setup(e => e.IsAuthorizedAsync(It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<string>()))
+            .ReturnsAsync((System.Security.Claims.ClaimsPrincipal _, string name) => name == "allowed-tool");
+
+        var callerMock = new Mock<IChatInteractionHubClient>();
+        callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, interaction.Title))
+            .Returns(Task.CompletedTask);
+
+        var clientsMock = new Mock<IHubCallerClients<IChatInteractionHubClient>>();
+        clientsMock.SetupGet(clients => clients.Caller).Returns(callerMock.Object);
+
+        var serviceProvider = new ServiceCollection()
+            .AddSingleton(managerMock.Object)
+            .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(evaluator.Object)
+            .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions))
+            .BuildServiceProvider();
+
+        var hub = new ChatInteractionHub(
+            serviceProvider,
+            TimeProvider.System,
+            CreateCitationCollector(),
+            CreateSiteSettingsStore(),
+            NullLogger<ChatInteractionHub>.Instance)
+        {
+            Clients = clientsMock.Object,
+        };
+
+        using var json = JsonDocument.Parse("""
+            {
+              "toolNames":["kept-tool","allowed-tool","denied-tool"]
+            }
+            """);
+
+        await hub.SaveSettings(interaction.ItemId, json.RootElement.Clone());
+
+        // "removed-tool" is not one the user may pick, so the user's picker does not show it: leaving it out of the post
+        // does not remove it.
+        Assert.Equal(["kept-tool", "removed-tool", "allowed-tool"], interaction.ToolNames);
+    }
+
+    /// <summary>
+    /// Verifies that a lower user's save keeps the tools, agents and connections an administrator chose that the lower
+    /// user may not pick, and that a settings handler changing the saved selection before the core settings are applied
+    /// does not change what is kept.
+    /// </summary>
+    /// <param name="handlerClearsTheSelection">Whether a settings handler clears the selection while the settings are saved.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SaveSettings_ByALowerUser_KeepsTheAdministratorsChoices(bool handlerClearsTheSelection)
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "chat-admin-choices",
+            Title = "Admin choices",
+            ToolNames = ["admin-tool", "user-tool"],
+            AgentNames = ["system-agent", "selectable-agent"],
+            McpConnectionIds = ["mcp-admin"],
+            A2AConnectionIds = ["a2a-admin"],
+        };
+
+        var managerMock = new Mock<ICatalogManager<ChatInteraction>>();
+        managerMock.Setup(manager => manager.FindByIdAsync(interaction.ItemId))
+            .Returns(new ValueTask<ChatInteraction>(interaction));
+        managerMock.Setup(manager => manager.UpdateAsync(interaction, null))
+            .Returns(ValueTask.CompletedTask);
+
+        var toolOptions = new AIToolDefinitionOptions();
+        toolOptions.SetTool("admin-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("user-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("other-user-tool", new AIToolDefinitionEntry(typeof(object)));
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                BuildAgent("selectable-agent", "Selectable Agent"),
+                BuildAgent("other-agent", "Other Agent"),
+                BuildAgent("system-agent", "System Agent", isSystem: true),
+                BuildAgent("restricted-agent", "Restricted Agent"),
+            ]);
+
+        var evaluator = new Mock<IAIToolAccessEvaluator>();
+        evaluator.Setup(e => e.IsAuthorizedAsync(It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<string>()))
+            .ReturnsAsync((System.Security.Claims.ClaimsPrincipal _, string name) => name is "user-tool" or "other-user-tool");
+
+        // The real connection filters decide: the administrator's connections need their default permission, which
+        // the signed-in lower user does not hold; "mcp-user" is open to every signed-in user.
+        var mcpStore = CreateMcpStore(
+            McpConnectionFor("mcp-admin", null),
+            McpConnectionFor("mcp-user", new McpConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.Read }));
+        var a2aStore = CreateA2AStore(A2AConnectionFor("a2a-admin", null));
+
+        var callerMock = new Mock<IChatInteractionHubClient>();
+        callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, It.IsAny<string>()))
+            .Returns(Task.CompletedTask);
+
+        var clientsMock = new Mock<IHubCallerClients<IChatInteractionHubClient>>();
+        clientsMock.SetupGet(clients => clients.Caller).Returns(callerMock.Object);
+
+        var services = new ServiceCollection()
+            .AddSingleton(managerMock.Object)
+            .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(evaluator.Object)
+            .AddSingleton(mcpStore)
+            .AddSingleton(a2aStore)
+
+            // The real gate decides the connections; agents are offered except the one the lower user may not access.
+            .AddScoped<DefaultAIToolAccessGate>()
+            .AddScoped<IAIToolAccessGate>(provider => new AgentRefusingGate(provider.GetRequiredService<DefaultAIToolAccessGate>(), "restricted-agent"))
+            .AddScoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>()
+            .AddScoped<IAIConnectionSelectionFilter, A2AConnectionSelectionFilter>()
+            .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions));
+
+        services.AddTestCaller(signedIn: true);
+
+        if (handlerClearsTheSelection)
+        {
+            services.AddSingleton<IChatInteractionSettingsHandler>(new ClearingSettingsHandler());
+        }
+
+        var hub = new ChatInteractionHub(
+            services.BuildServiceProvider(),
+            TimeProvider.System,
+            CreateCitationCollector(),
+            CreateSiteSettingsStore(),
+            NullLogger<ChatInteractionHub>.Instance)
+        {
+            Clients = clientsMock.Object,
+            Context = CreateSignedInContext(),
+        };
+
+        // The lower user's pickers show neither the administrator's tool nor the administrator's connections; the user
+        // unticks "user-tool" and "selectable-agent", picks others, and posts names they may not pick, among them a
+        // user-selectable agent the access gate does not offer them.
+        using var json = JsonDocument.Parse("""
+            {
+              "toolNames":["other-user-tool","made-up-tool"],
+              "agentNames":["other-agent","made-up-agent","restricted-agent"],
+              "mcpConnectionIds":["mcp-user","mcp-made-up"],
+              "a2aConnectionIds":["a2a-made-up"]
+            }
+            """);
+
+        await hub.SaveSettings(interaction.ItemId, json.RootElement.Clone());
+
+        Assert.Equal(["admin-tool", "other-user-tool"], interaction.ToolNames);
+        Assert.Equal(["system-agent", "other-agent"], interaction.AgentNames);
+        Assert.Equal(["mcp-admin", "mcp-user"], interaction.McpConnectionIds);
+        Assert.Equal(["a2a-admin"], interaction.A2AConnectionIds);
+    }
+
+    /// <summary>
+    /// Verifies that without an evaluator no tool is added, while the saved tools are kept.
+    /// </summary>
+    [Fact]
+    public async Task SaveSettings_WithoutAnEvaluator_AddsNoToolAndKeepsTheSavedOnes()
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "chat-no-evaluator",
+            Title = "No evaluator",
+            ToolNames = ["saved-tool"],
+        };
+
+        var managerMock = new Mock<ICatalogManager<ChatInteraction>>();
+        managerMock.Setup(manager => manager.FindByIdAsync(interaction.ItemId))
+            .Returns(new ValueTask<ChatInteraction>(interaction));
+        managerMock.Setup(manager => manager.UpdateAsync(interaction, null))
+            .Returns(ValueTask.CompletedTask);
+
+        var toolOptions = new AIToolDefinitionOptions();
+        toolOptions.SetTool("saved-tool", new AIToolDefinitionEntry(typeof(object)));
+        toolOptions.SetTool("posted-tool", new AIToolDefinitionEntry(typeof(object)));
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var callerMock = new Mock<IChatInteractionHubClient>();
+        callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, It.IsAny<string>()))
+            .Returns(Task.CompletedTask);
+
+        var clientsMock = new Mock<IHubCallerClients<IChatInteractionHubClient>>();
+        clientsMock.SetupGet(clients => clients.Caller).Returns(callerMock.Object);
+
+        var serviceProvider = new ServiceCollection()
+            .AddSingleton(managerMock.Object)
+            .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(Microsoft.Extensions.Options.Options.Create(toolOptions))
+            .BuildServiceProvider();
+
+        var hub = new ChatInteractionHub(
+            serviceProvider,
+            TimeProvider.System,
+            CreateCitationCollector(),
+            CreateSiteSettingsStore(),
+            NullLogger<ChatInteractionHub>.Instance)
+        {
+            Clients = clientsMock.Object,
+        };
+
+        using var json = JsonDocument.Parse("""
+            {
+              "toolNames":["posted-tool"]
+            }
+            """);
+
+        await hub.SaveSettings(interaction.ItemId, json.RootElement.Clone());
+
+        Assert.Equal(["saved-tool"], interaction.ToolNames);
+    }
+
+    [Fact]
+    public async Task SaveSettings_KeepsOnlyConnectionsThatExistAndTheUserMayUse()
+    {
+        var interaction = new ChatInteraction
+        {
+            ItemId = "chat-connections",
+            Title = "Connections test",
+        };
+
+        var managerMock = new Mock<ICatalogManager<ChatInteraction>>();
+        managerMock.Setup(manager => manager.FindByIdAsync(interaction.ItemId))
+            .Returns(new ValueTask<ChatInteraction>(interaction));
+        managerMock.Setup(manager => manager.UpdateAsync(interaction, null))
+            .Returns(ValueTask.CompletedTask);
+
+        var profileManagerMock = new Mock<IAIProfileManager>();
+        profileManagerMock.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        // "mcp-guarded" needs its default permission, which the signed-in user does not hold: a crafted post that
+        // names it must not attach it, or the server would be asked for its tools with the connection's credentials.
+        var mcpStore = CreateMcpStore(
+            McpConnectionFor("mcp-existing", new McpConnectionAccessMetadata { Callers = AIToolCallers.SignedInUsers, Kind = AIToolKind.Read }),
+            McpConnectionFor("mcp-guarded", null));
+
+        var callerMock = new Mock<IChatInteractionHubClient>();
+        callerMock.Setup(client => client.SettingsSaved(interaction.ItemId, interaction.Title))
+            .Returns(Task.CompletedTask);
+
+        var clientsMock = new Mock<IHubCallerClients<IChatInteractionHubClient>>();
+        clientsMock.SetupGet(clients => clients.Caller).Returns(callerMock.Object);
+
+        // The MCP client feature is on and has a store; the A2A client feature is off.
+        var serviceCollection = new ServiceCollection()
+            .AddSingleton(managerMock.Object)
+            .AddSingleton(new Mock<IChatInteractionPromptStore>(MockBehavior.Strict).Object)
+            .AddSingleton(profileManagerMock.Object)
+            .AddSingleton(Microsoft.Extensions.Options.Options.Create(new AIToolDefinitionOptions()))
+            .AddSingleton(mcpStore)
+            .AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>()
+            .AddScoped<IAIConnectionSelectionFilter, McpConnectionSelectionFilter>();
+
+        serviceCollection.AddTestCaller(signedIn: true);
+
+        var serviceProvider = serviceCollection.BuildServiceProvider();
+
+        var hub = new ChatInteractionHub(
+            serviceProvider,
+            TimeProvider.System,
+            CreateCitationCollector(),
+            CreateSiteSettingsStore(),
+            NullLogger<ChatInteractionHub>.Instance)
+        {
+            Clients = clientsMock.Object,
+            Context = CreateSignedInContext(),
+        };
+
+        using var json = JsonDocument.Parse("""
+            {
+              "mcpConnectionIds":["mcp-existing","mcp-made-up","mcp-guarded"],
+              "a2aConnectionIds":["a2a-made-up"]
+            }
+            """);
+
+        await hub.SaveSettings(interaction.ItemId, json.RootElement.Clone());
+
+        Assert.Equal(["mcp-existing"], interaction.McpConnectionIds);
+        Assert.Empty(interaction.A2AConnectionIds);
     }
 
     [Fact]
@@ -922,6 +1249,130 @@ public sealed class ChatInteractionHubTests
         return new(new CompositeAIReferenceLinkResolver(new ServiceCollection().BuildServiceProvider()));
     }
 
+    /// <summary>
+    /// Creates an access gate that offers every tool and agent to the caller, except the named ones.
+    /// </summary>
+    /// <param name="refused">The names of the tools and agents the gate does not offer.</param>
+    /// <returns>The gate.</returns>
+    /// <summary>
+    /// Offers every agent except the refused ones, and decides everything else as the gate it wraps does.
+    /// </summary>
+    private sealed class AgentRefusingGate : IAIToolAccessGate
+    {
+        private readonly IAIToolAccessGate _inner;
+        private readonly string[] _refusedAgents;
+
+        public AgentRefusingGate(IAIToolAccessGate inner, params string[] refusedAgents)
+        {
+            _inner = inner;
+            _refusedAgents = refusedAgents;
+        }
+
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+            => tool.Type == AIToolAccessSubjectType.AgentProfile
+                ? ValueTask.FromResult(!_refusedAgents.Contains(tool.Name, StringComparer.OrdinalIgnoreCase))
+                : _inner.CanOfferAsync(tool, caller, cancellationToken);
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+            => _inner.CanCallAsync(tool, caller, arguments, cancellationToken);
+    }
+
+    private static IAIToolAccessGate CreateOfferingGate(params string[] refused)
+    {
+        var gate = new Mock<IAIToolAccessGate>();
+        gate.Setup(g => g.CanOfferAsync(It.IsAny<AIToolAccessSubject>(), It.IsAny<AIToolCaller>(), It.IsAny<CancellationToken>()))
+            .Returns((AIToolAccessSubject subject, AIToolCaller _, CancellationToken _) => ValueTask.FromResult(!refused.Contains(subject.Name, StringComparer.OrdinalIgnoreCase)));
+
+        return gate.Object;
+    }
+
+    private static IAIToolAccessEvaluator CreateAllowingEvaluator()
+    {
+        var evaluator = new Mock<IAIToolAccessEvaluator>();
+        evaluator.Setup(e => e.IsAuthorizedAsync(It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<string>()))
+            .ReturnsAsync(true);
+
+        return evaluator.Object;
+    }
+
+    /// <summary>
+    /// A settings handler that clears the tools, agents and connections of the interaction while its settings are saved.
+    /// </summary>
+    /// <summary>
+    /// Creates the hub context of a signed-in user who holds no permission; the hub hands its principal to
+    /// <see cref="CrestApps.Core.Security.IUserAccessor"/>, which the connection filters read.
+    /// </summary>
+    private static HubCallerContext CreateSignedInContext()
+    {
+        var context = new Mock<HubCallerContext>();
+        context.SetupGet(callerContext => callerContext.User)
+            .Returns(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("test")));
+
+        return context.Object;
+    }
+
+    private static ISourceCatalog<McpConnection> CreateMcpStore(params McpConnection[] connections)
+    {
+        var store = new Mock<ISourceCatalog<McpConnection>>();
+        store.Setup(catalog => catalog.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns((IEnumerable<string> ids, CancellationToken _) => new ValueTask<IReadOnlyCollection<McpConnection>>(
+                connections.Where(connection => ids.Contains(connection.ItemId)).ToArray()));
+
+        return store.Object;
+    }
+
+    private static ICatalog<A2AConnection> CreateA2AStore(params A2AConnection[] connections)
+    {
+        var store = new Mock<ICatalog<A2AConnection>>();
+        store.Setup(catalog => catalog.GetAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns((IEnumerable<string> ids, CancellationToken _) => new ValueTask<IReadOnlyCollection<A2AConnection>>(
+                connections.Where(connection => ids.Contains(connection.ItemId)).ToArray()));
+
+        return store.Object;
+    }
+
+    private static McpConnection McpConnectionFor(string id, McpConnectionAccessMetadata access)
+    {
+        var connection = new McpConnection { ItemId = id, DisplayText = id };
+
+        if (access is not null)
+        {
+            connection.Put(access);
+        }
+
+        return connection;
+    }
+
+    private static A2AConnection A2AConnectionFor(string id, A2AConnectionAccessMetadata access)
+    {
+        var connection = new A2AConnection { ItemId = id, DisplayText = id };
+
+        if (access is not null)
+        {
+            connection.Put(access);
+        }
+
+        return connection;
+    }
+
+    private sealed class ClearingSettingsHandler : IChatInteractionSettingsHandler
+    {
+        public Task UpdatingAsync(ChatInteraction interaction, JsonElement settings, CancellationToken cancellationToken = default)
+        {
+            interaction.ToolNames = [];
+            interaction.AgentNames = [];
+            interaction.McpConnectionIds = [];
+            interaction.A2AConnectionIds = [];
+
+            return Task.CompletedTask;
+        }
+
+        public Task UpdatedAsync(ChatInteraction interaction, JsonElement settings, CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+    }
+
     private static SiteSettingsStore CreateSiteSettingsStore()
     {
         var appDataPath = Path.Combine(Path.GetTempPath(), "copilot-chatinteractionhubtests", Guid.NewGuid().ToString("N"));
@@ -951,11 +1402,54 @@ public sealed class ChatInteractionHubTests
         return profile;
     }
 
+    [Theory]
+    [InlineData("chat-1", true, true)]
+    [InlineData("chat-1", false, false)]
+    [InlineData("unknown", true, false)]
+    public async Task HandleNotificationAction_RunsOnlyForAnInteractionTheCallerMayUse(string sessionId, bool mayUse, bool expected)
+    {
+        // Arrange
+        var interaction = new ChatInteraction { ItemId = "chat-1" };
+        var manager = new Mock<ICatalogManager<ChatInteraction>>();
+        manager.Setup(m => m.FindByIdAsync("chat-1", It.IsAny<CancellationToken>())).ReturnsAsync(interaction);
+
+        var handler = new Mock<IChatNotificationActionHandler>();
+        using var services = new ServiceCollection()
+            .AddSingleton(manager.Object)
+            .AddKeyedSingleton("end-session", handler.Object)
+            .BuildServiceProvider();
+
+        var hubContext = new Mock<HubCallerContext>();
+        hubContext.SetupGet(context => context.ConnectionId).Returns("connection-1");
+
+        using var hub = new TestChatInteractionHub(services)
+        {
+            Context = hubContext.Object,
+            MayUse = mayUse,
+        };
+
+        // Act
+        await hub.HandleNotificationAction(sessionId, "conversation-ended", "end-session");
+
+        // Assert
+        handler.Verify(
+            h => h.HandleAsync(It.Is<ChatNotificationActionContext>(context => context.SessionId == "chat-1"), It.IsAny<CancellationToken>()),
+            expected ? Times.Once : Times.Never);
+    }
+
     private sealed class TestChatInteractionHub : ChatInteractionHubBase
     {
         public TestChatInteractionHub(IServiceProvider services)
             : base(services, TimeProvider.System, NullLogger.Instance)
         {
+        }
+
+        public bool MayUse { get; init; } = true;
+
+        /// <inheritdoc />
+        protected override Task<bool> AuthorizeAsync(IServiceProvider services, ChatInteraction interaction)
+        {
+            return Task.FromResult(MayUse);
         }
 
         public Func<Task> AssistantPromptCreated { get; init; }

@@ -20,6 +20,7 @@ public sealed class AgentProxyToolTests
     public async Task ToolAgent_RunsOnTheCallersDeployment_UnlessItNamesItsOwn(string agentDeployment, string expected)
     {
         var agent = new AIProfile { Name = "pdf-agent", Type = AIProfileType.Agent, ChatDeploymentName = agentDeployment };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
 
         var profiles = new Mock<IAIProfileManager>();
@@ -70,6 +71,7 @@ public sealed class AgentProxyToolTests
         // name stored before its tool was renamed.
         var toolNames = Enumerable.Range(1, 24).Select(index => $"tool{index}").Append("oldName").ToArray();
         var agent = new AIProfile { ItemId = "4fz8k2c1x9", Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
         agent.Put(new FunctionInvocationMetadata { Names = toolNames });
 
@@ -94,6 +96,7 @@ public sealed class AgentProxyToolTests
     public async Task ToolAgent_WithoutToolDefinitions_KeepsTheNamesAsStored()
     {
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
         agent.Put(new FunctionInvocationMetadata { Names = ["listOrders", "", "listOrders", "refundOrder"] });
 
@@ -108,6 +111,7 @@ public sealed class AgentProxyToolTests
     public void KeepAgentToolsInScope_AddsNothing_WhenToolsAreOff(bool orchestrationToolsOff, bool completionToolsOff)
     {
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new FunctionInvocationMetadata { Names = ["listOrders"] });
         var context = new OrchestrationContext
         {
@@ -124,6 +128,7 @@ public sealed class AgentProxyToolTests
     public void KeepAgentToolsInScope_AddsNothing_ForAnAgentWithoutTools()
     {
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         var context = new OrchestrationContext { CompletionContext = new AICompletionContext() };
 
         AgentProxyTool.KeepAgentToolsInScope(new ServiceCollection().BuildServiceProvider(), agent, context);
@@ -144,6 +149,8 @@ public sealed class AgentProxyToolTests
             .ToList();
 
         var agent = new AIProfile { Name = "ops-agent", Type = AIProfileType.Agent };
+
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
         agent.Put(new FunctionInvocationMetadata { Names = agentToolNames });
         var context = new OrchestrationContext { CompletionContext = new AICompletionContext() };
 
@@ -156,6 +163,62 @@ public sealed class AgentProxyToolTests
         Assert.All(agentToolNames, name => Assert.Contains(scoped, entry => entry.Name == name));
         Assert.Equal(options.InitialToolCount, scoped.Count(entry => otherToolNames.Contains(entry.Name)));
         Assert.Equal(agentToolNames.Length + options.InitialToolCount, scoped.Count);
+    }
+
+    /// <summary>
+    /// Verifies that the agent of the tool's exact name runs when another agent has the same name in other casing, even
+    /// when that one is listed first: each has its own access rule, so the wrong one must never run.
+    /// </summary>
+    [Fact]
+    public async Task TheAgentOfTheExactName_Runs_NotOneThatDiffersOnlyByCase()
+    {
+        var other = new AIProfile { Name = "Support", Type = AIProfileType.Agent };
+        var exact = new AIProfile { Name = "support", Type = AIProfileType.Agent };
+
+        foreach (var agent in new[] { other, exact })
+        {
+            agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
+            agent.Put(new AgentMetadata { AllowToolInvocation = true });
+        }
+
+        var profiles = new Mock<IAIProfileManager>();
+        profiles.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([other, exact]);
+
+        AIProfile ran = null;
+        var contexts = new Mock<IOrchestrationContextBuilder>();
+        contexts.Setup(builder => builder.BuildAsync(It.IsAny<object>(), It.IsAny<Action<OrchestrationContext>>(), It.IsAny<CancellationToken>()))
+            .Returns((object profile, Action<OrchestrationContext> configure, CancellationToken _) =>
+            {
+                ran = (AIProfile)profile;
+                var built = new OrchestrationContext { CompletionContext = new AICompletionContext() };
+                configure(built);
+
+                return ValueTask.FromResult(built);
+            });
+
+        var orchestrator = new Mock<IOrchestrator>();
+        orchestrator.Setup(candidate => candidate.ExecuteStreamingAsync(It.IsAny<OrchestrationContext>(), It.IsAny<CancellationToken>()))
+            .Returns(Reply("done"));
+
+        var resolver = new Mock<IOrchestratorResolver>();
+        resolver.Setup(candidate => candidate.Resolve(It.IsAny<string>())).Returns(orchestrator.Object);
+
+        using var services = new ServiceCollection()
+            .AddSingleton(profiles.Object)
+            .AddSingleton(contexts.Object)
+            .AddSingleton(resolver.Object)
+            .AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance)
+            .AddSingleton(typeof(ILogger<>), typeof(NullLogger<>))
+            .BuildServiceProvider();
+
+        using var scope = AIInvocationScope.Begin();
+        scope.Context.CompletionContext = new AICompletionContext();
+
+        var tool = new AgentProxyTool("support", "Answers support questions.");
+        await tool.InvokeAsync(new AIFunctionArguments(new Dictionary<string, object> { ["prompt"] = "help" }) { Services = services }, TestContext.Current.CancellationToken);
+
+        Assert.Same(exact, ran);
     }
 
     private static async Task<OrchestrationContext> RunAgentAsync(AIProfile agent, Action<IServiceCollection> configure = null)

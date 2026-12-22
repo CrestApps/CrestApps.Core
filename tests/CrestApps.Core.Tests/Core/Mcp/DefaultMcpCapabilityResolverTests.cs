@@ -17,6 +17,43 @@ namespace CrestApps.Core.Tests.Core.Mcp;
 public sealed class DefaultMcpCapabilityResolverTests
 {
     /// <summary>
+    /// Verifies that only the tools an administrator accepted are resolved: a tool nobody accepted, or one that changed
+    /// since it was accepted, is left out, and the server's prompts are still resolved.
+    /// </summary>
+    [Fact]
+    public async Task ResolveAsync_LeavesOutToolsNobodyAccepted()
+    {
+        var server = CreateServer(
+            "server-a",
+            tools:
+            [
+                CreateCapability("accepted-tool"),
+                CreateCapability("new-tool"),
+            ],
+            prompts:
+            [
+                CreateCapability("prompt-a"),
+            ]);
+        var harness = CreateHarness(
+            [CreateConnection("server-a")],
+            [server],
+            unacceptedTools: new HashSet<string>(StringComparer.Ordinal) { "new-tool" });
+
+        var result = await harness.Resolver.ResolveAsync(
+            "anything",
+            null,
+            ["server-a"],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                ("server-a", "accepted-tool", McpCapabilityType.Tool),
+                ("server-a", "prompt-a", McpCapabilityType.Prompt),
+            ],
+            result.Candidates.Select(candidate => (candidate.ConnectionId, candidate.CapabilityName, candidate.CapabilityType)).ToArray());
+    }
+
+    /// <summary>
     /// Verifies that the include-all path preserves connection, capability-type, and source-list order.
     /// </summary>
     [Fact]
@@ -85,6 +122,104 @@ public sealed class DefaultMcpCapabilityResolverTests
             harness.Logger.Entries,
             entry => entry.Level == LogLevel.Debug &&
                 entry.Message.Contains("within include-all threshold", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A connection the caller may not use is never asked for its capabilities, so a visitor on a public profile cannot
+    /// make the application call its server with the connection's stored credentials.
+    /// </summary>
+    [Fact]
+    public async Task ResolveAsync_AConnectionTheCallerMayNotUse_IsNeverAskedForItsCapabilities()
+    {
+        var harness = CreateHarness(
+            [CreateConnection("server-a")],
+            [CreateServer("server-a", tools: [CreateCapability("tool-a")])],
+            gate: CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: false));
+
+        var result = await harness.Resolver.ResolveAsync("anything", null, ["server-a"], TestContext.Current.CancellationToken);
+
+        Assert.Empty(result.Candidates);
+        harness.Metadata.Verify(instance => instance.GetCapabilitiesAsync(It.IsAny<McpConnection>()), Times.Never);
+    }
+
+    /// <summary>
+    /// Verifies that a tool of a connection the caller may use is resolved only when the caller is offered that tool:
+    /// a connection usable for one tool does not make its other tools reach the model, whether by the include-all path
+    /// or by matching.
+    /// </summary>
+    /// <param name="includeAllThreshold">The include-all threshold: 20 lists every capability, 0 matches the prompt.</param>
+    [Theory]
+    [InlineData(20)]
+    [InlineData(0)]
+    public async Task ResolveAsync_LeavesOutToolsTheCallerIsNotOffered(int includeAllThreshold)
+    {
+        // Arrange
+        var gate = new Mock<CrestApps.Core.AI.Tooling.IAIToolAccessGate>();
+        gate.Setup(instance => instance.CanOfferAsync(It.IsAny<CrestApps.Core.AI.Tooling.AIToolAccessSubject>(), It.IsAny<CrestApps.Core.AI.Tooling.AIToolCaller>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((CrestApps.Core.AI.Tooling.AIToolAccessSubject subject, CrestApps.Core.AI.Tooling.AIToolCaller _, CancellationToken _) =>
+                subject.Type != CrestApps.Core.AI.Tooling.AIToolAccessSubjectType.McpTool || subject.Name != "delete-records");
+        var harness = CreateHarness(
+            [CreateConnection("server-a")],
+            [CreateServer("server-a", tools: [CreateCapability("search-records"), CreateCapability("delete-records")])],
+            options: new McpCapabilityResolverOptions { IncludeAllThreshold = includeAllThreshold },
+            gate: gate.Object);
+
+        // Act
+        var result = await harness.Resolver.ResolveAsync("search delete records", null, ["server-a"], TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.DoesNotContain(result.Candidates, candidate => candidate.CapabilityName == "delete-records");
+        Assert.Contains(result.Candidates, candidate => candidate.CapabilityName == "search-records");
+    }
+
+    /// <summary>
+    /// Verifies that a caller who may use a connection only for one of its tools does not learn about its prompts and
+    /// resources, whichever way the capabilities are matched.
+    /// </summary>
+    /// <param name="includeAllThreshold">The include-all threshold: 20 lists every capability, 0 matches the prompt.</param>
+    /// <param name="embeddings">Whether the capabilities are matched by embeddings too.</param>
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    public async Task ResolveAsync_LeavesOutPromptsAndResources_WhenTheCallerMayUseOnlyATool(int includeAllThreshold, bool embeddings)
+    {
+        // Arrange
+        var gate = new Mock<CrestApps.Core.AI.Tooling.IAIToolAccessGate>();
+        gate.Setup(instance => instance.CanOfferAsync(It.IsAny<CrestApps.Core.AI.Tooling.AIToolAccessSubject>(), It.IsAny<CrestApps.Core.AI.Tooling.AIToolCaller>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((CrestApps.Core.AI.Tooling.AIToolAccessSubject subject, CrestApps.Core.AI.Tooling.AIToolCaller _, CancellationToken _) => subject.Name == "search-records");
+        var connection = CreateConnection("server-a");
+        var access = new McpConnectionAccessMetadata();
+        access.Tools["search-records"] = new CrestApps.Core.AI.Tooling.AIToolConnectionAccessSettings { Callers = CrestApps.Core.AI.Tooling.AIToolCallers.SignedInUsers };
+        connection.Put(access);
+        var harness = CreateHarness(
+            [connection],
+            [CreateServer(
+                "server-a",
+                tools: [CreateCapability("search-records")],
+                prompts: [CreateCapability("payroll-prompt"), CreateCapability("search-records")],
+                resources: [CreateCapability("payroll-file", uri: "file://payroll")],
+                resourceTemplates: [CreateCapability("payroll-template", uriTemplate: "file://payroll/{id}")])],
+            options: new McpCapabilityResolverOptions { IncludeAllThreshold = includeAllThreshold },
+            embeddings: embeddings
+                ? [
+                    CreateEmbedding("server-a", "search-records", McpCapabilityType.Tool, 0.9f),
+                    CreateEmbedding("server-a", "search-records", McpCapabilityType.Prompt, 1f),
+                    CreateEmbedding("server-a", "payroll-prompt", McpCapabilityType.Prompt, 1f),
+                    CreateEmbedding("server-a", "payroll-file", McpCapabilityType.Resource, 1f),
+                    CreateEmbedding("server-a", "payroll-template", McpCapabilityType.ResourceTemplate, 1f),
+                ]
+                : null,
+            embeddingDeploymentAvailable: embeddings,
+            gate: gate.Object);
+
+        // Act
+        var result = await harness.Resolver.ResolveAsync("search records payroll prompt file template", "client", ["server-a"], TestContext.Current.CancellationToken);
+
+        // Assert
+        // A prompt left out does not take the place of the tool with its name either.
+        var candidate = Assert.Single(result.Candidates);
+        Assert.Equal(("search-records", McpCapabilityType.Tool), (candidate.CapabilityName, candidate.CapabilityType));
     }
 
     /// <summary>
@@ -642,7 +777,8 @@ public sealed class DefaultMcpCapabilityResolverTests
             [
                 CreateCapability("first"),
                 CreateCapability("second"),
-            ]);
+            ],
+            prompts: [CreateCapability("first")]);
         var embeddings = new[]
         {
             CreateEmbedding("server", "first", McpCapabilityType.Tool, 0.5f, "first-low"),
@@ -924,7 +1060,9 @@ public sealed class DefaultMcpCapabilityResolverTests
             Task<IReadOnlyList<McpCapabilityEmbeddingEntry>>> embeddingResolver = null,
         Func<
             AIDeployment,
-            ValueTask<IEmbeddingGenerator<string, Embedding<float>>>> factoryResolver = null)
+            ValueTask<IEmbeddingGenerator<string, Embedding<float>>>> factoryResolver = null,
+        CrestApps.Core.AI.Tooling.IAIToolAccessGate gate = null,
+        ISet<string> unacceptedTools = null)
     {
         var capabilitiesByConnection = capabilities.ToDictionary(
             capability => capability.ConnectionId,
@@ -1006,7 +1144,10 @@ public sealed class DefaultMcpCapabilityResolverTests
             {
                 IncludeAllThreshold = 20,
             }),
-            logger);
+            logger,
+            gate ?? CrestApps.Core.Tests.Tooling.TestAccessSubjects.Gate(allowAll: true),
+            userAccessor: null,
+            pinService: CreatePinService(unacceptedTools));
 
         return new ResolverHarness(
             resolver,
@@ -1016,6 +1157,22 @@ public sealed class DefaultMcpCapabilityResolverTests
             clientFactory,
             deploymentManager,
             logger);
+    }
+
+    /// <summary>
+    /// Creates a pin service that accepts every listed tool except the named ones.
+    /// </summary>
+    /// <param name="unacceptedTools">The tools nobody accepted.</param>
+    /// <returns>The pin service.</returns>
+    private static IMcpToolPinService CreatePinService(ISet<string> unacceptedTools)
+    {
+        var pins = new Mock<IMcpToolPinService>();
+        pins
+            .Setup(instance => instance.GetAcceptedToolsAsync(It.IsAny<McpConnection>(), It.IsAny<McpServerCapabilities>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((McpConnection _, McpServerCapabilities capabilities, CancellationToken _) =>
+                capabilities.Tools.Where(tool => unacceptedTools is null || !unacceptedTools.Contains(tool.Name)).ToList());
+
+        return pins.Object;
     }
 
     /// <summary>

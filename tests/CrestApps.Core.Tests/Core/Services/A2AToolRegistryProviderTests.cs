@@ -3,7 +3,10 @@ using A2A;
 using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.A2A.Services;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
+using CrestApps.Core.Tests.Tooling;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -43,6 +46,45 @@ public sealed class A2AToolRegistryProviderTests
                 It.IsAny<A2AConnection>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    /// <summary>
+    /// A connection the caller may not use never has its agent card fetched, so a visitor on a public profile cannot make
+    /// the application call the remote host with the connection's stored credentials.
+    /// </summary>
+    [Fact]
+    public async Task GetToolsAsync_AConnectionTheCallerMayNotUse_IsNeverAskedForItsCard()
+    {
+        var connection = CreateConnection("connection", "Agent");
+        var connectionStore = new Mock<ICatalog<A2AConnection>>();
+        connectionStore
+            .Setup(store => store.FindByIdAsync("connection", It.IsAny<CancellationToken>()))
+            .Returns((string _, CancellationToken _) => ValueTask.FromResult(connection));
+        var agentCardCache = new Mock<IA2AAgentCardCacheService>();
+
+        Assert.Empty(await CreateProvider(connectionStore, agentCardCache, gate: new RefusingGate()).GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["connection"] },
+            TestContext.Current.CancellationToken));
+
+        // Without a gate nobody may be shown to use a connection, so none is asked either.
+        var withoutGate = new A2AToolRegistryProvider(connectionStore.Object, agentCardCache.Object, NullLogger<A2AToolRegistryProvider>.Instance);
+
+        Assert.Empty(await withoutGate.GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["connection"] },
+            TestContext.Current.CancellationToken));
+
+        agentCardCache.Verify(
+            cache => cache.GetAgentCardAsync(It.IsAny<string>(), It.IsAny<A2AConnection>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    private sealed class RefusingGate : IAIToolAccessGate
+    {
+        public ValueTask<bool> CanOfferAsync(AIToolAccessSubject tool, AIToolCaller caller, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(false);
+
+        public ValueTask<AIToolAccessDecision> CanCallAsync(AIToolAccessSubject tool, AIToolCaller caller, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(AIToolAccessDecision.Refuse());
     }
 
     /// <summary>
@@ -98,8 +140,107 @@ public sealed class A2AToolRegistryProviderTests
             TestContext.Current.CancellationToken);
 
         var entry = Assert.Single(result);
-        Assert.Equal("sales_report_v1___é", entry.Name);
-        Assert.Equal("a2a:connection:sales_report_v1___é", entry.Id);
+
+        // Letters of other alphabets are replaced too, so the name is made of ASCII letters, digits and underscores.
+        Assert.Equal("sales_report_v1____", entry.Name);
+        Assert.Equal("a2a:connection:sales_report_v1____", entry.Id);
+    }
+
+    /// <summary>
+    /// Verifies that a skill cannot take a name that only looks like another tool's, with letters of another alphabet.
+    /// </summary>
+    [Fact]
+    public async Task GetToolsAsync_LookAlikeSkillName_IsNotKeptAsItIs()
+    {
+        var provider = CreateProvider(
+            [CreateConnection("connection", "Agent")],
+            new Dictionary<string, AgentCard>
+            {
+                ["connection"] = CreateCard(
+                    "Card description",
+                    new AgentSkill
+                    {
+                        // The second letter is a Cyrillic small letter ie, not a Latin e.
+                        Id = "d\u0435leteOrder",
+                        Description = "Skill description",
+                    }),
+            });
+
+        var result = await provider.GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["connection"] },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("d_leteOrder", Assert.Single(result).Name);
+    }
+
+    /// <summary>
+    /// Verifies that an administrator's "always ask" on a connection is a floor no approval policy lowers.
+    /// </summary>
+    [Fact]
+    public async Task GetToolsAsync_AConnectionThatAlwaysAsks_GivesItsSkillsAnApprovalFloor()
+    {
+        var asking = CreateConnection("asking", "Asking Agent");
+        asking.Put(new A2AConnectionAccessMetadata { Kind = AIToolKind.Read, RequiresApproval = true });
+
+        var byKind = CreateConnection("by-kind", "Agent By Kind");
+
+        var provider = CreateProvider(
+            [asking, byKind],
+            new Dictionary<string, AgentCard>
+            {
+                ["asking"] = CreateCard("Card", new AgentSkill { Id = "asking_skill" }),
+                ["by-kind"] = CreateCard("Card", new AgentSkill { Id = "kind_skill" }),
+            });
+
+        var settings = new AIToolApprovalSettings();
+
+        foreach (var kind in Enum.GetValues<AIToolKind>())
+        {
+            settings.Kinds[kind.ToString()] = new ToolApprovalRule { Mode = ToolApprovalMode.Never };
+        }
+
+        var policy = ToolApprovalPolicy.FromSettings(settings);
+
+        var result = await provider.GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["asking", "by-kind"] },
+            TestContext.Current.CancellationToken);
+
+        var floored = result.Single(entry => entry.Name == "asking_skill");
+        var kindOnly = result.Single(entry => entry.Name == "kind_skill");
+
+        Assert.True(floored.RequiresApproval);
+        Assert.Equal(ToolApprovalMode.EveryCall, floored.ApprovalFloor);
+        Assert.False(policy.RunsWithoutAsking(floored));
+
+        // A connection saved without settings is External, which asks by its kind only.
+        Assert.True(kindOnly.RequiresApproval);
+        Assert.Null(kindOnly.ApprovalFloor);
+        Assert.True(policy.RunsWithoutAsking(kindOnly));
+    }
+
+    /// <summary>
+    /// Verifies that skills of one card whose names collide once they are made valid are all left out, so which one the
+    /// model gets never depends on the order the remote agent lists them in.
+    /// </summary>
+    [Fact]
+    public async Task GetToolsAsync_SkillsWhoseNamesCollide_AreAllLeftOut()
+    {
+        var provider = CreateProvider(
+            [CreateConnection("connection", "Agent")],
+            new Dictionary<string, AgentCard>
+            {
+                ["connection"] = CreateCard(
+                    "Card description",
+                    new AgentSkill { Id = "sales-report" },
+                    new AgentSkill { Id = "Sales_Report" },
+                    new AgentSkill { Id = "lookup" }),
+            });
+
+        var result = await provider.GetToolsAsync(
+            new AICompletionContext { A2AConnectionIds = ["connection"] },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["lookup"], result.Select(entry => entry.Name));
     }
 
     /// <summary>
@@ -314,12 +455,14 @@ public sealed class A2AToolRegistryProviderTests
     private static A2AToolRegistryProvider CreateProvider(
         Mock<ICatalog<A2AConnection>> connectionStore,
         Mock<IA2AAgentCardCacheService> agentCardCache,
-        ILogger<A2AToolRegistryProvider> logger = null)
+        ILogger<A2AToolRegistryProvider> logger = null,
+        IAIToolAccessGate gate = null)
     {
         return new A2AToolRegistryProvider(
             connectionStore.Object,
             agentCardCache.Object,
-            logger ?? NullLogger<A2AToolRegistryProvider>.Instance);
+            logger ?? NullLogger<A2AToolRegistryProvider>.Instance,
+            gate ?? TestAccessSubjects.Gate(allowAll: true));
     }
 
     /// <summary>

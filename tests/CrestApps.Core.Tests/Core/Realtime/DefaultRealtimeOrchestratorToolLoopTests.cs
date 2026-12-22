@@ -119,6 +119,52 @@ public sealed class DefaultRealtimeOrchestratorToolLoopTests
         Assert.Equal(runs, requestServices.GetRequiredService<AccessRuleTestTool>().CallCount);
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("Other", false)]
+    [InlineData("Admin", true)]
+    public async Task StartAsync_ConfiguresTheSessionWithOnlyTheToolsTheCallerMayUse(string? role, bool getsGuarded)
+    {
+        var services = new ServiceCollection();
+
+        services.AddLogging();
+        services.AddAuthorizationCore();
+        services.AddSingleton<IUserAccessor>(new UserAccessor(new HttpContextAccessor()));
+        services.AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>();
+
+        using var requestServices = services.BuildServiceProvider();
+
+        requestServices.GetRequiredService<IUserAccessor>().User = role is null
+            ? null
+            : new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, role)], "test"));
+
+        var profile = new AIProfile { Type = AIProfileType.Chat };
+        var tool = new EchoTool();
+        var session = new FakeRealtimeSession([]);
+        var entries = new List<ToolRegistryEntry>
+        {
+            new() { Id = tool.Name, Name = tool.Name, Source = ToolRegistryEntrySource.System, AccessSubject = TestAccessSubjects.Open(tool.Name), CreateAsync = _ => ValueTask.FromResult<AITool>(tool) },
+            new() { Id = "guarded", Name = "guarded", Source = ToolRegistryEntrySource.Local, AccessSubject = TestAccessSubjects.ForRole("guarded", "Admin"), CreateAsync = _ => ValueTask.FromResult<AITool>(new StubFunction("guarded")) },
+        };
+        var materializer = new DefaultToolMaterializer(
+            requestServices.GetRequiredService<IAIToolAccessGate>(),
+            requestServices,
+            NullLogger<DefaultToolMaterializer>.Instance,
+            requestServices.GetRequiredService<IUserAccessor>());
+        var orchestrator = CreateOrchestrator(profile, tool, new FakeRealtimeClient(session), requestServices, registryEntries: entries, toolMaterializer: materializer);
+
+        using var scope = AIInvocationScope.Begin();
+
+        await using var conversation = await orchestrator.StartAsync(
+            new RealtimeOrchestrationRequest { Resource = profile },
+            TestContext.Current.CancellationToken);
+
+        var sessionTools = session.Options!.Tools!.Select(t => t.Name).ToList();
+
+        Assert.Contains(tool.Name, sessionTools);
+        Assert.Equal(getsGuarded, sessionTools.Contains("guarded"));
+    }
+
     [Fact]
     public async Task StartAsync_SetsTheChatSessionAndInteractionOnTheScopeBeforeTheBuild()
     {
@@ -585,7 +631,8 @@ public sealed class DefaultRealtimeOrchestratorToolLoopTests
         Action? onBuild = null,
         OrchestrationContext? orchestrationContext = null,
         AIFunction? extraTool = null,
-        IRealtimeVoiceResolver? voiceResolver = null)
+        IRealtimeVoiceResolver? voiceResolver = null,
+        IToolMaterializer? toolMaterializer = null)
     {
         var context = orchestrationContext ?? new OrchestrationContext
         {
@@ -649,7 +696,7 @@ public sealed class DefaultRealtimeOrchestratorToolLoopTests
             deploymentManager.Object,
             clientFactory.Object,
             toolRegistry.Object,
-            materializer.Object,
+            toolMaterializer ?? materializer.Object,
             new DefaultRealtimeSessionConfigurator(),
             grounding ?? UngroundedTurnGrounding.Instance,
             new ToolRelevanceScoper(new LuceneTextTokenizer(), new DefaultOrchestratorOptions()),

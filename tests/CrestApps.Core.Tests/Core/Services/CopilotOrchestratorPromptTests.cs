@@ -139,10 +139,11 @@ public sealed class CopilotOrchestratorPromptTests
     }
 
     /// <summary>
-    /// Verifies MCP connection descriptions retain exact source-specific formatting and ordering.
+    /// Verifies MCP connection descriptions keep their order and give only each server's name: never an endpoint, a
+    /// command or its arguments.
     /// </summary>
     [Fact]
-    public void AppendMcpServerDescription_WithMixedConnections_PreservesExactFormatting()
+    public void AppendMcpServerDescription_WithMixedConnections_GivesOnlyTheNames()
     {
         var systemMessage = new SystemMessageConfig
         {
@@ -178,8 +179,8 @@ public sealed class CopilotOrchestratorPromptTests
         var expected =
             "existing\r\nsystem" + Environment.NewLine +
             "[Available MCP Servers]" + Environment.NewLine +
-            "- Remote tools (SSE: https://mcp.example.com/events)" + Environment.NewLine +
-            "- stdio-id (StdIO: dotnet run --project tool)" + Environment.NewLine +
+            "- Remote tools" + Environment.NewLine +
+            "- stdio-id" + Environment.NewLine +
             "- Missing endpoint" + Environment.NewLine +
             "- Missing command" + Environment.NewLine +
             "- custom-id" + Environment.NewLine;
@@ -188,6 +189,8 @@ public sealed class CopilotOrchestratorPromptTests
 
         Assert.Same(systemMessage, sessionConfig.SystemMessage);
         Assert.Equal(expected, sessionConfig.SystemMessage.Content);
+        Assert.DoesNotContain("mcp.example.com", sessionConfig.SystemMessage.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("dotnet run", sessionConfig.SystemMessage.Content, StringComparison.Ordinal);
     }
 
     /// <summary>

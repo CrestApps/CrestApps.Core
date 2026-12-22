@@ -819,6 +819,40 @@ public sealed class AgentToolApprovalTests
         Assert.Equal([KeyValuePair.Create(denied, false)], resumption.Decisions);
     }
 
+    /// <summary>
+    /// Verifies that a call the gate refused beside one that waits for a person stays refused when the run resumes: it
+    /// is rejected with the refusal, not approved as a call that only waited for its round and refused again.
+    /// </summary>
+    [Fact]
+    public void ACallTheGateRefused_BesideOneThatWaited_IsRejectedAsRefusedOnResume()
+    {
+        var run = new ChatTurnAgentRun { CallId = AgentCallId, AgentName = AgentName };
+        var refused = ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(
+            "ficc_wipe-1",
+            new FunctionCallContent("wipe-1", "wipe_items", new Dictionary<string, object>()));
+
+        refused.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
+
+        AgentRunHistory.Record(run, new ChatResponseUpdate(ChatRole.Assistant,
+        [
+            new ToolApprovalRequestContent("ficc_delete-1", new FunctionCallContent("delete-1", "delete_item", new Dictionary<string, object> { ["id"] = 7 })),
+            refused,
+        ]));
+
+        Assert.True(run.ToolCalls.Single(call => call.CallId == "wipe-1").Refused);
+
+        var history = AgentRunHistory.BuildResumeHistory(
+            "Delete item 7 and wipe the rest",
+            new AgentRunResumption(run, new Dictionary<string, bool> { [AgentToolApprovals.ComposeId(AgentCallId, "ficc_delete-1")] = true }));
+
+        var responses = history[^1].Contents.OfType<ToolApprovalResponseContent>().ToList();
+
+        Assert.Equal([true, false], responses.Select(response => response.Approved));
+        Assert.Equal(ToolApprovalRequests.RefusedReason, responses[1].Reason);
+        Assert.True(ToolApprovalRequests.IsRefused(history[^2].Contents.OfType<ToolApprovalRequestContent>().Last()));
+        Assert.Equal(ChatTurnToolCallStatus.Rejected, run.ToolCalls.Single(call => call.CallId == "wipe-1").Status);
+    }
+
     [Fact]
     public void TheAgentsRun_BecomesTheConversationTheAgentContinuesFrom()
     {

@@ -33,6 +33,7 @@ internal sealed class SharedStateToolRegistryProvider : IToolRegistryProvider
                 Name = UpdateSharedStateFunction.FunctionName,
                 Description = "Changes the state shared with the user.",
                 Source = ToolRegistryEntrySource.System,
+                AccessSubject = AIToolAccessSubject.ForSessionFunction(UpdateSharedStateFunction.FunctionName),
                 CreateAsync = _ => ValueTask.FromResult<AITool>(new UpdateSharedStateFunction(state)),
             },
         ];

@@ -91,6 +91,28 @@ public sealed class ToolInvocationTelemetryTests
         Assert.Equal("mcp_server", span.GetTagItem(AITelemetry.ToolSourceTag));
     }
 
+    [Fact]
+    public async Task InvokeWithOutcome_SaysWhetherTheToolReportedAFailure()
+    {
+        var failing = AIFunctionFactory.Create(
+            () =>
+            {
+                AIToolInvocation.ReportFailure();
+
+                return "The tool was not run.";
+            },
+            "failing_tool");
+        var working = AIFunctionFactory.Create(() => "done", "working_tool");
+
+        var failed = await AIToolInvocation.InvokeWithOutcomeAsync(failing, new AIFunctionArguments(), "mcp_server", TestContext.Current.CancellationToken);
+        var succeeded = await AIToolInvocation.InvokeWithOutcomeAsync(working, new AIFunctionArguments(), "mcp_server", TestContext.Current.CancellationToken);
+
+        Assert.True(failed.Failed);
+        Assert.Equal("The tool was not run.", failed.Result?.ToString());
+        Assert.False(succeeded.Failed);
+        Assert.Equal("done", succeeded.Result?.ToString());
+    }
+
     private static async Task InvokeToolAsync(AIFunction tool, ToolRegistryEntrySource? source)
     {
         using var invocationScope = AIInvocationScope.Begin();

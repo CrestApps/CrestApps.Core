@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using CrestApps.Core.AI.Models;
 using Microsoft.Extensions.AI;
 
@@ -52,6 +54,32 @@ public static class ToolApprovalRequests
     public const string NotAnsweredReason = "The user was asked to allow this call and did not answer, so it was not run. They did not decide against it. Do not make this call again in this reply: tell the user that it was not done because it was not answered. If the user asks for it in a later message, make the call again: they are then asked to allow it.";
 
     /// <summary>
+    /// The key of the additional property that marks a request whose call the access gate would refuse, so it is refused
+    /// without asking a person (see <see cref="RefusedReason"/>).
+    /// </summary>
+    public const string RefusedProperty = "crestapps.refused";
+
+    /// <summary>
+    /// The key of the additional property that holds what the tool of a request is.
+    /// </summary>
+    private const string ToolTypeProperty = "crestapps.tool_type";
+
+    /// <summary>
+    /// The key of the additional property that holds what the tool of a request does.
+    /// </summary>
+    private const string ToolKindProperty = "crestapps.tool_kind";
+
+    /// <summary>
+    /// The key of the additional property that tells the tool of a request from another one of the same name.
+    /// </summary>
+    private const string ToolIdentityProperty = "crestapps.tool_identity";
+
+    /// <summary>
+    /// The reason given to the model for a call the access gate refused before anyone was asked to approve it.
+    /// </summary>
+    public const string RefusedReason = "The current user does not have access to make this call, so it was not run and nobody was asked to allow it. Do not make this call again in this reply. Tell the user that this action was not done because they do not have access to it.";
+
+    /// <summary>
     /// Gets the reason to give to the model for the answer to an approval request.
     /// </summary>
     /// <param name="approved">Whether the call was approved.</param>
@@ -89,6 +117,11 @@ public static class ToolApprovalRequests
         if (HasReason(call, NowRequiresApprovalReason))
         {
             return NowRequiresApprovalReason;
+        }
+
+        if (HasReason(call, RefusedReason))
+        {
+            return RefusedReason;
         }
 
         return HasReason(call, NotAnsweredReason)
@@ -153,8 +186,12 @@ public static class ToolApprovalRequests
     /// Rejects each approval that the run that resumes gave itself to a marked call (see
     /// <see cref="CreateRequestForCallThatNeedsNoApproval"/>) when a tool of the call's name, in the tools of the run that
     /// resumes, requires an approval or is one the client runs. The call is not run, the model reads
-    /// <see cref="NowRequiresApprovalReason"/>, and a person is asked when the model calls the tool again. An approval a
-    /// person gave is left as it is.
+    /// <see cref="NowRequiresApprovalReason"/>, and a person is asked when the model calls the tool again. A marked call
+    /// the access gate refused before anyone was asked (marked with <see cref="RefusedProperty"/>) is rejected with
+    /// <see cref="RefusedReason"/> instead. An approval a person gave is left as it is, unless they were asked about a
+    /// tool the client runs and the name is now that of a tool the server runs, or the other way around, or the name now
+    /// belongs to a tool of another source, such as another MCP connection or another tool instance: that call is rejected
+    /// too, since nobody was asked about the tool that would answer it.
     /// </summary>
     /// <param name="messages">The messages of the run that resumes. A rejection replaces the approval in its message.</param>
     /// <param name="tools">The tools of the run that resumes.</param>
@@ -166,17 +203,17 @@ public static class ToolApprovalRequests
         }
 
         var history = messages.Where(message => message is not null).ToArray();
-        var markedRequests = new Dictionary<string, ToolApprovalRequestContent>(StringComparer.Ordinal);
+        var checkedRequests = new Dictionary<string, ToolApprovalRequestContent>(StringComparer.Ordinal);
 
         foreach (var request in history.SelectMany(message => message.Contents).OfType<ToolApprovalRequestContent>())
         {
-            if (request.ToolCall is FunctionCallContent && NeedsNoApproval(request))
+            if (request.ToolCall is FunctionCallContent && (NeedsNoApproval(request) || GetToolType(request) is not null))
             {
-                markedRequests.TryAdd(request.RequestId, request);
+                checkedRequests.TryAdd(request.RequestId, request);
             }
         }
 
-        if (markedRequests.Count == 0)
+        if (checkedRequests.Count == 0)
         {
             return;
         }
@@ -186,16 +223,20 @@ public static class ToolApprovalRequests
             for (var index = 0; index < message.Contents.Count; index++)
             {
                 if (message.Contents[index] is not ToolApprovalResponseContent { Approved: true } response ||
-                    !markedRequests.TryGetValue(response.RequestId, out var request))
+                    !checkedRequests.TryGetValue(response.RequestId, out var request))
                 {
                     continue;
                 }
 
                 var namedTools = GetToolsNamed(tools, ((FunctionCallContent)request.ToolCall).Name);
 
-                if (namedTools.Length > 0 && !AreFunctionsThatNeedNoApproval(namedTools))
+                var isRejected = NeedsNoApproval(request)
+                    ? namedTools.Length > 0 && !AreFunctionsThatNeedNoApproval(namedTools)
+                    : namedTools.Any(tool => IsClientTool(tool) != (GetToolType(request) == AIToolAccessSubjectType.ClientTool) || IsAnotherTool(tool, request));
+
+                if (isRejected)
                 {
-                    message.Contents[index] = request.CreateResponse(approved: false, reason: NowRequiresApprovalReason);
+                    message.Contents[index] = request.CreateResponse(approved: false, reason: IsRefused(request) ? RefusedReason : NowRequiresApprovalReason);
                 }
             }
         }
@@ -211,6 +252,137 @@ public static class ToolApprovalRequests
         return request?.AdditionalProperties is not null &&
             request.AdditionalProperties.TryGetValue(NeedsNoApprovalProperty, out var value) &&
             value is true;
+    }
+
+    /// <summary>
+    /// Determines whether a tool approval request was marked as one whose call the access gate refused before anyone was
+    /// asked.
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <returns><see langword="true"/> when the call was refused.</returns>
+    public static bool IsRefused(ToolApprovalRequestContent request)
+    {
+        return request?.AdditionalProperties is not null &&
+            request.AdditionalProperties.TryGetValue(RefusedProperty, out var value) &&
+            value is true;
+    }
+
+    /// <summary>
+    /// Keeps with an approval request the tool it asks about: for the audit record of a call a person rejects, and so that
+    /// the run that resumes calls no other tool of the same name (see <see cref="RejectApprovalsThatNowNeedAPerson"/>).
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <param name="subject">The tool.</param>
+    public static void SetTool(ToolApprovalRequestContent request, AIToolAccessSubject subject)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(subject);
+
+        request.AdditionalProperties ??= [];
+        request.AdditionalProperties[ToolTypeProperty] = subject.Type;
+        request.AdditionalProperties[ToolKindProperty] = subject.Kind;
+        request.AdditionalProperties[ToolIdentityProperty] = GetIdentity(subject);
+    }
+
+    /// <summary>
+    /// Copies the tool an approval request asks about (see <see cref="SetTool"/>) to the stored call.
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <param name="call">The stored call.</param>
+    public static void CopyTool(ToolApprovalRequestContent request, ChatTurnToolCall call)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+
+        if (request?.AdditionalProperties is not { } properties)
+        {
+            return;
+        }
+
+        if (properties.TryGetValue(ToolTypeProperty, out var type) && type is AIToolAccessSubjectType toolType)
+        {
+            call.ToolType = toolType;
+        }
+
+        if (properties.TryGetValue(ToolKindProperty, out var kind) && kind is AIToolKind toolKind)
+        {
+            call.ToolKind = toolKind;
+        }
+
+        if (properties.TryGetValue(ToolIdentityProperty, out var identity) && identity is string toolIdentity)
+        {
+            call.ToolIdentity = toolIdentity;
+        }
+    }
+
+    /// <summary>
+    /// Copies the tool a stored call was kept with to the approval request made again for it by the run that resumes.
+    /// </summary>
+    /// <param name="call">The stored call.</param>
+    /// <param name="request">The tool approval request.</param>
+    public static void CopyTool(ChatTurnToolCall call, ToolApprovalRequestContent request)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (call.ToolType is not { } toolType)
+        {
+            return;
+        }
+
+        request.AdditionalProperties ??= [];
+        request.AdditionalProperties[ToolTypeProperty] = toolType;
+
+        if (call.ToolKind is { } toolKind)
+        {
+            request.AdditionalProperties[ToolKindProperty] = toolKind;
+        }
+
+        if (!string.IsNullOrEmpty(call.ToolIdentity))
+        {
+            request.AdditionalProperties[ToolIdentityProperty] = call.ToolIdentity;
+        }
+    }
+
+    /// <summary>
+    /// Gets a value that tells a tool from another one of the same name. Clients read stored calls, so it is a hash: it
+    /// doesn't give away the id of the connection or record the tool comes from.
+    /// </summary>
+    private static string GetIdentity(AIToolAccessSubject subject)
+    {
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(subject.Key)), 0, 16);
+    }
+
+    /// <summary>
+    /// Determines whether a tool is not the one an approval request asked about. A request kept by an earlier version
+    /// doesn't say which tool it was, and a tool without an access check is not known by its source.
+    /// </summary>
+    private static bool IsAnotherTool(AITool tool, ToolApprovalRequestContent request)
+    {
+        return request.AdditionalProperties is { } properties &&
+            properties.TryGetValue(ToolIdentityProperty, out var value) &&
+            value is string identity &&
+            tool.GetService<AIToolAccessSubject>() is { } subject &&
+            !string.Equals(GetIdentity(subject), identity, StringComparison.Ordinal);
+    }
+
+    private static AIToolAccessSubjectType? GetToolType(ToolApprovalRequestContent request)
+    {
+        return request.AdditionalProperties is { } properties &&
+            properties.TryGetValue(ToolTypeProperty, out var type) &&
+            type is AIToolAccessSubjectType toolType
+                ? toolType
+                : null;
+    }
+
+    /// <summary>
+    /// Determines whether the client runs a tool: one offered as the client's, such as a page tool, or a declaration the
+    /// server has no function for.
+    /// </summary>
+    private static bool IsClientTool(AITool tool)
+    {
+        return tool.GetService<AIToolAccessSubject>() is { } subject
+            ? subject.Type == AIToolAccessSubjectType.ClientTool
+            : tool is not AIFunction;
     }
 
     /// <summary>

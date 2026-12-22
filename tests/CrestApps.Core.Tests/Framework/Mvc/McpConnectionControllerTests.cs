@@ -15,11 +15,11 @@ public sealed class McpConnectionControllerTests
     [Fact]
     public async Task Create_WithAnonymousSseAuthentication_CreatesConnection()
     {
-        var catalog = new Mock<ICatalog<McpConnection>>();
+        var catalog = new Mock<ISourceCatalogManager<McpConnection>>();
         McpConnection createdConnection = null;
         catalog.Setup(store => store.CreateAsync(It.IsAny<McpConnection>(), It.IsAny<CancellationToken>()))
             .Callback<McpConnection, CancellationToken>((connection, _) => createdConnection = connection);
-        var controller = new McpConnectionController(catalog.Object, new PassthroughDataProtectionProvider(), TimeProvider.System);
+        var controller = new McpConnectionController(catalog.Object, new PassthroughDataProtectionProvider(), TimeProvider.System, Mock.Of<IMcpServerMetadataCacheProvider>(), Mock.Of<IMcpToolPinService>());
         var model = new McpConnectionViewModel
         {
             DisplayText = "Local MCP",
@@ -30,8 +30,10 @@ public sealed class McpConnectionControllerTests
 
         var result = await controller.Create(model);
 
+        // A new connection offers no tools until they are accepted, so creating one opens its tools page.
         var redirectResult = Assert.IsType<RedirectToActionResult>(result);
-        Assert.Equal("Index", redirectResult.ActionName);
+        Assert.Equal(nameof(McpConnectionController.Tools), redirectResult.ActionName);
+        Assert.Equal(createdConnection.ItemId, redirectResult.RouteValues["id"]);
         Assert.True(controller.ModelState.IsValid);
         Assert.NotNull(createdConnection);
         Assert.Equal("Local MCP", createdConnection.DisplayText);
@@ -45,8 +47,8 @@ public sealed class McpConnectionControllerTests
     [Fact]
     public async Task Create_WithUndefinedAuthenticationType_ReturnsValidationError()
     {
-        var catalog = new Mock<ICatalog<McpConnection>>();
-        var controller = new McpConnectionController(catalog.Object, new PassthroughDataProtectionProvider(), TimeProvider.System);
+        var catalog = new Mock<ISourceCatalogManager<McpConnection>>();
+        var controller = new McpConnectionController(catalog.Object, new PassthroughDataProtectionProvider(), TimeProvider.System, Mock.Of<IMcpServerMetadataCacheProvider>(), Mock.Of<IMcpToolPinService>());
         var model = new McpConnectionViewModel
         {
             DisplayText = "Local MCP",

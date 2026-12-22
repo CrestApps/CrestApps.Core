@@ -55,4 +55,11 @@ public sealed class CopilotOptions
     /// The Azure API version (only used when ProviderType is "azure").
     /// </summary>
     public string AzureApiVersion { get; set; }
+
+    /// <summary>
+    /// The longest a Copilot session may run before it is stopped, its runtime process ended and its folder deleted, so a
+    /// runtime that never reports the session idle or failed does not hold the request forever. Defaults to 15 minutes; it
+    /// must be more than zero and at most one day. Long agent runs may need more, and a public site may want less.
+    /// </summary>
+    public TimeSpan SessionTimeout { get; set; } = CopilotOptionsDefaults.SessionTimeout;
 }

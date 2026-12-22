@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Security.Claims;
 using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Clients;
@@ -11,6 +12,7 @@ using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Tooling;
 using CrestApps.Core.Templates.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Caching.Distributed;
@@ -55,14 +57,19 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
 
-        var listTool = services.AddCoreAITool<ListItemsTool>(ListItemsTool.TheName).Selectable();
+        // Most tests are about approvals, so every caller may use the tools; a test of the access rules changes them in
+        // its configure delegate and sets the caller.
+        services.AddAuthorizationCore();
+        services.AddSingleton<IUserAccessor>(Caller);
+
+        var listTool = services.AddCoreAITool<ListItemsTool>(ListItemsTool.TheName).AnonymousSafe().Selectable();
 
         if (listRequiresApproval)
         {
             listTool.RequireApproval();
         }
 
-        services.AddCoreAITool<DeleteItemTool>(DeleteItemTool.TheName).AsDestructive().Selectable();
+        services.AddCoreAITool<DeleteItemTool>(DeleteItemTool.TheName).AsDestructive().RequirePermission(TestAccessSubjects.Everyone()).Selectable();
 
         var agent = new AIProfile
         {
@@ -72,6 +79,9 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             Type = AIProfileType.Agent,
         };
         agent.Put(new AgentMetadata { AllowToolInvocation = true });
+
+        // The tests are about the agent's tools: anyone may call the agent itself.
+        agent.Put(new AIAgentAccessMetadata { Callers = AIToolCallers.Anyone });
 
         var profiles = new Mock<IAIProfileManager>();
         profiles.Setup(manager => manager.GetAsync(AIProfileType.Agent, It.IsAny<CancellationToken>()))
@@ -101,10 +111,10 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         services.AddSingleton(deployments.Object);
         services.AddSingleton(clientFactory.Object);
         services.AddSingleton<IToolMaterializer>(provider => new DefaultToolMaterializer(
-            Mock.Of<IAIToolAccessEvaluator>(),
-            provider.GetRequiredService<IOptions<AIToolDefinitionOptions>>(),
+            provider.GetRequiredService<IAIToolAccessGate>(),
             provider,
-            NullLogger<DefaultToolMaterializer>.Instance));
+            NullLogger<DefaultToolMaterializer>.Instance,
+            provider.GetRequiredService<IUserAccessor>()));
         services.AddSingleton<IAICompletionService>(provider => new CompletionService(new ProviderAICompletionClient<TestProvider>(
             provider.GetRequiredService<IAIClientFactory>(),
             NullLoggerFactory.Instance,
@@ -113,7 +123,6 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             [
                 new FunctionInvocationAICompletionServiceHandler(
                     provider.GetRequiredService<IToolMaterializer>(),
-                    Mock.Of<IUserAccessor>(),
                     NullLogger<FunctionInvocationAICompletionServiceHandler>.Instance),
             ],
             new DefaultAIOptions { EnableDistributedCaching = false },
@@ -121,20 +130,24 @@ internal sealed class AgentApprovalTestHarness : IDisposable
             provider.GetRequiredService<IAIDeploymentManager>())));
         services.AddSingleton<IToolRegistry>(provider => new DefaultToolRegistry(
             [
-                new AgentToolRegistryProvider(provider.GetRequiredService<IAIProfileManager>()),
+                new AgentToolRegistryProvider(provider.GetRequiredService<IAIProfileManager>(), provider),
                 new ProfileToolRegistryProvider(provider.GetRequiredService<IOptions<AIToolDefinitionOptions>>()),
             ],
             provider.GetRequiredService<IOptions<AIToolDefinitionOptions>>(),
             new LuceneTextTokenizer(),
-            NullLogger<DefaultToolRegistry>.Instance));
+            provider.GetRequiredService<IAIToolAccessGate>(),
+            NullLogger<DefaultToolRegistry>.Instance,
+            provider.GetRequiredService<IUserAccessor>(),
+            provider.GetService<IAIToolAuditSink>()));
+        // A test may register its own template service, to see what the orchestrator renders, and its own options.
         services.AddSingleton(provider => new DefaultOrchestrator(
             provider.GetRequiredService<IAICompletionService>(),
             provider.GetRequiredService<IAIClientFactory>(),
-            Mock.Of<ITemplateService>(),
+            provider.GetService<ITemplateService>() ?? Mock.Of<ITemplateService>(),
             provider.GetRequiredService<IAIDeploymentManager>(),
             provider.GetRequiredService<IToolRegistry>(),
             new LuceneTextTokenizer(),
-            Options.Create(new DefaultOrchestratorOptions()),
+            provider.GetRequiredService<IOptions<DefaultOrchestratorOptions>>(),
             NullLogger<DefaultOrchestrator>.Instance));
         services.AddSingleton<IOrchestratorResolver>(provider => new OrchestratorResolver(provider.GetRequiredService<DefaultOrchestrator>()));
         services.AddSingleton<IOrchestrationContextBuilder>(AgentContexts);
@@ -148,6 +161,12 @@ internal sealed class AgentApprovalTestHarness : IDisposable
     /// Gets the scripted model both the assistant and the agent run on.
     /// </summary>
     public ScriptedModel Model { get; } = new();
+
+    /// <summary>
+    /// Gets the caller of the runs: a signed-in person until a test sets <see cref="TestCaller.User"/>. The delete tool
+    /// is destructive, which a visitor never gets through a permission.
+    /// </summary>
+    public TestCaller Caller { get; } = new();
 
     /// <summary>
     /// Gets the builder that makes the agent's orchestration context, and keeps each context it built.
@@ -289,6 +308,11 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         public Action OnAgentRequest { get; set; }
 
         /// <summary>
+        /// Gets the names of the tools each request to the model offered, the assistant's and the agent's.
+        /// </summary>
+        public List<string[]> OfferedToolNames { get; } = [];
+
+        /// <summary>
         /// Gets or sets a value indicating whether the agent deletes item 8 after item 7, in a second call that
         /// needs an approval of its own.
         /// </summary>
@@ -338,6 +362,7 @@ internal sealed class AgentApprovalTestHarness : IDisposable
                 : AnswerAsAgent(messages);
 
             (isAssistant ? AssistantRequests : AgentRequests).Add(messages);
+            OfferedToolNames.Add(options?.Tools?.Select(tool => tool.Name).ToArray() ?? []);
 
             if (!isAssistant)
             {
@@ -448,6 +473,14 @@ internal sealed class AgentApprovalTestHarness : IDisposable
 
             return ValueTask.FromResult(context);
         }
+    }
+
+    /// <summary>
+    /// The caller the harness's runs are made for.
+    /// </summary>
+    public sealed class TestCaller : IUserAccessor
+    {
+        public ClaimsPrincipal User { get; set; } = new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test"));
     }
 
     public sealed class ListItemsTool : AIFunction

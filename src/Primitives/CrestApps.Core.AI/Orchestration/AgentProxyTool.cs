@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Extensions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Security;
 using Cysharp.Text;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -94,11 +95,27 @@ internal sealed class AgentProxyTool : AIFunction
         {
             var profileManager = arguments.Services.GetRequiredService<IAIProfileManager>();
             var profiles = await profileManager.GetAsync(AIProfileType.Agent, cancellationToken);
-            var agentProfile = profiles?.FirstOrDefault(p => string.Equals(p.Name, _agentProfileName, StringComparison.OrdinalIgnoreCase));
+            // The agent of the exact name runs; another casing is a fallback only, so "Support" never runs "support".
+            var agentProfile = profiles?.FirstOrDefault(p => string.Equals(p.Name, _agentProfileName, StringComparison.Ordinal))
+                ?? profiles?.FirstOrDefault(p => string.Equals(p.Name, _agentProfileName, StringComparison.OrdinalIgnoreCase));
 
             if (agentProfile is null)
             {
                 logger.LogWarning("Agent profile '{AgentName}' not found.", _agentProfileName);
+
+                return $"Agent '{_agentProfileName}' is not available.";
+            }
+
+            // The agent's own rule decides whether this caller may call it, whatever path reached it (a profile chat,
+            // the MCP server or an A2A host): a caller who may not gets the same answer as for a missing agent.
+            if (!await MayCallAsync(arguments, agentProfile, cancellationToken))
+            {
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    logger.LogInformation("The caller may not call the agent '{AgentName}'.", _agentProfileName);
+                }
+
+                AIToolInvocation.ReportRefusal("agent_access");
 
                 return $"Agent '{_agentProfileName}' is not available.";
             }
@@ -118,8 +135,27 @@ internal sealed class AgentProxyTool : AIFunction
         {
             logger.LogError(ex, "Failed to execute agent '{AgentName}'.", _agentProfileName);
 
+            // The error becomes the agent's answer, so the call is marked failed: its audit record and telemetry say so.
+            AIToolInvocation.ReportFailure();
+
             return $"An error occurred while executing agent '{_agentProfileName}'.";
         }
+    }
+
+    private static async ValueTask<bool> MayCallAsync(AIFunctionArguments arguments, AIProfile agentProfile, CancellationToken cancellationToken)
+    {
+        var subject = AIToolAccessSubject.ForAgentProfile(agentProfile);
+        var gate = arguments.Services.GetService<IAIToolAccessGate>();
+
+        if (gate is null)
+        {
+            return subject.Rule?.IsAnonymousSafe == true;
+        }
+
+        var caller = AIToolCaller.From(arguments.Services.GetService<IUserAccessor>());
+        var decision = await gate.CanCallAsync(subject, caller, arguments, cancellationToken);
+
+        return decision?.IsAllowed == true;
     }
 
     private static bool ShouldRunWithTools(AIProfile agentProfile)
@@ -307,7 +343,18 @@ internal sealed class AgentProxyTool : AIFunction
             {
                 // The agent goes on from what it did before it paused: the calls that ran are in the conversation
                 // with their results, so they are not made again, and the waiting calls come with the answers.
-                orchestrationContext.ConversationHistory = AgentRunHistory.BuildResumeHistory(task, resumption);
+                var denials = new List<AIToolApprovalDenial>();
+
+                orchestrationContext.ConversationHistory = AgentRunHistory.BuildResumeHistory(task, resumption, denials);
+
+                // What the person rejected, or did not answer, in the agent's paused run is audited like the assistant's
+                // own calls: by the caller that resumed the turn.
+                await AIToolAuditor.RecordApprovalDenialsAsync(
+                    services,
+                    AIToolCaller.From(services.GetService<IUserAccessor>()),
+                    denials,
+                    services.GetService<ILogger<AgentProxyTool>>(),
+                    cancellationToken);
 
                 // That conversation is one task of the agent, not past messages of a chat: a limit on past messages
                 // must not cut the task or the agent's earlier calls off.

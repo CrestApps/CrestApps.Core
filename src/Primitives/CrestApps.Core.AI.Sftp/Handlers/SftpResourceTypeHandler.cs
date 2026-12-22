@@ -43,6 +43,12 @@ public sealed class SftpResourceTypeHandler : RemoteFileResourceHandlerBase<Sftp
     protected override string TransportName => "SFTP";
 
     /// <inheritdoc />
+    protected override string GetRootPath(SftpConnectionMetadata metadata)
+    {
+        return metadata?.RootPath;
+    }
+
+    /// <inheritdoc />
     protected override long? GetMaxResourceBytes(SftpConnectionMetadata metadata)
     {
         return metadata.MaxResourceBytes;
