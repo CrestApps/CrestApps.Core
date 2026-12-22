@@ -62,6 +62,51 @@ public sealed class AIToolAccessGateCacheTests
     }
 
     /// <summary>
+    /// Verifies that the decision for a tool whose rule is built anew for each offer, as for the tools of a connection, is
+    /// made once per scope, and made again when what decides differs: the permission, its resource, the kind, the tool or
+    /// the caller.
+    /// </summary>
+    [Fact]
+    public async Task AnOfferOfAnEqualRule_IsReused_AndOneThatDiffersIsDecidedAgain()
+    {
+        // Arrange
+        var checks = 0;
+        var resolver = new Mock<IAIToolPermissionResolver>();
+        resolver.Setup(instance => instance.ResolveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((AIToolPermissionCheck)null).Callback(() => checks++);
+        resolver.Setup(instance => instance.ResolveDefaultAsync(It.IsAny<AIToolAccessResource>(), It.IsAny<CancellationToken>())).ReturnsAsync((AIToolPermissionCheck)null).Callback(() => checks++);
+        using var provider = new ServiceCollection()
+            .AddLogging()
+            .AddAuthorizationCore()
+            .AddSingleton(resolver.Object)
+            .AddScoped<IAIToolAccessGate, DefaultAIToolAccessGate>()
+            .BuildServiceProvider(validateScopes: true);
+        using var scope = provider.CreateScope();
+        var gate = scope.ServiceProvider.GetRequiredService<IAIToolAccessGate>();
+        var ana = Caller("ana");
+        Func<AIToolAccessRule> read = () => AIToolAccessRule.ForPermissionNames(["Read"]);
+        Func<AIToolAccessRule> connection = () => AIToolAccessRule.ForDefaultPermission(new AIToolAccessResource(AIToolAccessResourceType.McpConnection, "c1", "CRM"));
+
+        // Act and assert: each line is a decision of its own, asked for twice.
+        await OfferTwiceAsync(read, 1);
+        await OfferTwiceAsync(connection, 2);
+        await OfferTwiceAsync(() => AIToolAccessRule.ForPermissionNames(["Write"]), 3);
+        await OfferTwiceAsync(() => AIToolAccessRule.ForDefaultPermission(new AIToolAccessResource(AIToolAccessResourceType.McpConnection, "c2", "CRM")), 4);
+        await OfferTwiceAsync(read, 5, kind: AIToolKind.Destructive);
+        await OfferTwiceAsync(read, 6, name: "other");
+        await OfferTwiceAsync(read, 7, caller: Caller("bob"));
+
+        async Task OfferTwiceAsync(Func<AIToolAccessRule> rule, int expected, AIToolKind kind = AIToolKind.Read, string name = "lookup", AIToolCaller caller = null)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                Assert.False(await gate.CanOfferAsync(AIToolAccessSubject.Create(AIToolAccessSubjectType.McpTool, name, "c1", rule(), kind), caller ?? ana, TestContext.Current.CancellationToken));
+            }
+
+            Assert.Equal(expected, checks);
+        }
+    }
+
+    /// <summary>
     /// Verifies that a tool that hands its arguments to another tool does not pass on the mark that its own call was
     /// checked: the other tool is checked against its own rule.
     /// </summary>

@@ -139,6 +139,12 @@ internal static class AgentRunHistory
                 ? ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(requestId, toolCall)
                 : new ToolApprovalRequestContent(requestId, toolCall);
 
+            if (!waitedForItsRound)
+            {
+                // The completion client compares what the person was asked about with the tools of the resumed run.
+                ToolApprovalRequests.CopyTool(call, request);
+            }
+
             if (refused)
             {
                 request.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;

@@ -38,7 +38,7 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
     /// </summary>
     internal const int MaxRememberedOffers = 2048;
 
-    private readonly Dictionary<(string Key, ClaimsPrincipal Principal, AIToolAccessRule Rule), bool> _offers = [];
+    private readonly Dictionary<OfferKey, bool> _offers = [];
     private readonly IServiceProvider _services;
     private readonly ILogger _logger;
 
@@ -72,7 +72,7 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
             return true;
         }
 
-        var key = (tool.Key, caller.Principal, tool.Rule);
+        var key = OfferKey.Create(tool, caller);
 
         lock (_offers)
         {
@@ -397,5 +397,35 @@ public class DefaultAIToolAccessGate : IAIToolAccessGate
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// What an offer decision depends on. The rule of a connection's tool, a tool instance or an agent is built anew each
+    /// time, so a rule is compared by what it asks for, not as an object.
+    /// </summary>
+    private readonly record struct OfferKey(
+        string Tool,
+        AIToolKind Kind,
+        ClaimsPrincipal Principal,
+        bool RequiresSignedInUser,
+        IAuthorizationRequirement Requirement,
+        Type PolicyType,
+        string PermissionNames,
+        (AIToolAccessResourceType Type, string Id, string Name)? DefaultPermission)
+    {
+        public static OfferKey Create(AIToolAccessSubject tool, AIToolCaller caller)
+        {
+            var rule = tool.Rule;
+
+            return new OfferKey(
+                tool.Key,
+                tool.Kind,
+                caller.Principal,
+                rule.RequiresSignedInUser,
+                rule.Requirement,
+                rule.PolicyType,
+                rule.PermissionNames is null ? null : string.Join('\u001f', rule.PermissionNames),
+                rule.DefaultPermissionResource is { } resource ? (resource.Type, resource.Id, resource.Name) : null);
+        }
     }
 }

@@ -92,4 +92,11 @@ public sealed class ChatTurnToolCall
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AIToolKind? ToolKind { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value that tells the tool from another one of the same name, for a call that waits or waited for an
+    /// approval, so an approval never runs another tool. <see langword="null"/> when it is not known.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string ToolIdentity { get; set; }
 }

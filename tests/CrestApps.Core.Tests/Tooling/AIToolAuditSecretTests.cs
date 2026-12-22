@@ -26,6 +26,9 @@ public sealed class AIToolAuditSecretTests
     [InlineData("""{"command":"npx","arguments":["server","--password","hunter2"]}""")]
     [InlineData("""{"name":"ocp-apim-subscription-key","value":"hunter2"}""")]
     [InlineData("""{"x-functions-key":"hunter2"}""")]
+    [InlineData("""{"passphrase":"correct hunter2 battery"}""")]
+    [InlineData("""{"accesskey":"hunter2","accountkey":"hunter2","signingkey":"hunter2"}""")]
+    [InlineData("""["ssh","--passphrase","hunter2"]""")]
     [InlineData("""{"url":"https://example.com/?api_key=hunter2"}""")]
     public void Arguments_LeaveOutASecretInJson(string json)
     {
