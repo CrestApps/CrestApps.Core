@@ -173,7 +173,7 @@ Each AI profile of type `Agent` becomes either:
 - An **independent Agent Card** (default behavior), or
 - A **skill on a combined Agent Card** (when `ExposeAgentsAsSkill` is `true`)
 
-This includes **code-defined system agents** contributed through `IAIProfileProvider`. For example, the built-in Tabular Data Agent is hidden from the MVC and Blazor agent pickers because it is always available and system-managed, but it is still published through the A2A host because the host reads the merged `IAIProfileManager.GetAsync(AIProfileType.Agent)` result. The built-in document agents are open to anyone the host lets in, visitors included: require authentication on the A2A endpoints when they should not be. Each of their tools is still checked for the caller.
+This does not include **code-defined system agents** contributed through `IAIProfileProvider`. For example, the built-in Tabular Data Agent is hidden from the MVC and Blazor agent pickers because it is always available and system-managed. The merged `IAIProfileManager.GetAsync(AIProfileType.Agent)` result holds these agents too, so a host decides whether to publish them. The sample hosts leave out every agent with `AgentMetadata.IsSystem`: the built-in document agents work on the documents of a chat, which an A2A client has none of, and they are open to anyone. A request that names one is answered as not found.
 
 ### Agent Card Structure (A2A Protocol)
 
@@ -233,7 +233,7 @@ This approach is useful when:
 - The client's AI model should choose which skill to invoke based on the task
 - You want to simplify discovery for clients that don't need to manage multiple connections
 
-Because system agents are part of the same merged agent list, they also appear here automatically. That means a hidden agent can remain unavailable for manual UI selection while still being discoverable to remote A2A clients.
+System agents do not appear here: the sample hosts leave them out of the cards and of the agents a request may name.
 
 ```csharp
 builder.Services.Configure<A2AHostOptions>(options =>

@@ -186,7 +186,7 @@ This is the same rule as for a tool on the assistant's own profile: where nobody
 
 ### Code-defined profiles and system agents
 
-Implement `IAIProfileProvider` to contribute code-defined profiles that are not persisted in the profile store. Provided profiles are merged into `IAIProfileManager.GetAsync(type)` for the requested profile type, and stored profiles with the same name take precedence. For system agents, return profiles when `type == AIProfileType.Agent`; they automatically flow to every consumer — the tool registry, `AgentProxyTool`, and the A2A host — while remaining read-only and hidden from the user-facing selection list. Mark them `AlwaysAvailable` (and optionally `AllowToolInvocation`) and set `IsSystem = true`:
+Implement `IAIProfileProvider` to contribute code-defined profiles that are not persisted in the profile store. Provided profiles are merged into `IAIProfileManager.GetAsync(type)` for the requested profile type, and stored profiles with the same name take precedence. For system agents, return profiles when `type == AIProfileType.Agent`; they automatically flow to every consumer — the tool registry and `AgentProxyTool` — while remaining read-only and hidden from the user-facing selection list. Mark them `AlwaysAvailable` (and optionally `AllowToolInvocation`) and set `IsSystem = true`:
 
 ```csharp
 internal sealed class MyAgentProvider : IAIProfileProvider
@@ -267,7 +267,7 @@ services.Configure<AIAgentOptions>(options =>
 Like every agent, a code-defined agent keeps all its tools while it runs; see
 [An agent keeps all its tools while it runs](#an-agent-keeps-all-its-tools-while-it-runs).
 
-### Pattern: hidden system agents that still participate in A2A
+### Pattern: hidden system agents
 
 The built-in **Tabular Data Agent** is the reference pattern for a framework-managed system agent:
 
@@ -277,14 +277,14 @@ The built-in **Tabular Data Agent** is the reference pattern for a framework-man
 - it sets `AIAgentAccessMetadata` with `Callers = AIToolCallers.Anyone`, so no permission is needed to hand it work
 - it enables `AllowToolInvocation` so it can use its own hidden SQL tools
 - it stays out of the AI Profile and Chat Interaction pickers because system agents are not user-selectable
-- it is still returned by `IAIProfileManager.GetAsync(AIProfileType.Agent)`, so the A2A host exposes it like any other agent
+- it is still returned by `IAIProfileManager.GetAsync(AIProfileType.Agent)`, so the tool registry offers it like any other agent; the sample hosts' A2A host and `McpServerOptions.ExposeAllAgents` leave it out, because it works on the documents of a chat
 
 The built-in **PDF Agent** (`pdf-agent`, registered by `AddPdf()`) follows the same pattern with its own
 hidden PDF tools, over a per-conversation workspace that keeps the documents it composes and the working
 copies of the PDFs it edits; see [AI Documents](./ai-documents.md#pdf-files-and-the-pdf-agent). Set
 `PdfAgentOptions.Enabled = false` to leave it out.
 
-Use the same pattern for additional code-defined system agents when you want a capability to be automatically present for orchestration and remotely invocable over A2A without making it a manual UI choice.
+Use the same pattern for additional code-defined system agents when you want a capability to be automatically present for orchestration without making it a manual UI choice. To let remote clients call an agent, define it without `IsSystem`, or name it in `McpServerOptions.Agents` for MCP clients.
 
 The built-in **Presentation Agent** (`presentation-agent`, registered by `AddOpenXml()`) follows it too: its
 hidden PowerPoint tools work on a per-conversation workspace of decks, and a steering handler tells the

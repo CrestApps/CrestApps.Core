@@ -94,6 +94,11 @@ public sealed class AIToolAuditSecretTests
     [InlineData("--token=hunter2 --page 2", "--token=… --page 2")]
     [InlineData("-----BEGIN RSA PRIVATE KEY-----\nhunter2\n-----END RSA PRIVATE KEY----- ok", "-----BEGIN RSA PRIVATE KEY-----…-----END RSA PRIVATE KEY----- ok")]
     [InlineData("-----BEGIN PRIVATE KEY-----\nhunter2", "-----BEGIN PRIVATE KEY-----…")]
+    [InlineData("private_key: -----BEGIN PRIVATE KEY-----\nhunter2\nhunter2\n-----END PRIVATE KEY----- ok", "private_key: -----BEGIN PRIVATE KEY-----…-----END PRIVATE KEY----- ok")]
+    [InlineData("PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nhunter2\n-----END RSA PRIVATE KEY-----", "PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----…-----END RSA PRIVATE KEY-----")]
+    [InlineData("tool '--token' 'hunter2' ok", "tool '--token' '…' ok")]
+    [InlineData("-ArgumentList '--token','hunter2'", "-ArgumentList '--token','…'")]
+    [InlineData("tool --api-key \\\n  hunter2 --page 2", "tool --api-key \\   … --page 2")]
     [InlineData("it is eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.hunter2 now", "it is … now")]
     public void Text_HidesTheCredentialsItSpellsOut(string text, string expected)
     {
@@ -144,7 +149,7 @@ public sealed class AIToolAuditSecretTests
     [Fact]
     public void AnyText_IsReadQuickly_AndNeverThrows()
     {
-        string[] parts = ["-----BEGIN ", "-----BEGIN PRIVATE KEY-----", "--token ", "-", "token=", "token: ", "://", "://a@", "bearer ", "basic ", "eyJ", "eyJ.", "::", "= ", "\"", "'\\", "password=\"\\", "a", " ", "\ud800", "Cookie: \"", "[{"];
+        string[] parts = ["'--token'", "--token \\\n", "key: -----BEGIN ", "-----BEGIN ", "-----BEGIN PRIVATE KEY-----", "--token ", "-", "token=", "token: ", "://", "://a@", "bearer ", "basic ", "eyJ", "eyJ.", "::", "= ", "\"", "'\\", "password=\"\\", "a", " ", "\ud800", "Cookie: \"", "[{"];
         var started = Stopwatch.GetTimestamp();
 
         foreach (var part in parts)

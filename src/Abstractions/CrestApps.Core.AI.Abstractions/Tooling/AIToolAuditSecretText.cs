@@ -238,6 +238,12 @@ internal static class AIToolAuditSecretText
             return end > start;
         }
 
+        // A private key has spaces and lines of its own.
+        if (text[start..].StartsWith(PemBegin, StringComparison.Ordinal))
+        {
+            return TryFindPrivateKey(text, start + PemBegin.Length, out start, out end);
+        }
+
         var isAssignment = text[separator] == '=';
 
         end = SkipValue(text, start, isAssignment);
@@ -257,8 +263,9 @@ internal static class AIToolAuditSecretText
     }
 
     /// <summary>
-    /// Finds the value of a command line option whose name looks secret, such as <c>--api-key x</c>. The value after a
-    /// <c>=</c> or a <c>:</c> is found by that mark.
+    /// Finds the value of a command line option whose name looks secret, such as <c>--api-key x</c>, also when each has
+    /// its own quotes (<c>'--api-key', 'x'</c>) or the value is on the next line of a command. The value after a <c>=</c>
+    /// or a <c>:</c> is found by that mark.
     /// </summary>
     private static bool TryFindOptionValue(ReadOnlySpan<char> text, int index, out int start, out int end)
     {
@@ -279,7 +286,7 @@ internal static class AIToolAuditSecretText
             nameEnd++;
         }
 
-        start = SkipWhiteSpace(text, nameEnd);
+        start = SkipToOptionValue(text, nameEnd, isQuoted: index > 0 && nameEnd < text.Length && text[nameEnd] is '"' or '\'' && text[index - 1] == text[nameEnd]);
 
         // An option that takes no value is followed by the next option.
         if (start == nameEnd ||
@@ -302,6 +309,39 @@ internal static class AIToolAuditSecretText
         }
 
         return end > start;
+    }
+
+    /// <summary>
+    /// Finds where the value of an option starts, or the end of its name when nothing separates them.
+    /// </summary>
+    private static int SkipToOptionValue(ReadOnlySpan<char> text, int nameEnd, bool isQuoted)
+    {
+        if (isQuoted)
+        {
+            var next = SkipWhiteSpace(text, nameEnd + 1);
+
+            if (next < text.Length && text[next] == ',')
+            {
+                next = SkipWhiteSpace(text, next + 1);
+            }
+
+            return next == nameEnd + 1
+                ? nameEnd
+                : next;
+        }
+
+        var start = SkipWhiteSpace(text, nameEnd);
+
+        // The mark a shell reads as "goes on in the next line".
+        if (start > nameEnd &&
+            start + 1 < text.Length &&
+            text[start] is '\\' or '`' or '^' &&
+            text[start + 1] is '\r' or '\n')
+        {
+            start = SkipWhiteSpace(text, start + 1);
+        }
+
+        return start;
     }
 
     /// <summary>
