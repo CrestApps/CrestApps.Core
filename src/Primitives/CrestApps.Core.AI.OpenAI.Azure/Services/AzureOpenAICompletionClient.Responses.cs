@@ -167,23 +167,23 @@ public sealed partial class AzureOpenAICompletionClient
 
     /// <summary>
     /// Builds the Responses API prompts the way <see cref="AzureOpenAIChatMessageConverter"/> does for Chat Completions:
-    /// the system message, then the user messages that carry content and the text of the assistant answers, limited to
-    /// the configured number of past messages.
+    /// the system message, then the user messages that carry content, the text of the assistant answers and the tool
+    /// calls with their results, limited to the configured number of past messages.
     /// </summary>
     /// <remarks>
-    /// Only the text of an assistant message is kept. A stored function call without its result would make the
-    /// Responses API reject the request. There are two exceptions, both in a run that resumes after a person
-    /// answered tool approvals: the paused run's approval requests, which the function-invoking client turns into
-    /// calls and results before anything reaches the service, and the tool calls the paused turn made before it
-    /// paused, which are kept with their results so the model sees what the turn already did and does not do it
-    /// again.
+    /// Tool calls are kept only together with their results, because the Responses API rejects a function call without
+    /// its result. A paused run's approval requests are kept too: the function-invoking client turns them into calls
+    /// and results before anything reaches the service.
+    /// <para>
+    /// Unlike in the converter, tool calls and their results do not count toward the limit. A request that goes over
+    /// several pages makes many of them, and they would push out the request itself.
+    /// </para>
     /// </remarks>
     /// <param name="messages">The conversation messages.</param>
     /// <param name="context">The completion context.</param>
     private static List<ChatMessage> GetResponsesPrompts(IEnumerable<ChatMessage> messages, AICompletionContext context)
     {
         var source = messages.ToList();
-        var resumedTurnStart = GetResumedTurnStart(source);
         var history = new List<ChatMessage>();
 
         for (var index = 0; index < source.Count; index++)
@@ -198,7 +198,7 @@ public sealed partial class AzureOpenAICompletionClient
             {
                 history.Add(message);
             }
-            else if (resumedTurnStart >= 0 && index >= resumedTurnStart && IsAnsweredToolCallMessage(source, index))
+            else if (IsAnsweredToolCallMessage(source, index))
             {
                 // The calls and, in the next message, their results.
                 history.Add(message);
@@ -217,18 +217,23 @@ public sealed partial class AzureOpenAICompletionClient
             prompts.Add(new ChatMessage(ChatRole.System, context.SystemMessage));
         }
 
-        var kept = context.PastMessagesCount > 0
-            ? history.TakeLast(context.PastMessagesCount.Value).ToList()
-            : history;
+        var firstKept = history.Count;
+        var remaining = context.PastMessagesCount > 0
+            ? context.PastMessagesCount.Value
+            : int.MaxValue;
 
-        // A history cut to its newest messages can start with tool results whose tool calls were cut off, which the
-        // service rejects.
-        while (kept.Count > 0 && kept[0].Role == ChatRole.Tool)
+        // The cut is always at a message that counts, so it never separates a tool call from its result.
+        while (firstKept > 0 && remaining > 0)
         {
-            kept.RemoveAt(0);
+            firstKept--;
+
+            if (!AzureOpenAIChatMessageConverter.IsToolMessage(history[firstKept]))
+            {
+                remaining--;
+            }
         }
 
-        prompts.AddRange(kept);
+        prompts.AddRange(history.Skip(firstKept));
 
         return prompts;
     }
@@ -237,30 +242,6 @@ public sealed partial class AzureOpenAICompletionClient
     private static bool IsApprovalRequest(AIContent content)
     {
         return content is ToolApprovalRequestContent;
-    }
-
-    /// <summary>
-    /// Gets where the turn that paused for tool approvals starts, when the messages end with a person's answers to
-    /// them: after the last user message that has text.
-    /// </summary>
-    /// <param name="messages">The conversation messages.</param>
-    /// <returns>The index of the first message of the paused turn, or <c>-1</c> when the request does not resume one.</returns>
-    private static int GetResumedTurnStart(List<ChatMessage> messages)
-    {
-        if (messages.Count == 0 || !messages[^1].Contents.Any(content => content is ToolApprovalResponseContent))
-        {
-            return -1;
-        }
-
-        for (var index = messages.Count - 2; index >= 0; index--)
-        {
-            if (messages[index].Role == ChatRole.User && !string.IsNullOrEmpty(messages[index].Text))
-            {
-                return index + 1;
-            }
-        }
-
-        return 0;
     }
 #pragma warning restore MEAI001
 

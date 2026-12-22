@@ -651,8 +651,8 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
-    /// Verifies the Responses API request keeps only the text of past assistant answers, as Chat Completions does, so a
-    /// stored function call without its result never reaches the Responses API.
+    /// Verifies the Responses API request keeps only the text of an assistant message whose tool calls are not a complete
+    /// pair with the next message, so a function call without its result never reaches the Responses API.
     /// </summary>
     /// <param name="streaming">Whether to invoke the streaming path.</param>
     [Theory]
@@ -699,20 +699,142 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
-    /// Verifies a Responses API request that resumes after a person answered tool approvals keeps the tool calls the
-    /// paused turn made before it paused, with their results, so the model sees what the turn already did. The calls
-    /// of earlier turns are still left out.
+    /// Verifies a Responses API request that continues a turn on the page it opened keeps the tool calls the turn made
+    /// on the earlier pages, with their results and in order, so the model knows what it already read.
+    /// </summary>
+    /// <param name="streaming">Whether to invoke the streaming path.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Completion_WithResponsesApi_ContinuingOnTheNextPage_KeepsTheEarlierCallsAndResults(bool streaming)
+    {
+        var sent = await GetResponsesApiMessagesAsync(
+            [
+                new AIChatMessage(AIChatRole.User, "Tell me the order of the first two records."),
+                .. CreateAnsweredToolCall("open-1", "Opening record 1."),
+                .. CreateAnsweredToolCall("read-1", "Order: 20"),
+                new AIChatMessage(AIChatRole.Assistant, "Going back to the list."),
+                .. CreateAnsweredToolCall("open-list", "Opening the list."),
+                new AIChatMessage(AIChatRole.User, "The page has loaded. Continue with my last request."),
+            ],
+            pastMessagesCount: null,
+            streaming);
+
+        Assert.Equal(
+            [
+                "user: Tell me the order of the first two records.",
+                "call open-1",
+                "result open-1: Opening record 1.",
+                "call read-1",
+                "result read-1: Order: 20",
+                "assistant: Going back to the list.",
+                "call open-list",
+                "result open-list: Opening the list.",
+                "user: The page has loaded. Continue with my last request.",
+            ],
+            sent);
+    }
+
+    /// <summary>
+    /// Verifies a Responses API request for an ordinary follow-up message keeps the answered tool calls of the earlier
+    /// turn, and leaves out a call that has no result and a result that has no call.
+    /// </summary>
+    /// <param name="streaming">Whether to invoke the streaming path.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Completion_WithResponsesApi_FollowUpMessage_KeepsOnlyTheAnsweredCalls(bool streaming)
+    {
+        var sent = await GetResponsesApiMessagesAsync(
+            [
+                new AIChatMessage(AIChatRole.User, "Which items are there?"),
+                .. CreateAnsweredToolCall("answered", "Items: 7, 8"),
+                new AIChatMessage(AIChatRole.Assistant, [new Microsoft.Extensions.AI.FunctionCallContent("unanswered", "use_page")]),
+                new AIChatMessage(AIChatRole.Assistant, "There are two items."),
+                new AIChatMessage(AIChatRole.Tool, [new Microsoft.Extensions.AI.FunctionResultContent("without-call", "Items: 9")]),
+                new AIChatMessage(AIChatRole.User, "What are their numbers?"),
+            ],
+            pastMessagesCount: null,
+            streaming);
+
+        Assert.Equal(
+            [
+                "user: Which items are there?",
+                "call answered",
+                "result answered: Items: 7, 8",
+                "assistant: There are two items.",
+                "user: What are their numbers?",
+            ],
+            sent);
+    }
+
+    /// <summary>
+    /// Verifies the limit on past messages of a Responses API request counts the user messages and the assistant's text,
+    /// not the tool calls and results: calls made on several pages do not push out the request they were made for, and
+    /// a call is kept or left out together with its result.
+    /// </summary>
+    /// <param name="pastMessagesCount">The limit on past messages.</param>
+    /// <param name="expectedMessages">How many of the newest messages of the history are sent.</param>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 4)]
+    [InlineData(3, 9)]
+    [InlineData(4, 10)]
+    [InlineData(5, 13)]
+    [InlineData(100, 13)]
+    public async Task Completion_WithResponsesApi_PastMessagesCount_DoesNotCountToolCalls(int pastMessagesCount, int expectedMessages)
+    {
+        string[] history =
+        [
+            "user: Which records are there?",
+            "call list",
+            "result list: Records 1 and 2",
+            "assistant: There are two records.",
+            "user: Tell me the order of each.",
+            "call open-1",
+            "result open-1: Opening record 1.",
+            "call read-1",
+            "result read-1: Order: 20",
+            "assistant: The first is 20.",
+            "call open-2",
+            "result open-2: Opening record 2.",
+            "user: The page has loaded. Continue with my last request.",
+        ];
+
+        var sent = await GetResponsesApiMessagesAsync(
+            [
+                new AIChatMessage(AIChatRole.User, "Which records are there?"),
+                .. CreateAnsweredToolCall("list", "Records 1 and 2"),
+                new AIChatMessage(AIChatRole.Assistant, "There are two records."),
+                new AIChatMessage(AIChatRole.User, "Tell me the order of each."),
+                .. CreateAnsweredToolCall("open-1", "Opening record 1."),
+                .. CreateAnsweredToolCall("read-1", "Order: 20"),
+                new AIChatMessage(AIChatRole.Assistant, "The first is 20."),
+                .. CreateAnsweredToolCall("open-2", "Opening record 2."),
+                new AIChatMessage(AIChatRole.User, "The page has loaded. Continue with my last request."),
+            ],
+            pastMessagesCount,
+            streaming: true);
+
+        Assert.Equal(history.TakeLast(expectedMessages), sent);
+    }
+
+    /// <summary>
+    /// Verifies a Responses API request that resumes after a person answered tool approvals keeps the answered tool
+    /// calls of the paused turn and of the turns before it, with their results, so the model sees what was already done.
     /// </summary>
     /// <param name="streaming">Whether to invoke the streaming path.</param>
     /// <param name="pastMessagesCount">The limit on past messages, or <see langword="null"/> for none.</param>
     /// <param name="expectedMessages">How many messages the request has after the system message.</param>
+    /// <param name="expectedCalls">The ids of the tool calls the request has.</param>
     [Theory]
-    [InlineData(false, null, 7)]
-    [InlineData(true, null, 7)]
-    [InlineData(true, 4, 4)]
-    [InlineData(true, 3, 2)]
+    [InlineData(false, null, 9, new[] { "earlier-1", "create-1" })]
+    [InlineData(true, null, 9, new[] { "earlier-1", "create-1" })]
+    [InlineData(true, 4, 6, new[] { "create-1" })]
+    [InlineData(true, 3, 5, new[] { "create-1" })]
+    [InlineData(true, 2, 2, new string[0])]
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
-    public async Task Completion_WithResponsesApi_ResumingAfterAnApproval_KeepsTheCallsOfThePausedTurn(bool streaming, int? pastMessagesCount, int expectedMessages)
+    public async Task Completion_WithResponsesApi_ResumingAfterAnApproval_KeepsTheAnsweredCalls(bool streaming, int? pastMessagesCount, int expectedMessages, string[] expectedCalls)
     {
         var responsesClient = new CapturingChatClient();
         var clientFactory = new Mock<IAIClientFactory>(MockBehavior.Strict);
@@ -757,21 +879,9 @@ public sealed class AzureOpenAICompletionClientPromptTests
         var calls = messages.SelectMany(message => message.Contents).OfType<Microsoft.Extensions.AI.FunctionCallContent>().Select(call => call.CallId).ToList();
         var results = messages.SelectMany(message => message.Contents).OfType<Microsoft.Extensions.AI.FunctionResultContent>().Select(result => result.CallId).ToList();
 
-        // A call of an earlier turn and a call without a result are never sent, and a result is never sent
-        // without its call.
-        Assert.DoesNotContain("earlier-1", calls);
-        Assert.DoesNotContain("unanswered-1", calls);
-        Assert.Equal(calls, results);
-
-        if (expectedMessages >= 4)
-        {
-            Assert.Equal(["create-1"], calls);
-        }
-        else
-        {
-            // The limit cut the call off, so its result is dropped with it.
-            Assert.Empty(calls);
-        }
+        // A call without a result is never sent, and neither is a result without its call.
+        Assert.Equal(expectedCalls, calls);
+        Assert.Equal(expectedCalls, results);
     }
 #pragma warning restore MEAI001
 
@@ -1367,6 +1477,62 @@ public sealed class AzureOpenAICompletionClientPromptTests
         }
 
         Assert.NotEmpty(updates);
+    }
+
+    /// <summary>
+    /// Sends messages through the Responses API path and describes the messages the request had after the system message.
+    /// </summary>
+    /// <param name="messages">The conversation messages.</param>
+    /// <param name="pastMessagesCount">The limit on past messages, or <see langword="null"/> for none.</param>
+    /// <param name="streaming">Whether to invoke the streaming path.</param>
+    /// <returns>One line per message: its tool call, its tool result, or its role and text.</returns>
+    private static async Task<IEnumerable<string>> GetResponsesApiMessagesAsync(
+        IEnumerable<AIChatMessage> messages,
+        int? pastMessagesCount,
+        bool streaming)
+    {
+        var responsesClient = new CapturingChatClient();
+        var clientFactory = new Mock<IAIClientFactory>(MockBehavior.Strict);
+        clientFactory
+            .Setup(factory => factory.CreateChatClientAsync(It.IsAny<AIDeployment>(), It.IsAny<Action<Microsoft.Extensions.AI.ChatClientBuilder>>()))
+            .ReturnsAsync(responsesClient);
+        using var clientContext = CreateCompletionClient(streaming, [new ToolsAndReasoningHandler(Microsoft.Extensions.AI.ReasoningEffort.Medium)], clientFactory.Object);
+
+        await InvokeCompletionAsync(
+            clientContext.Client,
+            messages,
+            new AICompletionContext
+            {
+                ChatDeploymentName = DeploymentName,
+                SystemMessage = "You are helpful.",
+                PastMessagesCount = pastMessagesCount,
+            },
+            streaming,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(AIChatRole.System, responsesClient.LastMessages[0].Role);
+
+        return responsesClient.LastMessages.Skip(1).Select(message => Assert.Single(message.Contents) switch
+        {
+            Microsoft.Extensions.AI.FunctionCallContent call => $"call {call.CallId}",
+            Microsoft.Extensions.AI.FunctionResultContent result => $"result {result.CallId}: {result.Result}",
+            _ => $"{message.Role}: {message.Text}",
+        });
+    }
+
+    /// <summary>
+    /// Creates a tool call and its result, as the messages the chat history holds for them.
+    /// </summary>
+    /// <param name="callId">The id of the call.</param>
+    /// <param name="result">The result of the call.</param>
+    /// <returns>The assistant message with the call and the tool message with the result.</returns>
+    private static AIChatMessage[] CreateAnsweredToolCall(string callId, string result)
+    {
+        return
+        [
+            new AIChatMessage(AIChatRole.Assistant, [new Microsoft.Extensions.AI.FunctionCallContent(callId, "use_page")]),
+            new AIChatMessage(AIChatRole.Tool, [new Microsoft.Extensions.AI.FunctionResultContent(callId, result)]),
+        ];
     }
 
     /// <summary>
