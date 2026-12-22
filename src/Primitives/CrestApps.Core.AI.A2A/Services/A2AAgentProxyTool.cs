@@ -248,15 +248,15 @@ internal sealed class A2AAgentProxyTool : AIFunction, ICurrentAccessSubject
     }
 
     /// <summary>
-    /// Turns a remote agent's response into what the model reads: its text without the characters a person cannot see
-    /// (see <see cref="RemoteToolText.Sanitize"/>), cut to <see cref="MaxReplyLength"/> characters, and wrapped in a
+    /// Turns a remote agent's response into what the model reads: its text without what can hide text in it
+    /// (see <see cref="RemoteToolText.SanitizeContent"/>), cut to <see cref="MaxReplyLength"/> characters, and wrapped in a
     /// notice that it is untrusted data from the remote agent.
     /// </summary>
     /// <param name="response">The A2A response.</param>
     /// <returns>The reply for the model.</returns>
     internal static string ToModelReply(SendMessageResponse response)
     {
-        var text = RemoteToolText.Sanitize(ExtractTextFromResponse(response));
+        var text = RemoteToolText.SanitizeContent(ExtractTextFromResponse(response));
 
         if (string.IsNullOrEmpty(text))
         {

@@ -134,6 +134,45 @@ public static class RemoteToolText
     }
 
     /// <summary>
+    /// Cleans content a remote server returned, such as a file an MCP tool read or an agent's reply. Content is data the
+    /// model may have to give back unchanged, so only what can carry hidden text or reorder what a person sees is removed:
+    /// Unicode tag characters (U+E0000 to U+E007F), the bidirectional controls U+202A to U+202E and U+2066 to U+2069, and
+    /// a variation selector that does not follow a character of its own (at the start, or after another selector).
+    /// Everything else stays as sent, including the joiners Persian and Indic words and joined emoji are written with.
+    /// </summary>
+    /// <param name="text">The content, or <see langword="null"/>.</param>
+    /// <returns>The cleaned content, or the value itself when there is nothing to remove.</returns>
+    public static string SanitizeContent(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        StringBuilder builder = null;
+        var index = 0;
+
+        while (index < text.Length)
+        {
+            var length = HiddenLengthAt(text, index);
+
+            if (length > 0 && !IsKeptInContent(text, index))
+            {
+                builder ??= new StringBuilder(text.Length).Append(text, 0, index);
+                index += length;
+
+                continue;
+            }
+
+            length = Math.Max(length, 1);
+            builder?.Append(text, index, length);
+            index += length;
+        }
+
+        return builder?.ToString() ?? text;
+    }
+
+    /// <summary>
     /// Removes the characters a person cannot see (see <see cref="Sanitize"/>) and cuts a remote description to
     /// <see cref="MaxDescriptionLength"/> characters.
     /// </summary>
@@ -212,7 +251,9 @@ public static class RemoteToolText
     /// of <c>$ref</c>, <c>$dynamicRef</c>, <c>$id</c>, <c>$anchor</c> or <c>$dynamicAnchor</c>), a value of <c>enum</c>
     /// or <c>const</c>, or a <c>pattern</c>. <see cref="SanitizeSchema"/> leaves those exactly as written, because cleaning
     /// them would change what the tool accepts, so a tool whose schema hides text in them is not offered: the hidden text
-    /// would reach the model, and a property name spelled in tag characters can carry an instruction nobody sees.
+    /// would reach the model, and a property name spelled in tag characters can carry an instruction nobody sees. The
+    /// joiners and variation selectors words and emoji are written with are not hidden text: a single joiner (U+200C or
+    /// U+200D) between two characters that are not ASCII, and a single variation selector after one or in a keycap emoji.
     /// </summary>
     /// <param name="schema">The input schema.</param>
     /// <param name="where">What holds the hidden characters, such as <c>a property name</c>, or <see langword="null"/>.</param>
@@ -320,14 +361,14 @@ public static class RemoteToolText
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
                 {
-                    if (part is SchemaPart.Names or SchemaPart.NamesOfNameLists && IndexOfHidden(property.Name) >= 0)
+                    if (part is SchemaPart.Names or SchemaPart.NamesOfNameLists && HidesContractText(property.Name))
                     {
                         return keyword is "properties" or "patternProperties" or "dependentRequired" or "dependentSchemas" or "dependencies"
                             ? "a property name"
                             : "a definition name";
                     }
 
-                    if (part == SchemaPart.Contract && IndexOfHidden(property.Name) >= 0)
+                    if (part == SchemaPart.Contract && HidesContractText(property.Name))
                     {
                         return "an enum or const value";
                     }
@@ -338,7 +379,7 @@ public static class RemoteToolText
 
                     if (property.Value.ValueKind == JsonValueKind.String)
                     {
-                        if (IsContractString(part, key) && IndexOfHidden(property.Value.GetString()) >= 0)
+                        if (IsContractString(part, key) && HidesContractText(property.Value.GetString()))
                         {
                             return part == SchemaPart.Contract
                                 ? "an enum or const value"
@@ -363,7 +404,7 @@ public static class RemoteToolText
                 {
                     if (item.ValueKind == JsonValueKind.String)
                     {
-                        if (part is SchemaPart.NameList or SchemaPart.Contract && IndexOfHidden(item.GetString()) >= 0)
+                        if (part is SchemaPart.NameList or SchemaPart.Contract && HidesContractText(item.GetString()))
                         {
                             return part == SchemaPart.Contract ? "an enum or const value" : "a required property name";
                         }
@@ -612,6 +653,74 @@ public static class RemoteToolText
     public static bool HasHiddenText(string text)
     {
         return !string.IsNullOrEmpty(text) && IndexOfHidden(text) >= 0;
+    }
+
+    private static bool HidesContractText(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (HiddenLengthAt(text, i) > 0 && !IsPartOfWriting(text, i))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Determines whether a hidden character stays in content (see <see cref="SanitizeContent"/>).
+    /// </summary>
+    private static bool IsKeptInContent(string text, int index)
+    {
+        if (IsVariationSelectorAt(text, index))
+        {
+            return index > 0 && !IsVariationSelectorBefore(text, index);
+        }
+
+        return text[index] is not ((>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069') or '\uDB40');
+    }
+
+    /// <summary>
+    /// Determines whether a hidden character is one a word or an emoji is written with: a joiner between two characters
+    /// that are not ASCII, or a variation selector after one.
+    /// </summary>
+    private static bool IsPartOfWriting(string text, int index)
+    {
+        if (index == 0)
+        {
+            return false;
+        }
+
+        var previous = text[index - 1];
+
+        if (IsVariationSelectorAt(text, index))
+        {
+            // A keycap emoji is a digit, # or *, then U+FE0F and U+20E3.
+            var isKeycap = text[index] == '\uFE0F' && index + 1 < text.Length && text[index + 1] == '\u20E3';
+
+            return (isKeycap || !char.IsAscii(previous)) &&
+                !IsVariationSelectorBefore(text, index) &&
+                HiddenLengthAt(text, index - 1) == 0;
+        }
+
+        return text[index] is '\u200C' or '\u200D' &&
+            index + 1 < text.Length &&
+            !char.IsAscii(previous) &&
+            !char.IsAscii(text[index + 1]) &&
+            HiddenLengthAt(text, index + 1) == 0 &&
+            (IsVariationSelectorBefore(text, index) || HiddenLengthAt(text, index - 1) == 0);
+    }
+
+    private static bool IsVariationSelectorAt(string text, int index)
+    {
+        return text[index] is >= '\uFE00' and <= '\uFE0F' ||
+            (text[index] == '\uDB40' && index + 1 < text.Length && text[index + 1] is >= '\uDD00' and <= '\uDDEF');
+    }
+
+    private static bool IsVariationSelectorBefore(string text, int index)
+    {
+        return IsVariationSelectorAt(text, index - 1) || (index > 1 && IsVariationSelectorAt(text, index - 2) && text[index - 2] == '\uDB40');
     }
 
     private static int IndexOfHidden(string text)

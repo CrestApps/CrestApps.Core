@@ -26,8 +26,10 @@ public static class McpConnectionForm
 
         var data = JsonSerializer.SerializeToNode(model, model.GetType()).AsObject();
 
-        // The form holds the arguments as text, and the handler reads a list.
-        var arguments = data[nameof(StdioMcpConnectionMetadata.Arguments)].GetStringValue();
+        // The form holds the arguments as text, and the handler reads a list. They are checked for a local process only:
+        // what was typed before another transport was chosen may not be JSON, and is not used.
+        var isStdio = string.Equals(data[nameof(McpConnection.Source)].GetStringValue(), McpConstants.TransportTypes.StdIo, StringComparison.OrdinalIgnoreCase);
+        var arguments = isStdio ? data[nameof(StdioMcpConnectionMetadata.Arguments)].GetStringValue() : null;
         data[nameof(StdioMcpConnectionMetadata.Arguments)] = string.IsNullOrWhiteSpace(arguments) ? null : JsonNode.Parse(arguments);
 
         return data;

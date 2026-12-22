@@ -221,7 +221,7 @@ internal sealed class AccessCheckedAIFunction : DelegatingAIFunction
             }
             else
             {
-                await AuditAsync(subject, arguments, failed ? AIToolAuditOutcome.Failed : AIToolAuditOutcome.Succeeded, failed ? "reported_failure" : null, cancellationToken);
+                await AuditAsync(subject, arguments, failed ? AIToolAuditOutcome.Failed : AIToolAuditOutcome.Succeeded, failed ? AIToolAuditor.ReportedFailureReason : null, cancellationToken);
             }
 
             return result;

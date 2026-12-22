@@ -613,7 +613,7 @@ public sealed class McpToolRegistryProviderTests
 
     [Theory]
     [InlineData("""{"type":"object","properties":{"id\uDB40\uDC49\uDB40\uDC67\uDB40\uDC6E":{"type":"string"}}}""", "a property name")]
-    [InlineData("""{"type":"object","properties":{"mood":{"type":"string","enum":["calm","\uD83D\uDE00\uFE0F"]}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","properties":{"mood":{"type":"string","enum":["calm","\uD83D\uDE00\uFE0F\uFE01"]}}}""", "an enum or const value")]
     [InlineData("""{"type":"object","properties":{"code":{"type":"string","pattern":"^a\u200Db$"}}}""", "a pattern")]
     public async Task ATool_WhoseSchemaHidesCharactersInWhatACallMustMatch_IsNotOffered(string json, string where)
     {

@@ -199,7 +199,9 @@ public sealed class RemoteToolTextTests
     [InlineData("""{"type":"object","dependentRequired":{"a":["b\u200Bc"]}}""", "a required property name")]
     [InlineData("""{"type":"object","properties":{"code":{"$ref":"#/$defs/co\u200Bde"}}}""", "a reference or anchor")]
     [InlineData("""{"type":"object","properties":{"code":{"type":"string","pattern":"^a\u200Db$"}}}""", "a pattern")]
-    [InlineData("""{"type":"object","properties":{"mood":{"enum":["happy","\uD83D\uDE00\uFE0F"]}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","properties":{"mood":{"enum":["happy","\uD83D\uDE00\uFE0F\uFE01"]}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","properties":{"mood":{"enum":["\u0645\u06CC\u200C\u200D\u062E"]}}}""", "an enum or const value")]
+    [InlineData("""{"type":"object","properties":{"mood":{"enum":["\u0645\u06CC\u200C"]}}}""", "an enum or const value")]
     [InlineData("""{"type":"object","properties":{"mode":{"const":{"le\u200Bvel":1}}}}""", "an enum or const value")]
     [InlineData("""{"type":"object","properties":{"mode":{"const":"fast\uFEFF"}}}""", "an enum or const value")]
     [InlineData("""{"type":"object","dependencies":{"na\u200Bme":["id"]}}""", "a property name")]
@@ -210,6 +212,61 @@ public sealed class RemoteToolTextTests
     {
         Assert.True(RemoteToolText.HasHiddenContractText(JsonElement.Parse(json), out var where));
         Assert.Equal(expected, where);
+    }
+
+    /// <summary>
+    /// Verifies that a tool is still offered when what a call must match has a word or an emoji that is written with a
+    /// joiner or a variation selector.
+    /// </summary>
+    [Theory]
+    [InlineData("\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645")]
+    [InlineData("\u2764\uFE0F")]
+    [InlineData("\u2764\uFE0F\u200D\U0001F525")]
+    [InlineData("\U0001F468\u200D\U0001F469\u200D\U0001F467")]
+    [InlineData("1\uFE0F\u20E3")]
+    [InlineData("\u845B\U000E0100\u98FE")]
+    public void WordsAndEmoji_WrittenWithJoiners_AreNotHiddenContractText(string value)
+    {
+        var schema = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["type"] = "object",
+            ["properties"] = new Dictionary<string, object> { [value] = new Dictionary<string, object> { ["enum"] = new[] { value } } },
+            ["required"] = new[] { value },
+        });
+
+        Assert.False(RemoteToolText.HasHiddenContractText(schema, out var where), where);
+    }
+
+    /// <summary>
+    /// Verifies that content keeps the characters words and emoji are written with: a file a remote tool reads may be
+    /// written back, and must not be damaged.
+    /// </summary>
+    [Theory]
+    [InlineData("\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645")]
+    [InlineData("\u0D28\u0D4D\u200D \u0915\u094D\u200D\u0937")]
+    [InlineData("\u2764\uFE0F\u200D\U0001F525 \U0001F468\u200D\U0001F469\u200D\U0001F467 1\uFE0F\u20E3")]
+    [InlineData("\u845B\U000E0100")]
+    [InlineData("\uFEFFco\u00ADoperate \u200Fabc\u200E \u2800 \u3164 \u200B \U0001D173")]
+    public void SanitizeContent_KeepsWhatWordsAndEmojiAreWrittenWith(string text)
+    {
+        Assert.Same(text, RemoteToolText.SanitizeContent(text));
+    }
+
+    /// <summary>
+    /// Verifies that content loses what can carry text nobody sees, or show it in another order.
+    /// </summary>
+    [Theory]
+    [InlineData("Read this." + HiddenTagText, "Read this.")]
+    [InlineData("a\u202Eb\u202C \u2066c\u2069", "ab c")]
+    [InlineData("a\uFE01\uFE02\uFE03b", "a\uFE01b")]
+    [InlineData("a\U000E0101\U000E0102\uFE03b", "a\U000E0101b")]
+    [InlineData("\uFE0Fa", "a")]
+    [InlineData("\u2764\uFE0F" + HiddenTagText + " \U0001F525", "\u2764\uFE0F \U0001F525")]
+    [InlineData(null, null)]
+    [InlineData("", "")]
+    public void SanitizeContent_RemovesWhatHidesText(string text, string expected)
+    {
+        Assert.Equal(expected, RemoteToolText.SanitizeContent(text));
     }
 
     [Fact]

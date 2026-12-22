@@ -168,6 +168,11 @@ public static class AIToolAuditor
     internal const string CancelledReason = "cancelled";
 
     /// <summary>
+    /// The reason of a call whose tool, or the remote server that ran it, answered with an error.
+    /// </summary>
+    internal const string ReportedFailureReason = "reported_failure";
+
+    /// <summary>
     /// The longest reason a record keeps.
     /// </summary>
     public const int MaxReasonLength = 256;

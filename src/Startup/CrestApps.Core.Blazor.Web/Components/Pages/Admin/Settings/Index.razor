@@ -980,6 +980,16 @@ else
                                 }
                             </div>
                         }
+                        <h6 class="mt-4 mb-2 border-bottom pb-2"><i class="fa-solid fa-file-lines"></i> Prompts and resources</h6>
+                        <p class="text-muted mb-3">A client sees a prompt or resource only when its own access rule lets the client in too.</p>
+                        <div class="form-check form-switch mb-2">
+                            <InputCheckbox id="mcpExposeAllPrompts" @bind-Value="_model.McpServerExposeAllPrompts" class="form-check-input" />
+                            <label for="mcpExposeAllPrompts" class="form-check-label">Expose all prompts</label>
+                        </div>
+                        <div class="form-check form-switch mb-3">
+                            <InputCheckbox id="mcpExposeAllResources" @bind-Value="_model.McpServerExposeAllResources" class="form-check-input" />
+                            <label for="mcpExposeAllResources" class="form-check-label">Expose all resources</label>
+                        </div>
                     </div>
                 </div>
 
@@ -1135,6 +1145,8 @@ else
             McpServerExposeAllTools = mcpServerSettings.ExposeAllTools,
             McpServerSelectedToolNames = mcpServerSettings.Tools?.ToArray() ?? [],
             McpServerExposeAllAgents = mcpServerSettings.ExposeAllAgents,
+            McpServerExposeAllPrompts = mcpServerSettings.ExposeAllPrompts,
+            McpServerExposeAllResources = mcpServerSettings.ExposeAllResources,
             McpServerSelectedAgentNames = mcpServerSettings.Agents?.ToArray() ?? [],
             WebMcpExposeAllTools = webMcpSettings.ExposeAllTools,
             WebMcpSelectedToolNames = webMcpSettings.Tools?.ToArray() ?? [],
@@ -1677,7 +1689,7 @@ else
                 : _model.WebMcpSelectedToolNames.ToList(),
         });
 
-        SiteSettings.Set(new McpServerOptions
+        SiteSettings.SetMcpServer(new McpServerOptions
         {
             AuthenticationType = _model.McpServerAuthenticationType,
             ApiKey = _model.McpServerApiKey?.Trim(),
@@ -1686,6 +1698,8 @@ else
             Tools = _model.McpServerExposeAllTools
                 ? []
                 : _model.McpServerSelectedToolNames.ToList(),
+            ExposeAllPrompts = _model.McpServerExposeAllPrompts,
+            ExposeAllResources = _model.McpServerExposeAllResources,
             ExposeAllAgents = _model.McpServerExposeAllAgents,
             Agents = _model.McpServerExposeAllAgents
                 ? []

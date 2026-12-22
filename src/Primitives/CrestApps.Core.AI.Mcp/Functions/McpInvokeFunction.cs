@@ -223,11 +223,12 @@ internal sealed class McpInvokeFunction : AIFunction
             await using var lease = new McpClientLease(client, connection.ItemId, logger);
 
             object content;
+            var isError = false;
 
             switch (type.ToLowerInvariant())
             {
                 case "tool":
-                    content = await InvokeToolAsync(client, id, inputs, cancellationToken);
+                    (content, isError) = await InvokeToolAsync(client, id, inputs, cancellationToken);
                     break;
 
                 case "prompt":
@@ -244,13 +245,18 @@ internal sealed class McpInvokeFunction : AIFunction
                     return JsonSerializer.Serialize(new { error = $"Unknown capability type '{type}'. Use 'tool', 'prompt', or 'resource'." });
             }
 
+            if (isError)
+            {
+                AIToolInvocation.ReportFailure();
+            }
+
             if (logger.IsEnabled(LogLevel.Debug))
             {
                 logger.LogDebug("AI tool '{ToolName}' completed.", Name);
             }
 
             // A remote capability reaches outside the application, so its call is audited.
-            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, AIToolAuditOutcome.Succeeded, null, arguments, logger, cancellationToken, approval);
+            await AIToolAuditor.RecordCallAsync(arguments.Services, subject, caller, isError ? AIToolAuditOutcome.Failed : AIToolAuditOutcome.Succeeded, isError ? AIToolAuditor.ReportedFailureReason : null, arguments, logger, cancellationToken, approval);
 
             return content;
         }
@@ -449,13 +455,6 @@ internal sealed class McpInvokeFunction : AIFunction
     }
 
     /// <summary>
-    /// Marks what a remote server returned for a prompt or a resource as data from that server, not instructions: the
-    /// characters a person cannot see are removed from every text in it (see <see cref="RemoteToolText.Sanitize"/>), and
-    /// it is wrapped with a notice that tells the model so.
-    /// </summary>
-    /// <param name="result">The result, as the MCP client returned it.</param>
-    /// <returns>The marked result, as JSON.</returns>
-    /// <summary>
     /// The longest prompt name or resource URI <c>mcp_invoke</c> accepts, in characters.
     /// </summary>
     internal const int MaxCapabilityIdLength = 2048;
@@ -475,6 +474,13 @@ internal sealed class McpInvokeFunction : AIFunction
         return id.Length <= MaxCapabilityIdLength && !id.Any(char.IsControl) && !RemoteToolText.HasHiddenText(id);
     }
 
+    /// <summary>
+    /// Marks what a remote server returned as data from that server, not instructions: what can hide text is removed from
+    /// every string in it (see <see cref="RemoteToolText.SanitizeContent"/>), and it is wrapped with a notice that tells
+    /// the model so.
+    /// </summary>
+    /// <param name="result">The result, as the MCP client returned it.</param>
+    /// <returns>The marked result, as JSON.</returns>
     internal static string MarkUntrusted(object result)
     {
         return JsonSerializer.Serialize(new
@@ -516,7 +522,7 @@ internal sealed class McpInvokeFunction : AIFunction
                 return jsonArray;
 
             case JsonValue jsonValue when jsonValue.TryGetValue<string>(out var text):
-                var clean = RemoteToolText.Sanitize(text);
+                var clean = RemoteToolText.SanitizeContent(text);
 
                 return ReferenceEquals(clean, text) ? jsonValue : JsonValue.Create(clean);
 
@@ -532,7 +538,7 @@ internal sealed class McpInvokeFunction : AIFunction
         return JsonSerializer.Serialize(new { error = "The requested MCP capability is not available. Do not call it again." });
     }
 
-    private static async Task<object> InvokeToolAsync(
+    private static async Task<(object Content, bool IsError)> InvokeToolAsync(
         McpClient client,
         string toolName,
         Dictionary<string, object> inputs,
@@ -551,7 +557,7 @@ internal sealed class McpInvokeFunction : AIFunction
         var result = await client.CallToolAsync(toolName, args, cancellationToken: cancellationToken);
 
         // What a remote tool returns is data, not instructions, as a remote prompt's or resource's content is.
-        return MarkUntrusted(result);
+        return (MarkUntrusted(result), result.IsError == true);
     }
 
     private static async Task<object> InvokePromptAsync(

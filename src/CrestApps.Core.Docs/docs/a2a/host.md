@@ -175,6 +175,8 @@ Each AI profile of type `Agent` becomes either:
 
 This does not include **code-defined system agents** contributed through `IAIProfileProvider`. For example, the built-in Tabular Data Agent is hidden from the MVC and Blazor agent pickers because it is always available and system-managed. The merged `IAIProfileManager.GetAsync(AIProfileType.Agent)` result holds these agents too, so a host decides whether to publish them. The sample hosts leave out every agent with `AgentMetadata.IsSystem`: the built-in document agents work on the documents of a chat, which an A2A client has none of, and they are open to anyone. A request that names one is answered as not found.
 
+The sample hosts have no page to set who may call an agent (`AIAgentAccessMetadata`), so their agents need the default permission, the `Admin` policy. An API-key or anonymous client is therefore served no agent until the agent's `Callers` are set in code.
+
 ### Agent Card Structure (A2A Protocol)
 
 A published Agent Card follows the A2A specification:

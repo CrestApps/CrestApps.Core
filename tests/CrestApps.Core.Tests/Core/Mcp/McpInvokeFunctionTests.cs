@@ -340,20 +340,20 @@ public sealed class McpInvokeFunctionTests
     }
 
     [Fact]
-    public void WhatARemotePromptOrResourceReturns_IsMarkedUntrusted_AndLosesItsHiddenCharacters()
+    public void WhatARemotePromptOrResourceReturns_IsMarkedUntrusted_AndLosesOnlyWhatHidesText()
     {
         var marked = McpInvokeFunction.MarkUntrusted(new
         {
             messages = new[]
             {
-                new { role = "user", text = "Summarize\u200B this.\U000E0049\U000E0067" },
+                new { role = "user", text = "Summarize \u0645\u06CC\u200C\u062E \u2764\uFE0F.\U000E0049\U000E0067" },
             },
         });
 
         using var document = JsonDocument.Parse(marked);
 
         Assert.Equal(McpInvokeFunction.UntrustedContentNotice, document.RootElement.GetProperty("notice").GetString());
-        Assert.Equal("Summarize this.", document.RootElement.GetProperty("content").GetProperty("messages")[0].GetProperty("text").GetString());
+        Assert.Equal("Summarize \u0645\u06CC\u200C\u062E \u2764\uFE0F.", document.RootElement.GetProperty("content").GetProperty("messages")[0].GetProperty("text").GetString());
     }
 
     /// <summary>

@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Mcp;
 using CrestApps.Core.AI.Mcp.Functions;
 using CrestApps.Core.AI.Mcp.Models;
 using CrestApps.Core.AI.Mcp.Services;
+using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Services;
 using CrestApps.Core.Tests.Tooling;
@@ -100,6 +101,43 @@ public sealed class McpClientDisposalTests
     }
 
     /// <summary>
+    /// Verifies that a call the remote server answers with an error is recorded as failed, and reported to whoever
+    /// tracks the call.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task McpInvoke_RecordsWhatTheServerAnswered(bool answersWithAnError)
+    {
+        // Arrange
+        await using var server = new InProcessServer(answersWithAnError: answersWithAnError);
+        var sink = new RecordingAIToolAuditSink();
+        await using var services = CreateServices(server, sink);
+        var offered = new AICompletionContext { McpConnectionIds = [ConnectionId] };
+        var approvals = new AIToolApprovalSettings();
+        approvals.Kinds[nameof(AIToolKind.External)] = new ToolApprovalRule { Mode = ToolApprovalMode.Never };
+        offered.SetToolApprovalPolicy(ToolApprovalPolicy.FromSettings(approvals));
+        var arguments = new AIFunctionArguments
+        {
+            Services = services,
+            ["clientId"] = ConnectionId,
+            ["type"] = "tool",
+            ["id"] = "lookup_account",
+        };
+        arguments.SetOfferedCompletionContext(offered);
+
+        // Act
+        var (result, failed, _) = await AIToolInvocation.InvokeTrackingFailureAsync(() => new McpInvokeFunction().InvokeAsync(arguments, TestContext.Current.CancellationToken));
+
+        // Assert
+        Assert.Contains("Account found.", result?.ToString(), StringComparison.Ordinal);
+        Assert.Equal(answersWithAnError, failed);
+        var record = Assert.Single(sink.Records);
+        Assert.Equal(answersWithAnError ? AIToolAuditOutcome.Failed : AIToolAuditOutcome.Succeeded, record.Outcome);
+        Assert.Equal(answersWithAnError ? "reported_failure" : null, record.Reason);
+    }
+
+    /// <summary>
     /// Verifies that listing what a server offers closes the client it was asked with.
     /// </summary>
     [Fact]
@@ -145,19 +183,38 @@ public sealed class McpClientDisposalTests
         return (await function.InvokeAsync(new AIFunctionArguments { Services = services }, cancellationToken))?.ToString();
     }
 
-    private static ServiceProvider CreateServices(InProcessServer server)
+    private static ServiceProvider CreateServices(InProcessServer server, IAIToolAuditSink sink = null)
     {
+        // mcp_invoke runs only a tool an administrator accepted, as the server lists it.
+        var tool = new McpServerCapability { Name = "lookup_account", Description = "Looks up an account." };
+        var connection = new McpConnection { ItemId = ConnectionId, DisplayText = "Server" };
+        connection.Put(new McpConnectionToolPins { Tools = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [tool.Name] = McpToolPinning.ComputeHash(tool) } });
+
         var catalog = new Mock<ISourceCatalog<McpConnection>>();
         catalog
             .Setup(store => store.FindByIdAsync(ConnectionId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new McpConnection { ItemId = ConnectionId, DisplayText = "Server" });
+            .ReturnsAsync(connection);
 
-        return new ServiceCollection()
+        var metadata = new Mock<IMcpServerMetadataCacheProvider>();
+        metadata
+            .Setup(provider => provider.GetCapabilitiesAsync(It.IsAny<McpConnection>()))
+            .ReturnsAsync(new McpServerCapabilities { IsHealthy = true, Tools = [tool] });
+
+        var services = new ServiceCollection()
             .AddLogging()
             .AddSingleton(catalog.Object)
+            .AddSingleton(metadata.Object)
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IMcpToolPinService, DefaultMcpToolPinService>()
             .AddSingleton(server.CreateService())
-            .AddSingleton(TestAccessSubjects.Gate(allowAll: true))
-            .BuildServiceProvider();
+            .AddSingleton(TestAccessSubjects.Gate(allowAll: true));
+
+        if (sink is not null)
+        {
+            services.AddSingleton(sink);
+        }
+
+        return services.BuildServiceProvider();
     }
 
     /// <summary>
@@ -178,7 +235,8 @@ public sealed class McpClientDisposalTests
         public InProcessServer(
             string failingMethod = null,
             bool waitForever = false,
-            bool neverCloses = false)
+            bool neverCloses = false,
+            bool answersWithAnError = false)
         {
             _failingMethod = failingMethod;
             _neverCloses = neverCloses;
@@ -202,7 +260,7 @@ public sealed class McpClientDisposalTests
                                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                             }
 
-                            return new CallToolResult { Content = [new TextContentBlock { Text = "Account found." }] };
+                            return new CallToolResult { IsError = answersWithAnError, Content = [new TextContentBlock { Text = "Account found." }] };
                         },
                         ListPromptsHandler = (_, _) => ValueTask.FromResult(new ListPromptsResult()),
                         GetPromptHandler = (_, _) => ValueTask.FromResult(new GetPromptResult
