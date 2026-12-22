@@ -1,0 +1,80 @@
+diff --git a/node_modules/cheerio-select/lib/index.js b/node_modules/cheerio-select/lib/index.js
+index 9366d71..8945284 100644
+--- a/node_modules/cheerio-select/lib/index.js
++++ b/node_modules/cheerio-select/lib/index.js
+@@ -46,8 +46,10 @@ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.select = exports.filter = exports.some = exports.is = exports.aliases = exports.pseudos = exports.filters = void 0;
+ var css_what_1 = require("css-what");
+ var css_select_1 = require("css-select");
++var domhandler_1 = require("domhandler");
+ var DomUtils = __importStar(require("domutils"));
+ var boolbase = __importStar(require("boolbase"));
++var adapter = __assign(__assign({}, DomUtils), { isTag: domhandler_1.isTag });
+ var helpers_js_1 = require("./helpers.js");
+ var positionals_js_1 = require("./positionals.js");
+ // Re-export pseudo extension points
+@@ -74,7 +76,7 @@ function some(elements, selector, options) {
+     if (typeof selector === "function")
+         return elements.some(selector);
+     var _a = (0, helpers_js_1.groupSelectors)((0, css_what_1.parse)(selector)), plain = _a[0], filtered = _a[1];
+-    return ((plain.length > 0 && elements.some((0, css_select_1._compileToken)(plain, options))) ||
++    return ((plain.length > 0 && elements.some((0, css_select_1._compileUnsafe)(plain, options))) ||
+         filtered.some(function (sel) { return filterBySelector(sel, elements, options).length > 0; }));
+ }
+ exports.some = some;
+@@ -137,7 +139,7 @@ function filterParsed(selector, elements, options) {
+     for (var i = 0; i < filteredSelectors.length && (found === null || found === void 0 ? void 0 : found.size) !== elements.length; i++) {
+         var filteredSelector = filteredSelectors[i];
+         var missing = found
+-            ? elements.filter(function (e) { return DomUtils.isTag(e) && !found.has(e); })
++            ? elements.filter(function (e) { return domhandler_1.isTag(e) && !found.has(e); })
+             : elements;
+         if (missing.length === 0)
+             break;
+@@ -232,9 +234,9 @@ function findFilterElements(root, selector, options, queryForSelector, totalLimi
+      * pseudo.
+      */
+     var elemsNoLimit = sub.length === 0 && !Array.isArray(root)
+-        ? DomUtils.getChildren(root).filter(DomUtils.isTag)
++        ? DomUtils.getChildren(root).filter(domhandler_1.isTag)
+         : sub.length === 0
+-            ? (Array.isArray(root) ? root : [root]).filter(DomUtils.isTag)
++            ? (Array.isArray(root) ? root : [root]).filter(domhandler_1.isTag)
+             : queryForSelector || sub.some(css_what_1.isTraversal)
+                 ? findElements(root, [sub], options, limit)
+                 : filterElements(root, [sub], options);
+@@ -251,7 +253,7 @@ function findFilterElements(root, selector, options, queryForSelector, totalLimi
+             if (type === css_what_1.SelectorType.Sibling ||
+                 type === css_what_1.SelectorType.Adjacent) {
+                 // If we have a sibling traversal, we need to also look at the siblings.
+-                result = (0, css_select_1.prepareContext)(result, DomUtils, true);
++                result = (0, css_select_1.prepareContext)(result, adapter, true);
+             }
+             // Avoid a traversal-first selector error.
+             remainingSelector.unshift(UNIVERSAL_SELECTOR);
+@@ -284,19 +286,19 @@ function findFilterElements(root, selector, options, queryForSelector, totalLimi
+                 filterElements(result, [remainingSelector], options);
+ }
+ function findElements(root, sel, options, limit) {
+-    var query = (0, css_select_1._compileToken)(sel, options, root);
++    var query = (0, css_select_1._compileUnsafe)(sel, options, root);
+     return find(root, query, limit);
+ }
+ function find(root, query, limit) {
+     if (limit === void 0) { limit = Infinity; }
+-    var elems = (0, css_select_1.prepareContext)(root, DomUtils, query.shouldTestNextSiblings);
+-    return DomUtils.find(function (node) { return DomUtils.isTag(node) && query(node); }, elems, true, limit);
++    var elems = (0, css_select_1.prepareContext)(root, adapter, query.shouldTestNextSiblings);
++    return DomUtils.find(function (node) { return domhandler_1.isTag(node) && query(node); }, elems, true, limit);
+ }
+ function filterElements(elements, sel, options) {
+-    var els = (Array.isArray(elements) ? elements : [elements]).filter(DomUtils.isTag);
++    var els = (Array.isArray(elements) ? elements : [elements]).filter(domhandler_1.isTag);
+     if (els.length === 0)
+         return els;
+-    var query = (0, css_select_1._compileToken)(sel, options);
++    var query = (0, css_select_1._compileUnsafe)(sel, options);
+     return query === boolbase.trueFunc ? els : els.filter(query);
+ }
+ //# sourceMappingURL=index.js.map
+\ No newline at end of file
