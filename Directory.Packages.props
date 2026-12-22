@@ -94,6 +94,8 @@
     <!-- Transitive Packages -->
     <PackageVersion Include="Nerdbank.MessagePack" Version="1.4.95" />
     <PackageVersion Include="MessagePack" Version="3.1.12" />
+    <!-- Reached through Aspire.Hosting. 18.1.0 has GHSA-r5w3-c3gf-w53h, fixed in 18.1.2. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <!-- Only reached on net10.0 (SQLitePCLRaw 2.x). On net11.0, Microsoft.Data.Sqlite 11 uses SQLitePCLRaw 3.x,
          which ships the native library through the SQLite package (3.53.4+) instead of this one. -->
     <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
