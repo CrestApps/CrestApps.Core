@@ -1267,11 +1267,10 @@ describe('page_list_links: the links in what the page shows', () => {
             <div class="ai-chat-message-item"><a href="/FromAnAnswer">Click here</a></div>
         </main>`);
 
-    it('lists them after the menus, with the name of the record each is in', async () => {
+    it('lists them before the menus, with the name of the record each is in', async () => {
         const { data } = await run(tools(page()).page_list_links);
 
         assert.deepStrictEqual(data.links.map((link) => [link.text, link.record, link.url.replace(location.origin, '')]), [
-            ['AI Profiles', undefined, '/Profiles'],
             ['Create', undefined, '/Profiles/Create'],
             ['Edit', 'AVA123', '/Profiles/Edit/1'],
             ['Edit', 'Docs Assistant', '/Profiles/Edit/2'],
@@ -1285,6 +1284,7 @@ describe('page_list_links: the links in what the page shows', () => {
             ['Set up', 'Mailer', '/Mailer/Setup'],
             ['Adjust', 'Nightly job', '/Jobs/Edit/7'],
             ['Log', 'Nightly job', '/Jobs/Log/7'],
+            ['AI Profiles', undefined, '/Profiles'],
         ]);
     });
 
@@ -1300,7 +1300,7 @@ describe('page_list_links: the links in what the page shows', () => {
             </td></tr></table></main>`);
         const { data } = await run(tools(doc).page_list_links);
 
-        assert.deepStrictEqual(data.links.map((link) => link.text), ['Help', 'Edit']);
+        assert.deepStrictEqual(data.links.map((link) => link.text), ['Edit', 'Help']);
 
         for (const text of ['Clear cache', 'Delete', 'Disable', 'Reset', 'Rename']) {
             const outlined = (await run(tools(doc).page_highlight_element, { text })).data;
@@ -1323,6 +1323,54 @@ describe('page_list_links: the links in what the page shows', () => {
 
         assert.deepStrictEqual([data.links.length, data.truncated], [200, true]);
         assert.deepStrictEqual((await run(tools(doc).page_list_links, { filter: 'Record 249' })).data, { links: [{ text: 'Edit', record: 'Record 249', url: 'https://example.com/Edit/249' }] });
+    });
+
+    describe('next to a menu of more than 200 links', () => {
+        const menu = Array.from({ length: 250 }, (_, i) => `<a href="/Menu/${i}">Menu ${i}</a>`).join('');
+        const table = '<table><tr><td>AVA123</td><td><a href="/Profiles/Edit/1">Edit</a></td></tr><tr><td>Docs Assistant</td><td><a href="/Profiles/Edit/2">Edit</a></td></tr></table>';
+        const records = [
+            { text: 'Edit', record: 'AVA123', url: 'https://example.com/Profiles/Edit/1' },
+            { text: 'Edit', record: 'Docs Assistant', url: 'https://example.com/Profiles/Edit/2' },
+        ];
+        const firstOfMenu = { text: 'Menu 0', url: 'https://example.com/Menu/0' };
+
+        async function startsWith(body, expected) {
+            const { data } = await run(tools(formDocument(body)).page_list_links);
+
+            assert.deepStrictEqual([data.links.length, data.truncated], [200, true]);
+            assert.deepStrictEqual(data.links.slice(0, expected.length), expected);
+        }
+
+        it('lists every record, and still finds the rest of the menu by name', async () => {
+            const body = `<nav>${menu}</nav><main>${table}</main>`;
+
+            await startsWith(body, [...records, firstOfMenu]);
+            assert.deepStrictEqual((await run(tools(formDocument(body)).page_list_links, { filter: 'Menu 249' })).data, { links: [{ text: 'Menu 249', url: 'https://example.com/Menu/249' }] });
+        });
+
+        it('tells the records from the menus on a page without a main region', async () => {
+            await startsWith(`<header><ul><li>Signed in as <a href="/Account">Jane</a></li></ul></header><nav>${menu}</nav>${table}`,
+                [...records, { text: 'Jane', url: 'https://example.com/Account' }, firstOfMenu]);
+        });
+
+        it('lists the breadcrumbs and the pager of the main region before that menu, without a record', async () => {
+            await startsWith(`<nav>${menu}</nav><main><nav><ol><li>You are here: <a href="/Home">Home</a></li></ol></nav>${table}<nav><ul><li>Page 1 of 2 <a href="/Profiles?page=2">Next</a></li></ul></nav></main>`,
+                [...records, { text: 'Home', url: 'https://example.com/Home' }, { text: 'Next', url: 'https://example.com/Profiles?page=2' }, firstOfMenu]);
+        });
+
+        it('lists every record when that menu is inside the main region', async () => {
+            await startsWith(`<main><aside>${menu}</aside>${table}</main>`, [...records, firstOfMenu]);
+        });
+    });
+
+    it('lists an address that is also in a menu once, in the place of the page\'s link and with the name the menu gives it', async () => {
+        const doc = formDocument(`
+            <nav><a href="/Help">Help</a><a href="/Profiles">AI Profiles</a></nav>
+            <main><div class="card"><h5>Edit profile</h5><a href="/Profiles">Cancel</a></div></main>`);
+        const profiles = { text: 'AI Profiles', url: 'https://example.com/Profiles' };
+
+        assert.deepStrictEqual((await run(tools(doc).page_list_links)).data.links, [profiles, { text: 'Help', url: 'https://example.com/Help' }]);
+        assert.deepStrictEqual((await run(tools(doc).page_list_links, { filter: 'AI Profiles' })).data.links, [profiles]);
     });
 
     it('answers the address of a link it outlines, so the agent can open it', async () => {
