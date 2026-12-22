@@ -14,6 +14,8 @@ namespace CrestApps.Core.AI.Mcp.Handlers;
 
 internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<McpConnection>
 {
+    private static readonly string[] _sseSettingNames = [.. typeof(SseMcpConnectionMetadata).GetProperties().Select(property => property.Name)];
+
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly TimeProvider _timeProvider;
     private readonly IDataProtectionProvider _dataProtectionProvider;
@@ -169,6 +171,14 @@ internal sealed class SseMcpConnectionSettingsHandler : CatalogEntryHandlerBase<
     private void PopulateSseConnection(McpConnection connection, JsonObject json)
     {
         var metadataNode = GetMetadataNode<SseMcpConnectionMetadata>(json);
+
+        // Settings the data gives replace the stored ones as a whole. Data without any, such as the update of an editor that
+        // changed the connection itself or a recipe that only sets the title, leaves the stored ones as they are.
+        if (!_sseSettingNames.Any(name => json.ContainsKey(name) || metadataNode?.ContainsKey(name) == true))
+        {
+            return;
+        }
+
         var metadata = connection.GetOrCreate<SseMcpConnectionMetadata>();
         var protector = _dataProtectionProvider.CreateProtector(McpConstants.DataProtectionPurpose);
         var existingApiKey = metadata.ApiKey;
