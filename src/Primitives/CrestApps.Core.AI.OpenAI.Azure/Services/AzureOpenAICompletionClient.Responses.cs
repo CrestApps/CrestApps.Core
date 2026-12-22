@@ -176,11 +176,11 @@ public sealed partial class AzureOpenAICompletionClient
     /// </summary>
     /// <remarks>
     /// Only the text of an assistant message is kept. A stored function call without its result would make the
-    /// Responses API reject the request. There are three exceptions. Two are in a run that resumes after a person
+    /// Responses API reject the request. There are two exceptions, both in a run that resumes after a person
     /// answered tool approvals: the paused run's approval requests, which the function-invoking client turns into
     /// calls and results before anything reaches the service, and the tool calls the paused turn made before it
     /// paused, which are kept with their results so the model sees what the turn already did and does not do it
-    /// again. The third is an answer the user stopped, whose tool calls are kept with their results for the same reason.
+    /// again.
     /// </remarks>
     /// <param name="messages">The conversation messages.</param>
     /// <param name="context">The completion context.</param>
@@ -202,7 +202,7 @@ public sealed partial class AzureOpenAICompletionClient
             {
                 history.Add(message);
             }
-            else if ((IsOfStoppedAnswer(message) || (resumedTurnStart >= 0 && index >= resumedTurnStart)) && IsAnsweredToolCallMessage(source, index))
+            else if (resumedTurnStart >= 0 && index >= resumedTurnStart && IsAnsweredToolCallMessage(source, index))
             {
                 // The calls and, in the next message, their results.
                 history.Add(message);
@@ -235,11 +235,6 @@ public sealed partial class AzureOpenAICompletionClient
         prompts.AddRange(kept);
 
         return prompts;
-    }
-
-    private static bool IsOfStoppedAnswer(ChatMessage message)
-    {
-        return message.AdditionalProperties?.ContainsKey(AICompletionContextKeys.StoppedAnswer) == true;
     }
 
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.

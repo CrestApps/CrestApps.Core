@@ -911,47 +911,6 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
-    /// Verifies a Responses API request keeps the tool calls of an answer the user stopped, with their results: that
-    /// answer does not say what its calls found.
-    /// </summary>
-    [Fact]
-    public async Task Completion_WithResponsesApi_KeepsTheCallsOfAStoppedAnswer()
-    {
-        var responsesClient = new CapturingChatClient();
-        var clientFactory = new Mock<IAIClientFactory>(MockBehavior.Strict);
-        clientFactory
-            .Setup(factory => factory.CreateChatClientAsync(It.IsAny<AIDeployment>(), It.IsAny<Action<Microsoft.Extensions.AI.ChatClientBuilder>>()))
-            .ReturnsAsync(responsesClient);
-        using var clientContext = CreateCompletionClient(streaming: true, [new ToolsAndReasoningHandler(Microsoft.Extensions.AI.ReasoningEffort.Medium)], clientFactory.Object);
-        var stoppedAnswer = new Microsoft.Extensions.AI.AdditionalPropertiesDictionary { [AICompletionContextKeys.StoppedAnswer] = true };
-
-        await InvokeCompletionAsync(
-            clientContext.Client,
-            [
-                new AIChatMessage(AIChatRole.User, "Which items are there?"),
-                new AIChatMessage(AIChatRole.Assistant, [new Microsoft.Extensions.AI.FunctionCallContent("earlier-1", "list_items")]),
-                new AIChatMessage(AIChatRole.Tool, [new Microsoft.Extensions.AI.FunctionResultContent("earlier-1", "Items: 7, 8")]),
-                new AIChatMessage(AIChatRole.Assistant, "There are items 7 and 8."),
-                new AIChatMessage(AIChatRole.User, "Create item 9."),
-                new AIChatMessage(AIChatRole.Assistant, [new Microsoft.Extensions.AI.FunctionCallContent("create-1", "create_item")]) { AdditionalProperties = stoppedAnswer },
-                new AIChatMessage(AIChatRole.Tool, [new Microsoft.Extensions.AI.FunctionResultContent("create-1", "Created item 9.")]) { AdditionalProperties = stoppedAnswer },
-                new AIChatMessage(AIChatRole.User, "Create item 10 as well."),
-            ],
-            new AICompletionContext
-            {
-                ChatDeploymentName = DeploymentName,
-            },
-            streaming: true,
-            TestContext.Current.CancellationToken);
-
-        var contents = responsesClient.LastMessages.SelectMany(message => message.Contents).ToList();
-
-        Assert.Equal("create-1", Assert.Single(contents.OfType<Microsoft.Extensions.AI.FunctionCallContent>()).CallId);
-        Assert.Equal("create-1", Assert.Single(contents.OfType<Microsoft.Extensions.AI.FunctionResultContent>()).CallId);
-        Assert.Equal("Create item 10 as well.", responsesClient.LastMessages[^1].Text);
-    }
-
-    /// <summary>
     /// Verifies the non-streaming loop, which a streaming request falls back to when the deployment cannot stream,
     /// ends the turn after an agent paused for an approval, as the streaming loop does, and returns the calls.
     /// </summary>

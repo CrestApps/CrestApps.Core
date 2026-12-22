@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
@@ -238,7 +237,7 @@ internal static partial class ChatConversationHistoryBuilder
         if (TAccessor.GetRole(prompt) == ChatRole.Assistant &&
             TAccessor.GetToolActivity(prompt) is { ToolCalls.Count: > 0 } activity)
         {
-            AddToolCallMessages(history, activity, TAccessor.GetIsStopped(prompt));
+            AddToolCallMessages(history, activity);
 
             // A message that only made tool calls (for example one that paused for an approval) has no text of its own.
             if (string.IsNullOrEmpty(TAccessor.GetText(prompt)))
@@ -257,8 +256,7 @@ internal static partial class ChatConversationHistoryBuilder
     /// </summary>
     /// <param name="history">The history to add to.</param>
     /// <param name="activity">The tool calls the message made.</param>
-    /// <param name="isStopped">Whether the user stopped the answer that made the calls.</param>
-    internal static void AddToolCallMessages(List<ChatMessage> history, ChatTurnToolActivity activity, bool isStopped = false)
+    internal static void AddToolCallMessages(List<ChatMessage> history, ChatTurnToolActivity activity)
     {
         if (activity?.ToolCalls is not { Count: > 0 } calls)
         {
@@ -276,24 +274,12 @@ internal static partial class ChatConversationHistoryBuilder
             return;
         }
 
-        // An answer that was cut short does not say what its calls found, so a client that leaves out the calls of earlier
-        // answers keeps these.
-        var properties = isStopped
-            ? new AdditionalPropertiesDictionary { [AICompletionContextKeys.StoppedAnswer] = true }
-            : null;
-
         history.Add(new ChatMessage(ChatRole.Assistant, completed
             .Select(call => (AIContent)new FunctionCallContent(call.CallId, call.Name, AgentRunHistory.ParseArguments(call.Arguments)))
-            .ToList())
-        {
-            AdditionalProperties = properties,
-        });
+            .ToList()));
         history.Add(new ChatMessage(ChatRole.Tool, completed
             .Select(call => (AIContent)new FunctionResultContent(call.CallId, ToolApprovalRequests.GetResultForModel(call)))
-            .ToList())
-        {
-            AdditionalProperties = properties,
-        });
+            .ToList()));
     }
 
     /// <summary>
@@ -418,13 +404,6 @@ internal static partial class ChatConversationHistoryBuilder
         /// <param name="prompt">The prompt.</param>
         /// <returns>The tool calls, or <see langword="null"/>.</returns>
         static abstract ChatTurnToolActivity GetToolActivity(TPrompt prompt);
-
-        /// <summary>
-        /// Gets whether the user stopped the answer.
-        /// </summary>
-        /// <param name="prompt">The prompt.</param>
-        /// <returns>Whether the user stopped the answer.</returns>
-        static abstract bool GetIsStopped(TPrompt prompt);
     }
 
     /// <summary>
@@ -453,9 +432,6 @@ internal static partial class ChatConversationHistoryBuilder
 
         /// <inheritdoc />
         public static ChatTurnToolActivity GetToolActivity(ChatInteractionPrompt prompt) => prompt.TryGet<ChatTurnToolActivity>(out var activity) ? activity : null;
-
-        /// <inheritdoc />
-        public static bool GetIsStopped(ChatInteractionPrompt prompt) => prompt.IsStopped;
     }
 
     /// <summary>
@@ -484,8 +460,5 @@ internal static partial class ChatConversationHistoryBuilder
 
         /// <inheritdoc />
         public static ChatTurnToolActivity GetToolActivity(AIChatSessionPrompt prompt) => prompt.TryGet<ChatTurnToolActivity>(out var activity) ? activity : null;
-
-        /// <inheritdoc />
-        public static bool GetIsStopped(AIChatSessionPrompt prompt) => prompt.IsStopped;
     }
 }
