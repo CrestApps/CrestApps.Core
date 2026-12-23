@@ -390,7 +390,7 @@
 			async function checkLeftAnswer(areMessagesNew) {
 				const check = ++leftAnswerCheck;
 				const id = conversationId;
-				let isAnswering = false;
+				let isAnswering;
 				window.clearTimeout(leftAnswerTimer);
 				if (!id || !options.watchAnswer || options.isBusy()) return;
 				try {
