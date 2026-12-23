@@ -792,6 +792,7 @@
 						isPlaceholderVisible: true,
 						isStreaming: false,
 						isNavigatingAway: false,
+						pageClosesUntil: 0,
 						hasEnded: false,
 						hasMissedAnswer: false,
 						autoScroll: true,
@@ -869,17 +870,37 @@
 				methods: {
 					handleBeforeUnload() {
 						this.isNavigatingAway = true;
+						if (this.isPageClosing()) this.setPageClosing(Date.now() + PAGE_LOADS_WITHIN_MS);
 						clearTimeout(this.pageStaysTimer);
 						this.pageStaysTimer = setTimeout(() => {
 							this.isNavigatingAway = false;
 							this.messageQueue?.sendNextSoon();
 						}, PAGE_LOADS_WITHIN_MS);
 					},
+					handlePageClosing(event) {
+						this.setPageClosing(Number(event.detail?.until) || 0);
+					},
+					setPageClosing(until) {
+						this.pageClosesUntil = until;
+						clearTimeout(this.pageClosesTimer);
+						this.pageClosesTimer = setTimeout(() => {
+							this.pageClosesUntil = 0;
+							this.messageQueue?.sendNextSoon();
+						}, Math.max(0, until - Date.now()));
+					},
+					isPageClosing() {
+						return Date.now() < this.pageClosesUntil;
+					},
 					handlePageHide() {
 						this.messageQueue?.leave();
 					},
 					handlePageShow(event) {
-						if (event.persisted) this.messageQueue?.returned();
+						if (event.persisted) {
+							clearTimeout(this.pageStaysTimer);
+							this.isNavigatingAway = false;
+							this.messageQueue?.returned();
+							this.setPageClosing(0);
+						}
 					},
 					handleDragOver(e) {
 						if (!config.sessionDocumentsEnabled) return;
@@ -1868,13 +1889,13 @@
 					isIndicator(message) {
 						return message.role === "indicator";
 					},
-					queueInput() {
+					queueInput(goesNext) {
 						const text = this.prompt.trim();
 						if (!text || !this.applyOrchestratorAvailability()) return;
 						this.stopRecording();
 						this._audioInputSent = true;
 						this.clearInput();
-						this.messageQueue.add(text);
+						this.messageQueue.add(text, goesNext === true);
 					},
 					clearInput() {
 						this.inputElement.value = "";
@@ -1883,11 +1904,10 @@
 					},
 					canSendQueuedMessage() {
 						const last = this.messages[this.messages.length - 1];
-						return !this.isConversationMode && !this.isNavigatingAway && !this.isRunContinuing(this.getSessionId()) && !(last && (last.continuesOnNextPage || last.pagesOpenedInARow || (last.toolCalls || []).some((call) => call.status === "awaitingApproval" || call.status === "awaitingClient")));
+						return !this.isConversationMode && !this.isNavigatingAway && !this.isPageClosing() && !this.isRunContinuing(this.getSessionId()) && !(last && (last.continuesOnNextPage || last.pagesOpenedInARow || (last.toolCalls || []).some((call) => call.status === "awaitingApproval" || call.status === "awaitingClient")));
 					},
 					canSendClickedMessage() {
-						const last = this.messages[this.messages.length - 1];
-						return !this.isConversationMode && !this.isNavigatingAway && !this.isRunContinuing(this.getSessionId()) && !(last && last.continuesOnNextPage);
+						return !this.isConversationMode && !this.isNavigatingAway && !this.isPageClosing() && !this.isRunContinuing(this.getSessionId());
 					},
 					isRunContinuing(sessionId) {
 						const marker = readContinueRunMarker();
@@ -1902,6 +1922,7 @@
 							isBusy: () => this.isAnswering(),
 							canInterrupt: () => !!this.stream && !!this.getSessionId(),
 							canSendNext: () => this.canSendQueuedMessage(),
+							isPageClosing: () => this.isPageClosing(),
 							resumesOnLoad: (sessionId) => this.isRunContinuing(sessionId),
 							interrupt: () => this.stopAnswer(),
 							send: (text) => this.sendMessage(text),
@@ -1933,8 +1954,11 @@
 						if (!this.messages.some((message) => this.isIndicator(message))) this.showTypingIndicator();
 						this.streamingStarted();
 					},
-					async stopLeftAnswer(sessionId) {
+					forgetContinuation(sessionId) {
 						if (readContinueRunMarker()?.sessionId === sessionId) writeContinueRunMarker(null);
+					},
+					async stopLeftAnswer(sessionId) {
+						this.forgetContinuation(sessionId);
 						await this.connection.invoke("StopAnswer", sessionId);
 					},
 					async withdrawSteer(id) {
@@ -1968,6 +1992,11 @@
 						const isQueued = typeof queuedText === "string";
 						let trimmedPrompt = (isQueued ? queuedText : this.prompt).trim();
 						if (!trimmedPrompt) return;
+						if (!isQueued && this.messageQueue && !this.isConversationMode && this.isPageClosing()) {
+							this.messageQueue.resume();
+							this.queueInput(!this.isRunContinuing(this.getSessionId()));
+							return;
+						}
 						this.forceStopActiveVoice();
 						if (!isQueued) {
 							if (this.isRecording) this.stopRecording();
@@ -1985,6 +2014,7 @@
 					stopAnswer() {
 						this.stream.dispose();
 						this.stream = null;
+						this.forgetContinuation(this.getSessionId());
 						const run = this.aguiRun;
 						if (run) {
 							run.finished = true;
@@ -2505,6 +2535,7 @@
 							return;
 						}
 						this.isNavigatingAway = false;
+						this.pageClosesUntil = 0;
 						if (this.hasNothingToShow(last)) this.messages.pop();
 						this.continueRunOnThisPage({
 							sessionId: this.getSessionId(),
@@ -3370,6 +3401,7 @@
 							if (this.messageQueue && this.isAnswering()) return;
 							this.sendMessage();
 						});
+						if (this.inputElement.value) this.inputElement.dispatchEvent(new Event("input"));
 						const promptGenerators = document.getElementsByClassName("profile-generated-prompt");
 						for (var i = 0; i < promptGenerators.length; i++) promptGenerators[i].addEventListener("click", (e) => {
 							e.preventDefault();
@@ -3588,6 +3620,7 @@
 						});
 					})();
 					window.addEventListener("beforeunload", this.handleBeforeUnload);
+					window.addEventListener("crestapps-webmcp-page-closing", this.handlePageClosing);
 					window.addEventListener("pagehide", this.handlePageHide);
 					window.addEventListener("pageshow", this.handlePageShow);
 					window.addEventListener("crestapps-ai-chat-stop-tts", this.handleExternalTtsStop);
@@ -3597,7 +3630,9 @@
 					this.messageQueue?.end();
 					this.messageQueue = null;
 					clearTimeout(this.pageStaysTimer);
+					clearTimeout(this.pageClosesTimer);
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);
+					window.removeEventListener("crestapps-webmcp-page-closing", this.handlePageClosing);
 					window.removeEventListener("pagehide", this.handlePageHide);
 					window.removeEventListener("pageshow", this.handlePageShow);
 					window.removeEventListener("crestapps-ai-chat-stop-tts", this.handleExternalTtsStop);

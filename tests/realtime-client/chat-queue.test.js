@@ -215,8 +215,9 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
     return chat;
 }
 
+// Long enough for a few timers in a row, which take up to 16 ms each on Windows.
 function settle() {
-    return new Promise(resolve => setTimeout(resolve, 15));
+    return new Promise(resolve => setTimeout(resolve, 40));
 }
 
 test('messages sent while the AI answers wait as cards, and go in order', async () => {
@@ -1177,6 +1178,337 @@ for (const client of ['chat', 'interaction']) {
 
         await wait(200);
         assert.deepStrictEqual(chat.sent(), ['first', 'second']);
+    });
+}
+
+// A page the assistant opens takes the place of this one a moment after the page tool answered. An answer that starts in that
+// moment would lose the page, and with it the page tools.
+for (const isStopped of [false, true]) {
+    const name = isStopped ? 'whose answer the click stopped' : 'whose answer has ended';
+
+    // The assistant opens a page while a message waits, and the user clicks Send now on it.
+    async function clickWhileAPageOpens(until = Date.now() + 1900) {
+        const chat = await startChat();
+
+        await chat.send('first');
+        await chat.send('second');
+        await chat.send('third');
+        chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'page_navigate', parentMessageId: 'a1' });
+        chat.app.handlePageClosing({ detail: { until } });
+
+        if (!isStopped) {
+            chat.runs[0].write('TOOL_CALL_RESULT', { toolCallId: 'c1', content: 'ok' });
+            chat.runs[0].custom('crestapps.continues_on_next_page', { messageId: 'a1' });
+            await chat.runs[0].finish();
+        }
+
+        assert.strictEqual(!!chat.app.stream, isStopped, 'the click finds an answer to stop');
+        await chat.sendNow(0);
+
+        return chat;
+    }
+
+    test(`Send now on a page that is about to close sends the message from the next page (${name})`, async () => {
+        const chat = await clickWhileAPageOpens();
+
+        assert.deepStrictEqual(chat.sent(), ['first']);
+        assert.deepStrictEqual(chat.labels(), ['Sending…', 'Queued']);
+        chat.app.handlePageHide();
+
+        // The page that takes over can load before the server has saved the answer.
+        let isAnswering = isStopped;
+        const next = await startChat({ storage: { ...chat.window.sessionStorage }, hub: { WatchAnswer: () => isAnswering } });
+        const load = () => next.handlers.LoadSession({
+            sessionId: SESSION,
+            messages: [{ id: 'u1', role: 'user', content: 'first' }, { id: 'a1', role: 'assistant', content: 'Opening it.', isStopped, continuesOnNextPage: !isStopped }],
+            hasEarlierMessages: false,
+        });
+
+        load();
+        await settle();
+
+        if (isStopped) {
+            assert.deepStrictEqual(next.sent(), []);
+            isAnswering = false;
+            load();
+            await settle();
+        }
+
+        assert.deepStrictEqual(next.sent(), ['second'], 'it goes instead of the rest of the answer');
+        next.runs[0].say('Answer two');
+        await next.runs[0].finish();
+        assert.deepStrictEqual(next.sent(), ['second', 'third']);
+    });
+
+    test(`Send now on a page that stays after all sends the message there (${name})`, async () => {
+        const chat = await clickWhileAPageOpens(Date.now() + 400);
+
+        assert.deepStrictEqual(chat.sent(), ['first']);
+
+        // Without the click the rest of the answer comes first, on a page that stays.
+        if (!isStopped) {
+            chat.app.continueRunWhenPageStays('a1', false);
+        }
+
+        await wait(450);
+        assert.deepStrictEqual(chat.sent(), ['first', 'second']);
+    });
+}
+
+test('Send now in the moment the answer ends to open a page sends the message from the next page', async () => {
+    const chat = await startChat({
+        hub: {
+            SteerRun() {
+                chat.runs[0].write('TOOL_CALL_RESULT', { toolCallId: 'c1', content: 'ok' });
+                chat.runs[0].custom('crestapps.continues_on_next_page', { messageId: 'a1' });
+
+                return { isAccepted: false };
+            },
+        },
+    });
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.runs[0].write('RUN_STARTED', { threadId: SESSION });
+    chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'page_navigate', parentMessageId: 'a1' });
+    chat.app.handlePageClosing({ detail: { until: Date.now() + 1900 } });
+    await chat.sendNow(0);
+    assert.strictEqual(chat.invoked('SteerRun').length, 1);
+    assert.deepStrictEqual(chat.sent(), ['first']);
+    chat.app.handlePageHide();
+
+    // The server had saved the answer as one that goes on before the page stopped it.
+    const next = await startChat({ storage: { ...chat.window.sessionStorage }, hub: { WatchAnswer: () => false } });
+
+    next.handlers.LoadSession({
+        sessionId: SESSION,
+        messages: [{ id: 'u1', role: 'user', content: 'first' }, { id: 'a1', role: 'assistant', content: 'Opening it.', continuesOnNextPage: true }],
+        hasEarlierMessages: false,
+    });
+    await settle();
+    assert.deepStrictEqual(next.sent(), ['second']);
+});
+
+test('Send now goes at once when the page the assistant wanted to open does not exist', async () => {
+    const chat = await startChat();
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.runs[0].say('Let me look.');
+    chat.app.handlePageClosing({ detail: { until: Date.now() + 6900 } });
+    await chat.sendNow(0);
+    assert.deepStrictEqual(chat.sent(), ['first']);
+
+    chat.app.handlePageClosing({ detail: { until: 0 } });
+    await settle();
+    assert.deepStrictEqual(chat.sent(), ['first', 'second']);
+});
+
+test('a page the assistant opened can take a while to load', async () => {
+    const chat = await startChat();
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.app.handlePageClosing({ detail: { until: Date.now() + 60 } });
+    chat.app.handleBeforeUnload();
+    await chat.stop();
+    await wait(100);
+    await chat.sendNow(0);
+    assert.deepStrictEqual(chat.sent(), ['first']);
+});
+
+for (const isStopped of [false, true]) {
+    test(`a message typed while a page opens goes from the next page (${isStopped ? 'at once after a Stop' : 'after the rest of the answer'})`, async () => {
+        const chat = await startChat();
+
+        await chat.send('first');
+        chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'page_navigate', parentMessageId: 'a1' });
+        chat.app.handlePageClosing({ detail: { until: Date.now() + 1900 } });
+
+        if (isStopped) {
+            await chat.stop();
+        } else {
+            chat.runs[0].custom('crestapps.continues_on_next_page', { messageId: 'a1' });
+            await chat.runs[0].finish();
+        }
+
+        await chat.send('second');
+        assert.deepStrictEqual(chat.sent(), ['first']);
+        assert.deepStrictEqual(chat.texts(), ['second']);
+        chat.app.handlePageHide();
+
+        const next = await startChat({ storage: { ...chat.window.sessionStorage }, hub: { WatchAnswer: () => false } });
+
+        next.handlers.LoadSession({
+            sessionId: SESSION,
+            messages: [{ id: 'u1', role: 'user', content: 'first' }, { id: 'a1', role: 'assistant', content: 'Opening it.', isStopped, continuesOnNextPage: !isStopped }],
+            hasEarlierMessages: false,
+        });
+        await settle();
+
+        if (!isStopped) {
+            assert.strictEqual(next.runs[0].input.forwardedProps.continueRun, true);
+            next.runs[0].say('Here it is.');
+            await next.runs[0].finish();
+        }
+
+        assert.strictEqual(next.runs.length, isStopped ? 1 : 2);
+        assert.strictEqual(next.runs.at(-1).text, 'second');
+    });
+}
+
+for (const client of ['chat', 'interaction']) {
+    test(`what the user was typing is still there on the next page (${client})`, async () => {
+        const chat = await startChat({ client });
+
+        await chat.send('first');
+        chat.type('Then open the\nPersonas');
+        chat.app.handlePageHide();
+
+        const { chat: next } = await startAfterReload({ client, isAnswering: false, storage: { ...chat.window.sessionStorage } });
+
+        assert.strictEqual(next.input.value, 'Then open the\nPersonas');
+        assert.strictEqual(next.window.sessionStorage.length, 0, 'it is put back once');
+        assert.ok(!next.button.hasAttribute('disabled'));
+
+        next.button.click();
+        await settle();
+        assert.deepStrictEqual(next.sent(), ['Then open the\nPersonas']);
+        assert.strictEqual(next.input.value, '');
+
+        next.app.handlePageHide();
+        assert.strictEqual((await startAfterReload({ client, storage: { ...next.window.sessionStorage } })).chat.input.value, '');
+    });
+}
+
+test('what the user was typing is still there in the widget, which finds its chat after it started', async () => {
+    const chat = await startChat();
+
+    chat.type('Then open the Personas');
+    chat.app.handlePageHide();
+
+    const next = await startChat({ sessionId: '', storage: { ...chat.window.sessionStorage } });
+
+    next.app.initializeSession(SESSION);
+    assert.strictEqual(next.input.value, '');
+    next.handlers.LoadSession({ sessionId: SESSION, messages: [], hasEarlierMessages: false });
+    await settle();
+    assert.strictEqual(next.input.value, 'Then open the Personas');
+    assert.strictEqual(next.app.prompt, 'Then open the Personas');
+});
+
+test('what the user was typing stays with its chat', async () => {
+    const chat = await startChat();
+
+    chat.type('For this chat');
+    chat.app.handlePageHide();
+
+    const other = await startChat({ sessionId: 'session-2', storage: { ...chat.window.sessionStorage } });
+
+    other.handlers.LoadSession({ sessionId: 'session-2', messages: [], hasEarlierMessages: false });
+    await settle();
+    assert.strictEqual(other.input.value, '');
+    assert.strictEqual((await startAfterReload({ storage: { ...other.window.sessionStorage } })).chat.input.value, 'For this chat');
+});
+
+test('what the user was typing is not shown to somebody else who signs in on the tab, whose chat the server refuses', async () => {
+    const chat = await startChat();
+
+    chat.type('My number is 555');
+    chat.app.handlePageHide();
+
+    // The widget remembers the chat, and starts a new one when the server does not give it.
+    const next = await startChat({ storage: { ...chat.window.sessionStorage } });
+
+    assert.strictEqual(next.input.value, '');
+    next.app.resetSession();
+    next.handlers.LoadSession({ sessionId: 'session-2', messages: [], hasEarlierMessages: false });
+    await settle();
+    assert.strictEqual(next.input.value, '');
+});
+
+test('what the user typed while the chat loaded stays after what they were typing before', async () => {
+    const chat = await startChat();
+
+    chat.type('Open the');
+    chat.app.handlePageHide();
+
+    const next = await startChat({ storage: { ...chat.window.sessionStorage } });
+
+    next.type('Personas');
+    next.handlers.LoadSession({ sessionId: SESSION, messages: [], hasEarlierMessages: false });
+    await settle();
+    assert.strictEqual(next.input.value, 'Open the\nPersonas');
+    assert.strictEqual(next.app.prompt, 'Open the\nPersonas');
+});
+
+test('what the user was typing in a new chat is not shown to whoever uses the tab next', async () => {
+    const chat = await startChat({ sessionId: '' });
+
+    chat.type('My number is 555');
+    chat.app.handlePageHide();
+
+    const storage = { ...chat.window.sessionStorage };
+
+    assert.strictEqual((await startChat({ sessionId: '', storage })).input.value, 'My number is 555');
+
+    const [key] = Object.keys(storage);
+
+    storage[key] = JSON.stringify({ ...JSON.parse(storage[key]), leftAt: Date.now() - 31000 });
+
+    const later = await startChat({ sessionId: '', storage });
+
+    assert.strictEqual(later.input.value, '');
+    assert.strictEqual(later.window.sessionStorage.length, 0);
+});
+
+test('a page that comes back from the memory of the browser has what the user was typing, unless another page took it', async () => {
+    const chat = await startChat();
+
+    chat.type('Half a mess');
+    chat.app.handlePageHide();
+    chat.app.handlePageShow({ persisted: true });
+    assert.strictEqual(chat.input.value, 'Half a mess');
+
+    chat.app.handlePageHide();
+    chat.window.sessionStorage.clear();
+    chat.app.handlePageShow({ persisted: true });
+    assert.strictEqual(chat.input.value, '');
+    assert.strictEqual(chat.app.prompt, '');
+});
+
+for (const isPaused of [false, true]) {
+    test(`a message the user was changing is still being changed on the next page (${isPaused ? 'the queue is paused' : 'the queue goes on'})`, async () => {
+        const chat = await startChat();
+
+        await chat.send('first');
+        await chat.send('second');
+
+        if (isPaused) {
+            await chat.stop();
+        }
+
+        await chat.click(0, '.ai-chat-queue-edit');
+        chat.cards()[0].querySelector('.ai-chat-queue-input').value = 'second, but bet';
+        chat.app.handlePageHide();
+
+        const next = await startChat({ storage: { ...chat.window.sessionStorage }, hub: { WatchAnswer: () => false } });
+
+        next.handlers.LoadSession({ sessionId: SESSION, messages: [{ id: 'u1', role: 'user', content: 'first' }, answer], hasEarlierMessages: false });
+        await settle();
+        assert.deepStrictEqual(next.sent(), [], 'the old text does not go');
+
+        const editor = next.cards()[0].querySelector('.ai-chat-queue-input');
+
+        assert.strictEqual(editor.value, 'second, but bet');
+        editor.value = 'second, but better';
+        await next.click(0, '.ai-chat-queue-editor .btn-primary');
+
+        if (isPaused) {
+            assert.deepStrictEqual(next.stored(), ['second, but better']);
+        } else {
+            assert.deepStrictEqual(next.sent(), ['second, but better']);
+        }
     });
 }
 

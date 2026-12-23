@@ -16,6 +16,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
     'use strict';
 
     const storageKeyPrefix = 'crestapps-ai-chat-queue:';
+    const draftKeyPrefix = 'crestapps-ai-chat-draft:';
 
     // How long to wait before asking the server again what became of a message.
     const settleRetryMs = 3000;
@@ -30,8 +31,9 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
     // the user may not expect it, such as when the browser opens the tabs of the day before.
     const resumeWithinMs = 120000;
 
-    // How long the messages of a new conversation that never got its id are kept for the page that is loaded next. Nothing says
-    // whose they are, so it is just enough for a reload: somebody else can sign in on the same tab later.
+    // How long the messages of a new conversation that never got its id, and what the user was typing in it, are kept for the
+    // page that is loaded next. Nothing says whose they are, so it is just enough for a reload: somebody else can sign in on
+    // the same tab later.
     const keepNewWithinMs = 30000;
 
     // How long the server can take to notice that a page is gone.
@@ -133,28 +135,36 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         return String((error && error.message) || error || '').includes('Method does not exist');
     }
 
-    function readStoredCards(key) {
+    function readStored(key) {
         try {
-            const cards = JSON.parse(window.sessionStorage.getItem(key) || '[]');
-
-            return Array.isArray(cards)
-                ? cards.filter(card => card && typeof card.id === 'string' && typeof card.text === 'string' && card.text)
-                : [];
+            return JSON.parse(window.sessionStorage.getItem(key) || 'null');
         } catch {
-            return [];
+            return null;
         }
     }
 
-    function writeStoredCards(key, cards) {
+    // Stores a value, or removes what is stored when there is none. Answers whether that worked.
+    function writeStored(key, value) {
         try {
-            if (cards.length) {
-                window.sessionStorage.setItem(key, JSON.stringify(cards));
+            if (value) {
+                window.sessionStorage.setItem(key, JSON.stringify(value));
             } else {
                 window.sessionStorage.removeItem(key);
             }
+
+            return true;
         } catch {
-            // Without storage the cards last as long as the page.
+            // Without storage everything lasts as long as the page.
+            return false;
         }
+    }
+
+    function readStoredCards(key) {
+        const cards = readStored(key);
+
+        return Array.isArray(cards)
+            ? cards.filter(card => card && typeof card.id === 'string' && typeof card.text === 'string' && card.text)
+            : [];
     }
 
     /*
@@ -166,6 +176,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
      *   isBusy()        Whether an answer is being written, or was asked for.
      *   canInterrupt()  Whether the answer that is being written can be stopped without losing the message it answers.
      *   canSendNext()   Whether the next message may be sent by itself, once no answer is being written.
+     *   isPageClosing()  Whether the assistant is opening another page, which would cut off an answer that starts now. The chat
+     *                   calls sendNextSoon when the page stays after all.
      *   resumesOnLoad(conversationId)  Whether the chat goes on by itself after this page loaded.
      *   interrupt()     Stops the answer that is being written.
      *   send(text)      Sends a message as the next turn.
@@ -210,8 +222,15 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         // The message that was being answered then, as { text, afterId }: the saved message before it. It can have been lost
         // on its way to the server.
         let leftMessage = null;
+        // Whether an answer was being written then.
+        let wasAnsweringWhenLeft = false;
         // The connection was lost on this page, which says so, and not on the one before it.
         let isConnectionLost = false;
+        // What the user was typing is stored for the page that takes over.
+        let isDraftStored = false;
+        // This page puts back what the user was typing on the one before it once the server has answered with the conversation.
+        // Until then it can be somebody else's: a chat remembers its conversation when another user signs in.
+        let isDraftExpected = true;
         // The answer that goes on on the server although the page it was for is gone. It has no stream here.
         let leftAnswer = null;
         let leftAnswerCheck = 0;
@@ -232,15 +251,47 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         options.buttonElement.before(addButton);
         options.inputElement.addEventListener('input', refresh);
 
-        function getStorageKey(id) {
-            return storageKeyPrefix + (options.scope || 'session') + ':' + id;
-        }
-
-        // Where the messages of a conversation are kept, or null when they cannot be.
-        function findStorageKey(id) {
+        // Where the messages of a conversation, or what the user was typing in it, are kept. Null when they cannot be.
+        function findStorageKey(id, prefix = storageKeyPrefix) {
             const key = id || (id === '' && options.newConversationKey?.());
 
-            return key ? getStorageKey(key) : null;
+            return key ? prefix + (options.scope || 'session') + ':' + key : null;
+        }
+
+        // Nobody can tell whose the messages of a new conversation are once the page that had them is long gone.
+        function isKept(id, storedAt) {
+            return !!id || Date.now() - (Number(storedAt) || 0) <= keepNewWithinMs;
+        }
+
+        function setInput(text) {
+            options.inputElement.value = text;
+            options.inputElement.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+
+        // The page can go away while the user is typing, such as when the assistant opens another one.
+        function saveDraft() {
+            const key = findStorageKey(conversationId, draftKeyPrefix);
+            const text = options.inputElement.value;
+
+            isDraftStored = !!key && !!text.trim() && writeStored(key, { text: text, leftAt: Date.now() });
+        }
+
+        // Puts back what the user was typing on the page before this one, ahead of what they typed since. It is there once.
+        function restoreDraft() {
+            const key = findStorageKey(conversationId, draftKeyPrefix);
+            const draft = key ? readStored(key) : null;
+
+            if (!draft || options.inputElement.disabled) {
+                return;
+            }
+
+            writeStored(key, null);
+
+            if (typeof draft.text === 'string' && isKept(conversationId, draft.leftAt)) {
+                const typed = options.inputElement.value;
+
+                setInput(typed ? draft.text + '\n' + typed : draft.text);
+            }
         }
 
         // Takes the messages off the page. They stay stored.
@@ -263,7 +314,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             const key = findStorageKey(conversationId);
 
             if (key) {
-                writeStoredCards(key, cards.filter(card => card.settledState !== states.removed).map(card => {
+                const stored = cards.filter(card => card.settledState !== states.removed).map(card => {
                     const stored = { id: card.id, text: card.text };
 
                     // Another page has to find out what became of a message the server has.
@@ -277,10 +328,21 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                     if (leftAt) {
                         stored.leftAt = leftAt;
                         stored.leftMessage = leftMessage;
+
+                        // Only the page that was about to go away held it back.
+                        if (card.state === states.next && !wasAnsweringWhenLeft) {
+                            stored.goesAtOnce = true;
+                        }
+                    }
+
+                    if (card.isEditing) {
+                        stored.editedText = card.editor.value;
                     }
 
                     return stored;
-                }));
+                });
+
+                writeStored(key, stored.length ? stored : null);
             }
         }
 
@@ -375,7 +437,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             return card.state === states.steering || card.state === states.settling;
         }
 
-        function startEditing(card) {
+        // Lets the user change a message. On a page that just loaded, `editedText` is what they had changed it to so far.
+        function startEditing(card, editedText) {
             if (card.isEditing || !isIdle(card)) {
                 return;
             }
@@ -388,6 +451,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 const text = input.value.trim();
 
                 card.isEditing = false;
+                card.editor = null;
                 editor.remove();
                 card.view.hidden = false;
 
@@ -402,8 +466,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 sendNextSoon();
             };
 
-            input.value = card.text;
-            input.rows = Math.min(6, card.text.split('\n').length + 1);
+            input.value = editedText ?? card.text;
+            input.rows = Math.min(6, input.value.split('\n').length + 1);
             input.setAttribute('aria-label', labels.edit);
             input.addEventListener('keydown', event => {
                 if (event.key === 'Enter' && !event.shiftKey) {
@@ -423,9 +487,13 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             editor.append(input, actions);
 
             card.isEditing = true;
+            card.editor = input;
             card.view.hidden = true;
             card.element.append(editor);
-            input.focus();
+
+            if (editedText === undefined) {
+                input.focus();
+            }
         }
 
         // Takes a card off the list. The focus goes to the card that takes its place, or to the message box.
@@ -464,7 +532,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             sendNextSoon();
         }
 
-        function add(text) {
+        function add(text, goesNext) {
             const card = createCard(createCardId(), text);
 
             cards.push(card);
@@ -472,6 +540,10 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             save();
             refresh();
             card.element.scrollIntoView?.({ block: 'nearest' });
+
+            if (goesNext) {
+                hold(card);
+            }
         }
 
         function send(card) {
@@ -479,6 +551,14 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             leftAt = 0;
             detach(card);
             options.send(card.text);
+        }
+
+        // The page is about to go away. The message goes from the page that takes over, or from this one when it stays.
+        function hold(card) {
+            isPaused = false;
+            leftAt = 0;
+            setState(card, states.next);
+            refresh();
         }
 
         function sendNow(card) {
@@ -592,7 +672,11 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
         function stopAndSend(card) {
             if (!isBusy()) {
-                send(card);
+                if (options.isPageClosing?.()) {
+                    hold(card);
+                } else {
+                    send(card);
+                }
 
                 return;
             }
@@ -708,13 +792,15 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             try {
                 isAnswering = await options.watchAnswer(id);
             } catch (error) {
-                if (check !== leftAnswerCheck || !(leftAnswer || leftAt)) {
+                if (check !== leftAnswerCheck) {
                     return;
                 }
 
+                const isWaiting = !!(leftAnswer || leftAt);
+
                 if (isMissingMethod(error)) {
-                    stayPaused();
-                } else {
+                    (isWaiting ? stayPaused : sendNextSoon)();
+                } else if (isWaiting) {
                     checkLeftAnswerIn(watchAnswerMs);
                 }
 
@@ -800,7 +886,14 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
         // No answer is being written. The messages go on when the one they waited for ended while the page loaded.
         function resumeAfterLoad() {
-            if (!leftAt || options.getLastMessage() === undefined) {
+            if (options.getLastMessage() === undefined) {
+                return;
+            }
+
+            if (!leftAt) {
+                // The page before this one can have held a message back.
+                sendNextSoon();
+
                 return;
             }
 
@@ -839,6 +932,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             const index = messages.findLastIndex(message => message.role === 'user');
 
             leftAt = Date.now();
+            wasAnsweringWhenLeft = isAnswering;
             leftMessage = index < 0
                 ? null
                 : { text: getText(messages[index]), afterId: messages.slice(0, index).findLast(message => !!message.id)?.id };
@@ -885,7 +979,10 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         }
 
         return {
-            /* Adds a message to the end of the queue. */
+            /*
+             * Adds a message to the end of the queue. With `goesNext` it goes as soon as it can, as one the user chose Send now
+             * for.
+             */
             add: add,
 
             /* Shows the queue of a conversation. A new conversation that just got its id keeps the messages that wait for it. */
@@ -897,8 +994,11 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 }
 
                 const kept = conversationId ? [] : cards;
+                const isPageNew = conversationId === null;
 
                 if (conversationId) {
+                    // It never loaded, or the user goes to another one.
+                    isDraftExpected = false;
                     clear();
                 } else {
                     forgetLeftAnswer();
@@ -909,7 +1009,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
                 const key = findStorageKey(newId);
                 const storedCards = (key ? readStoredCards(key) : [])
-                    .filter(card => newId || Date.now() - (Number(card.leftAt) || 0) <= keepNewWithinMs);
+                    .filter(card => isKept(newId, card.leftAt));
                 const stored = storedCards.map(card => createCard(card.id, card.text));
 
                 conversationId = newId;
@@ -917,7 +1017,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 list.prepend(...stored.map(card => card.element));
 
                 // Nothing tells whether the answer the messages waited for has ended, so the user says when they go on.
-                const isResuming = stored.length > 0 && !!options.resumesOnLoad(newId);
+                const isHeld = !!newId && storedCards.some(card => card.goesAtOnce && Date.now() - (Number(card.leftAt) || 0) <= resumeWithinMs);
+                const isResuming = stored.length > 0 && (isHeld || !!options.resumesOnLoad(newId));
 
                 isPaused = stored.length > 0 ? !isResuming : isPaused && kept.length > 0;
                 // Nobody can tell what became of the answer of a conversation whose id the page never got.
@@ -937,7 +1038,15 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                     } else if (state === states.next && isResuming) {
                         setState(card, states.next);
                     }
+
+                    if (typeof storedCards[index].editedText === 'string') {
+                        startEditing(card, storedCards[index].editedText);
+                    }
                 });
+
+                if (isPageNew && !newId) {
+                    restoreDraft();
+                }
 
                 save();
                 refresh();
@@ -950,16 +1059,29 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             /* The messages of the conversation were loaded and are shown. */
             loaded() {
                 isConnectionLost = false;
+
+                if (isDraftExpected) {
+                    isDraftExpected = false;
+                    restoreDraft();
+                }
+
                 refresh();
                 checkLeftAnswer(true);
             },
 
-            /* The page goes away. Its messages go on by themselves on the page that takes over, once the answer ended. */
+            /*
+             * The page goes away. Its messages go on by themselves on the page that takes over, once the answer ended, and what
+             * the user was typing is put back there.
+             */
             leave() {
+                saveDraft();
+
                 if (cards.length && (conversationId === '' || (options.watchAnswer && !isPaused))) {
                     markAsLeft(isBusy());
                     save();
                     leftAt = 0;
+                } else if (cards.some(card => card.isEditing)) {
+                    save();
                 }
             },
 
@@ -968,7 +1090,14 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 const id = conversationId;
 
                 this.end();
+
+                if (isDraftStored) {
+                    isDraftStored = false;
+                    setInput('');
+                }
+
                 this.setConversation(id);
+                restoreDraft();
             },
 
             /* The chat is gone, and the page that takes over has its messages. Nothing is sent or stored from here anymore. */

@@ -519,6 +519,25 @@ describe('page_navigate', () => {
         assert.deepStrictEqual(location.assign.mock.calls.map((each) => each.arguments), [['https://example.com/Admin/Users']]);
     });
 
+    it('says until when another page can take the place of this one, so the chat starts nothing here', async () => {
+        const announced = [];
+        const doc = Object.assign(fakeDocument(), { defaultView: Object.assign(new EventTarget(), { CustomEvent }) });
+        const navigate = pageTools.createPageTools({ doc, loc: location, fetch: async (url) => ({ status: url.endsWith('/Missing') ? 404 : 200 }), navigateDelayMs: 0 })
+            .find((tool) => tool.name === 'page_navigate');
+        const open = (url) => navigate.execute({ url }, { signal: new AbortController().signal });
+
+        doc.defaultView.addEventListener('crestapps-webmcp-page-closing', (event) => announced.push(event.detail.until && Math.round((event.detail.until - Date.now()) / 500) * 500));
+
+        await assert.rejects(open('/Missing'), /no page at/);
+        assert.deepStrictEqual(announced.splice(0), [6500, 0]);
+
+        await open('/Admin/Users');
+        assert.deepStrictEqual(announced, [6500, 1500]);
+
+        // The page opens a moment later.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
     it('opens the page when the site refuses HEAD, sends elsewhere or cannot be reached', async () => {
         for (const fetch of [() => Promise.resolve({ status: 405 }), () => Promise.resolve({ status: 302 }), () => Promise.reject(new Error('Offline.'))]) {
             location.assign.mock.resetCalls();

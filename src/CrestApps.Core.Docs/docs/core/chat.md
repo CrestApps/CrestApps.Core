@@ -1156,6 +1156,8 @@ Nothing is sent from the queue during a voice conversation.
 
 **After a reload.** The answer goes on on the server, and the page shows that it is being written. The same goes for a page that changes in place, such as a Blazor page: the chat ends when its element leaves the page, and the next one goes on with the answer and the cards. Stop and **Send now** work on it as before. The cards are kept in `sessionStorage`, and are sent once that answer is complete. They are paused instead when the queue was paused before the reload, when the answer failed or was cut off, when the message before them never reached the server, and when the page was left more than two minutes ago and the answer has ended. A new chat gets its id with its first answer. When the page is reloaded before that, the cards wait, paused, in the new chat that opens, for up to 30 seconds after the page was left. A copy of the tab gets the cards too, but only the tab they were written in sends them by itself. See [Runs whose page is gone](ag-ui.md#runs-whose-page-is-gone) for how long an answer goes on.
 
+What the user was typing when the page went away, such as when the assistant opened another page, is back in the message box once the server has loaded the chat, and a card they were changing is still open. The text is kept in `sessionStorage` under the rules of the cards: it stays with its chat, and the text of a new chat without an id is kept for up to 30 seconds.
+
 **Send now** on a card delivers that message at once, and the other cards keep their order:
 
 | What the AI does | What Send now does |
@@ -1165,6 +1167,7 @@ Nothing is sent from the queue during a voice conversation.
 | Works through tool calls, but cannot be steered (see below) | The answer stops, and the message starts a new turn. |
 | Nothing, because the queue is paused | The message is sent. |
 | Talks in a voice conversation | The voice conversation ends, and the message is sent. |
+| Is opening another page | The answer stops when it is still being written, and the message is sent from the page that opens. When no page opens after all, it is sent from this one: after about two seconds, or after 30 when the browser had started to leave the page. |
 
 A message that was to join an answer is sent once, whatever happens. When the answer ends, asks for an approval or opens another page before its next step, the message is sent as the next turn, ahead of the other cards. When the user clicks Stop first, it goes back to the front of the queue. When the prompt security check or the rate limit refuses it, the answer goes on and the card shows why.
 

@@ -1363,6 +1363,8 @@ window.coreAIChatManager = function () {
                     isPlaceholderVisible: true,
                     isStreaming: false,
                     isNavigatingAway: false,
+                    // Until when a page the assistant opens can take the place of this one.
+                    pageClosesUntil: 0,
                     hasEnded: false,
                     // An answer that ended whose page was gone, and that could not be shown yet.
                     hasMissedAnswer: false,
@@ -1460,6 +1462,10 @@ window.coreAIChatManager = function () {
                 handleBeforeUnload() {
                     this.isNavigatingAway = true;
 
+                    if (this.isPageClosing()) {
+                        this.setPageClosing(Date.now() + PAGE_LOADS_WITHIN_MS);
+                    }
+
                     // A page that is still here after that was not left: the link was a file, or the user chose to stay.
                     clearTimeout(this.pageStaysTimer);
                     this.pageStaysTimer = setTimeout(() => {
@@ -1467,12 +1473,32 @@ window.coreAIChatManager = function () {
                         this.messageQueue?.sendNextSoon();
                     }, PAGE_LOADS_WITHIN_MS);
                 },
+                // A page tool is opening another page, or found out that there is none.
+                handlePageClosing(event) {
+                    this.setPageClosing(Number(event.detail?.until) || 0);
+                },
+                setPageClosing(until) {
+                    this.pageClosesUntil = until;
+                    clearTimeout(this.pageClosesTimer);
+                    this.pageClosesTimer = setTimeout(() => {
+                        this.pageClosesUntil = 0;
+                        this.messageQueue?.sendNextSoon();
+                    }, Math.max(0, until - Date.now()));
+                },
+                // Whether the assistant is opening another page. An answer that starts now would lose this one, and with it the
+                // page tools.
+                isPageClosing() {
+                    return Date.now() < this.pageClosesUntil;
+                },
                 handlePageHide() {
                     this.messageQueue?.leave();
                 },
                 handlePageShow(event) {
                     if (event.persisted) {
+                        clearTimeout(this.pageStaysTimer);
+                        this.isNavigatingAway = false;
                         this.messageQueue?.returned();
+                        this.setPageClosing(0);
                     }
                 },
                 handleDragOver(e) {
@@ -2952,8 +2978,9 @@ window.coreAIChatManager = function () {
                 isIndicator(message) {
                     return message.role === 'indicator';
                 },
-                // Adds what is in the message box to the queue, which sends it once the answer that is being written ends.
-                queueInput() {
+                // Adds what is in the message box to the queue, which sends it once the answer that is being written ends, or as
+                // soon as it can.
+                queueInput(goesNext) {
                     const text = this.prompt.trim();
 
                     if (!text || !this.applyOrchestratorAvailability()) {
@@ -2964,7 +2991,7 @@ window.coreAIChatManager = function () {
                     this.stopRecording();
                     this._audioInputSent = true;
                     this.clearInput();
-                    this.messageQueue.add(text);
+                    this.messageQueue.add(text, goesNext === true);
                 },
                 clearInput() {
                     this.inputElement.value = '';
@@ -2978,6 +3005,7 @@ window.coreAIChatManager = function () {
 
                     return !this.isConversationMode &&
                         !this.isNavigatingAway &&
+                        !this.isPageClosing() &&
                         !this.isRunContinuing(this.getSessionId()) &&
                         !(last && (last.continuesOnNextPage || last.pagesOpenedInARow ||
                             (last.toolCalls || []).some(call => call.status === 'awaitingApproval' || call.status === 'awaitingClient')));
@@ -2985,12 +3013,10 @@ window.coreAIChatManager = function () {
                 // Whether a message the user clicked may go, once no answer is being written. An answer that waits for the
                 // user does not hold it up: they chose to say something else.
                 canSendClickedMessage() {
-                    const last = this.messages[this.messages.length - 1];
-
                     return !this.isConversationMode &&
                         !this.isNavigatingAway &&
-                        !this.isRunContinuing(this.getSessionId()) &&
-                        !(last && last.continuesOnNextPage);
+                        !this.isPageClosing() &&
+                        !this.isRunContinuing(this.getSessionId());
                 },
                 // Whether a page the agent opened is about to go on with the session's answer.
                 isRunContinuing(sessionId) {
@@ -3012,6 +3038,7 @@ window.coreAIChatManager = function () {
                         isBusy: () => this.isAnswering(),
                         canInterrupt: () => !!this.stream && !!this.getSessionId(),
                         canSendNext: () => this.canSendQueuedMessage(),
+                        isPageClosing: () => this.isPageClosing(),
                         resumesOnLoad: sessionId => this.isRunContinuing(sessionId),
                         interrupt: () => this.stopAnswer(),
                         send: text => this.sendMessage(text),
@@ -3049,12 +3076,14 @@ window.coreAIChatManager = function () {
 
                     this.streamingStarted();
                 },
-                async stopLeftAnswer(sessionId) {
-                    // The user stopped it, so it does not go on on the page it opened either.
+                // The user stopped the answer, so it does not go on on the page it opened either.
+                forgetContinuation(sessionId) {
                     if (readContinueRunMarker()?.sessionId === sessionId) {
                         writeContinueRunMarker(null);
                     }
-
+                },
+                async stopLeftAnswer(sessionId) {
+                    this.forgetContinuation(sessionId);
                     await this.connection.invoke('StopAnswer', sessionId);
                 },
                 async withdrawSteer(id) {
@@ -3100,6 +3129,14 @@ window.coreAIChatManager = function () {
                         return;
                     }
 
+                    // An answer that goes on on the page it opens comes before the message.
+                    if (!isQueued && this.messageQueue && !this.isConversationMode && this.isPageClosing()) {
+                        this.messageQueue.resume();
+                        this.queueInput(!this.isRunContinuing(this.getSessionId()));
+
+                        return;
+                    }
+
                     // A live voice session and a typed turn are two writers into one chat session, and they
                     // would interleave. End the session first; the turns it already produced are persisted, so
                     // the typed message simply continues the same thread.
@@ -3136,6 +3173,7 @@ window.coreAIChatManager = function () {
                 stopAnswer() {
                     this.stream.dispose();
                     this.stream = null;
+                    this.forgetContinuation(this.getSessionId());
 
                     const run = this.aguiRun;
 
@@ -3898,6 +3936,7 @@ window.coreAIChatManager = function () {
                     }
 
                     this.isNavigatingAway = false;
+                    this.pageClosesUntil = 0;
 
                     if (this.hasNothingToShow(last)) {
                         this.messages.pop();
@@ -5208,6 +5247,11 @@ window.coreAIChatManager = function () {
                         this.sendMessage();
                     });
 
+                    // The queue has put back what the user was typing in a new chat before this page was reloaded.
+                    if (this.inputElement.value) {
+                        this.inputElement.dispatchEvent(new Event('input'));
+                    }
+
                     const promptGenerators = document.getElementsByClassName('profile-generated-prompt');
 
                     for (var i = 0; i < promptGenerators.length; i++) {
@@ -5559,6 +5603,7 @@ window.coreAIChatManager = function () {
                 })();
 
                 window.addEventListener('beforeunload', this.handleBeforeUnload);
+                window.addEventListener('crestapps-webmcp-page-closing', this.handlePageClosing);
                 window.addEventListener('pagehide', this.handlePageHide);
                 window.addEventListener('pageshow', this.handlePageShow);
                 window.addEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);
@@ -5569,7 +5614,9 @@ window.coreAIChatManager = function () {
                 this.messageQueue?.end();
                 this.messageQueue = null;
                 clearTimeout(this.pageStaysTimer);
+                clearTimeout(this.pageClosesTimer);
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);
+                window.removeEventListener('crestapps-webmcp-page-closing', this.handlePageClosing);
                 window.removeEventListener('pagehide', this.handlePageHide);
                 window.removeEventListener('pageshow', this.handlePageShow);
                 window.removeEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);

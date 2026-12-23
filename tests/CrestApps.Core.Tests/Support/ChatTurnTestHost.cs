@@ -102,6 +102,11 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
     public bool IsSessionDeleted { get; set; }
 
     /// <summary>
+    /// Gets the sessions a message started because it could not go on in an existing one.
+    /// </summary>
+    public List<AIChatSession> StartedSessions { get; } = [];
+
+    /// <summary>
     /// Gets the sessions that were sent to every page that shows the session.
     /// </summary>
     public Channel<object> SentToPages { get; } = Channel.CreateUnbounded<object>();
@@ -151,7 +156,7 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
     /// Creates the hub that serves one invocation.
     /// </summary>
     /// <param name="connection">Cancelled when the connection drops.</param>
-    /// <param name="userId">The id of the caller.</param>
+    /// <param name="userId">The id of the caller, or <see langword="null"/> for one who is not signed in.</param>
     /// <param name="connectionId">The id of the connection.</param>
     public ChatTurnTestHub CreateHub(CancellationTokenSource connection = null, string userId = UserId, string connectionId = ConnectionId)
     {
@@ -170,7 +175,9 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
                 return Task.CompletedTask;
             });
 
-        var identity = new System.Security.Claims.ClaimsIdentity([new(System.Security.Claims.ClaimTypes.NameIdentifier, userId)], "test");
+        var identity = userId is null
+            ? new System.Security.Claims.ClaimsIdentity()
+            : new System.Security.Claims.ClaimsIdentity([new(System.Security.Claims.ClaimTypes.NameIdentifier, userId)], "test");
         var context = new Mock<HubCallerContext>();
 
         context.SetupGet(value => value.ConnectionId).Returns(connectionId);
@@ -202,10 +209,11 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
     /// <param name="prompt">The message.</param>
     /// <param name="streamToken">The token of the stream.</param>
     /// <param name="connection">Cancelled when the connection drops.</param>
+    /// <param name="userId">The id of the caller, or <see langword="null"/> for one who is not signed in.</param>
     /// <returns>The run's events.</returns>
-    public ChannelReader<JsonElement> Run(string prompt, CancellationToken streamToken, CancellationTokenSource connection = null)
+    public ChannelReader<JsonElement> Run(string prompt, CancellationToken streamToken, CancellationTokenSource connection = null, string userId = UserId)
     {
-        return CreateHub(connection).RunAgent(CreateInput(new { messages = new[] { new { id = "u", role = "user", content = prompt } } }), streamToken);
+        return CreateHub(connection, userId).RunAgent(CreateInput(new { messages = new[] { new { id = "u", role = "user", content = prompt } } }), streamToken);
     }
 
     /// <summary>
@@ -265,6 +273,16 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
         sessionManagerMock
             .Setup(manager => manager.FindByIdAsync(SessionId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => IsSessionDeleted ? null : Session);
+        sessionManagerMock
+            .Setup(manager => manager.NewAsync(It.IsAny<AIProfile>(), It.IsAny<NewAIChatSessionContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                var session = new AIChatSession { SessionId = Guid.NewGuid().ToString("n"), ProfileId = Profile.ItemId, Title = "New chat" };
+
+                StartedSessions.Add(session);
+
+                return session;
+            });
         sessionManagerMock
             .Setup(manager => manager.SaveAsync(It.IsAny<AIChatSession>(), It.IsAny<CancellationToken>()))
             .Returns<AIChatSession, CancellationToken>((session, _) =>

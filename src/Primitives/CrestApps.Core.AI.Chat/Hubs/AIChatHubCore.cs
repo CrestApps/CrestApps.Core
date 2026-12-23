@@ -67,6 +67,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     // message is kept here until the blocked message is sent.
     private string _guardrailReply;
 
+    // Who the visitor is, from before the turn waited. The request that says so can be over once the wait ends.
+    private string _visitorId;
+
     // The turn this invocation streams, or null when it streams none that the user can stop (a voice turn, a run over
     // HTTP).
     private ChatTurnRun _turnRun;
@@ -745,23 +748,37 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         if (!string.IsNullOrEmpty(chatSession.UserId))
         {
-            var user = Context.User;
-            var userId = user?.Identity?.IsAuthenticated == true
-                ? user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.Identity.Name
-                : null;
-
-            return Task.FromResult(string.Equals(chatSession.UserId, userId, StringComparison.Ordinal));
+            return Task.FromResult(string.Equals(chatSession.UserId, GetSignedInUserId(), StringComparison.Ordinal));
         }
 
         if (!string.IsNullOrEmpty(chatSession.ClientId))
         {
-            var visitorId = services.GetService<IAIVisitorIdentityResolver>()?.Resolve()?.VisitorId;
+            var visitorId = _visitorId ?? services.GetService<IAIVisitorIdentityResolver>()?.Resolve()?.VisitorId;
 
             return Task.FromResult(string.Equals(chatSession.ClientId, visitorId, StringComparison.Ordinal));
         }
 
         // A session with no owner, such as one started by another channel, belongs to nobody who can prove it.
         return Task.FromResult(false);
+    }
+
+    private string GetSignedInUserId()
+    {
+        var user = Context.User;
+
+        return user?.Identity?.IsAuthenticated == true
+            ? user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.Identity.Name
+            : null;
+    }
+
+    /// <summary>
+    /// Remembers who the visitor is while the request that says so is still there. The page of a turn can go away while the
+    /// message is checked or waits for an earlier turn, and the message still belongs in the visitor's own session.
+    /// </summary>
+    /// <param name="services">The service provider of the turn.</param>
+    private void RememberVisitor(IServiceProvider services)
+    {
+        _visitorId ??= services.GetService<IAIVisitorIdentityResolver>()?.ResolveVisitorId();
     }
 
     /// <summary>
@@ -2980,6 +2997,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         {
             using var invocationScope = AIInvocationScope.Begin();
             invocationContext = invocationScope.Context;
+            RememberVisitor(services);
 
             if (string.IsNullOrWhiteSpace(profileId))
             {
@@ -3966,6 +3984,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             return null;
         }
 
+        RememberVisitor(services);
         await ChatTurnRun.WaitForEarlierAsync(turn.Request.ThreadId, _turnRun, _timeProvider, cancellationToken);
 
         var sessionManager = services.GetRequiredService<IAIChatSessionManager>();
@@ -4339,6 +4358,13 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         }
 
         var chatSession = await sessionManager.NewAsync(profile, new NewAIChatSessionContext());
+
+        // The store asks the request who starts the session, and that can be over when the page went away early.
+        if (string.IsNullOrEmpty(chatSession.UserId) && string.IsNullOrEmpty(chatSession.ClientId))
+        {
+            chatSession.UserId = GetSignedInUserId();
+            chatSession.ClientId = chatSession.UserId is null ? _visitorId : null;
+        }
 
         // The title can come from a model, so the store is released first.
         await CommitChangesAsync(services);
