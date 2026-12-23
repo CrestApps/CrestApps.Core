@@ -26,8 +26,6 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
 {
     public const string ConnectionId = "connection";
 
-    public const string SessionId = "session-1";
-
     private const string UserId = "owner";
 
     private readonly ServiceProvider _services;
@@ -35,6 +33,16 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
 
     public ChatTurnTestHost(Action<IServiceCollection> configure = null)
     {
+        // The turns of a conversation are found by its id, so the tests that run at the same time each have their own.
+        Session = new AIChatSession
+        {
+            SessionId = Guid.NewGuid().ToString("n"),
+            ProfileId = Profile.ItemId,
+            Title = "Existing title",
+            Status = ChatSessionStatus.Active,
+            UserId = UserId,
+        };
+
         var handlerMock = new Mock<IChatResponseHandler>();
         handlerMock
             .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
@@ -84,14 +92,19 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
 
     public AIProfile Profile { get; } = new() { ItemId = "profile-1", Type = AIProfileType.Chat };
 
-    public AIChatSession Session { get; } = new()
-    {
-        SessionId = SessionId,
-        ProfileId = "profile-1",
-        Title = "Existing title",
-        Status = ChatSessionStatus.Active,
-        UserId = UserId,
-    };
+    public AIChatSession Session { get; }
+
+    public string SessionId => Session.SessionId;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the user deleted the session.
+    /// </summary>
+    public bool IsSessionDeleted { get; set; }
+
+    /// <summary>
+    /// Gets the sessions that were sent to every page that shows the session.
+    /// </summary>
+    public Channel<object> SentToPages { get; } = Channel.CreateUnbounded<object>();
 
     public List<ChatMessageCompletedContext> CompletedTurns { get; } = [];
 
@@ -107,6 +120,16 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
         .OfType<AIChatSessionPrompt>()
         .Distinct()
         .ToList();
+
+    /// <summary>
+    /// Gets how many times something was committed.
+    /// </summary>
+    public int SavedEntries => _services.GetRequiredService<TestStoreDatabase>().Committed.Count;
+
+    /// <summary>
+    /// Gets or sets what names a session that has no title.
+    /// </summary>
+    public Func<Task<string>> GenerateTitle { get; set; }
 
     private Channel<TestAnswer> Answers { get; } = Channel.CreateUnbounded<TestAnswer>();
 
@@ -128,10 +151,19 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
     public ChatTurnTestHub CreateHub(CancellationTokenSource connection = null, string userId = UserId, string connectionId = ConnectionId)
     {
         var caller = new Mock<IAIChatHubClient>();
+        var pages = new Mock<IAIChatHubClient>();
         var clients = new Mock<IHubCallerClients<IAIChatHubClient>>();
 
         clients.SetupGet(value => value.Caller).Returns(caller.Object);
-        clients.Setup(value => value.Group(It.IsAny<string>())).Returns(caller.Object);
+        clients.Setup(value => value.Group(It.IsAny<string>())).Returns(pages.Object);
+        pages
+            .Setup(value => value.LoadSession(It.IsAny<object>()))
+            .Returns<object>(session =>
+            {
+                SentToPages.Writer.TryWrite(session);
+
+                return Task.CompletedTask;
+            });
 
         var identity = new System.Security.Claims.ClaimsIdentity([new(System.Security.Claims.ClaimTypes.NameIdentifier, userId)], "test");
         var context = new Mock<HubCallerContext>();
@@ -144,13 +176,19 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
 
         _scopes.Add(scope);
 
-        return new ChatTurnTestHub(scope.ServiceProvider)
+        var hub = new ChatTurnTestHub(scope.ServiceProvider)
         {
             Clients = clients.Object,
             Context = context.Object,
             Groups = new Mock<IGroupManager>().Object,
             Caller = caller,
+            GenerateTitle = GenerateTitle,
         };
+
+        // As SignalR does as soon as the stream of a client that is gone was cancelled.
+        connection?.Token.Register(hub.Dispose);
+
+        return hub;
     }
 
     /// <summary>
@@ -218,7 +256,10 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
         var sessionManagerMock = new Mock<IAIChatSessionManager>();
         sessionManagerMock
             .Setup(manager => manager.FindAsync(SessionId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Session);
+            .ReturnsAsync(() => IsSessionDeleted ? null : Session);
+        sessionManagerMock
+            .Setup(manager => manager.FindByIdAsync(SessionId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => IsSessionDeleted ? null : Session);
         sessionManagerMock
             .Setup(manager => manager.SaveAsync(It.IsAny<AIChatSession>(), It.IsAny<CancellationToken>()))
             .Returns<AIChatSession, CancellationToken>((session, _) =>
@@ -254,6 +295,9 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
         promptStoreMock
             .Setup(store => store.FindByIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns<string, CancellationToken>((id, _) => new ValueTask<AIChatSessionPrompt>(SavedPrompts.FirstOrDefault(prompt => prompt.ItemId == id)));
+        promptStoreMock
+            .Setup(store => store.GetPromptsBeforeAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .CallBase();
         promptStoreMock
             .Setup(store => store.GetPromptsAsync(It.IsAny<string>()))
             .ReturnsAsync(() => SavedPrompts
@@ -335,4 +379,12 @@ internal sealed class ChatTurnTestHub : AIChatHubCore<IAIChatHubClient>
     }
 
     public Mock<IAIChatHubClient> Caller { get; init; }
+
+    public Func<Task<string>> GenerateTitle { get; init; }
+
+    /// <inheritdoc />
+    protected override Task<string> GenerateSessionTitleAsync(IServiceProvider services, AIProfile profile, string userPrompt)
+    {
+        return GenerateTitle?.Invoke() ?? base.GenerateSessionTitleAsync(services, profile, userPrompt);
+    }
 }

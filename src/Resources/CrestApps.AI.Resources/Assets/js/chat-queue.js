@@ -20,6 +20,19 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
     // How long to wait before asking the server again what became of a message.
     const settleRetryMs = 3000;
 
+    // How often to ask the server about an answer whose page is gone. The server keeps the answer going for longer than that.
+    const watchAnswerMs = 10000;
+
+    // How soon to ask again when the answer is about to end, or may be found a moment later.
+    const leftAnswerRetryMs = 2000;
+
+    // How long after a page was left its messages still go by themselves when the answer they waited for has ended. Later
+    // the user may not expect it, such as when the browser opens the tabs of the day before.
+    const resumeWithinMs = 120000;
+
+    // How long the server can take to notice that a page is gone.
+    const noticeWithinMs = 30000;
+
     const states = {
         // The message waits for its turn.
         queued: 'queued',
@@ -162,6 +175,15 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
      *   canSendAtOnce()       Whether a message that did not join the answer may go, once no answer is being written.
      *   settled()             Called once it is known what became of every message the server had.
      *
+     * A chat whose answers go on when their page is gone, such as when it is reloaded, also has:
+     *   watchAnswer(conversationId)     Asks the server whether such an answer is still being written, which also keeps it
+     *                                   going. Resolves to a boolean.
+     *   stopLeftAnswer(conversationId)  Tells the server to stop it.
+     *   showLeftAnswer(isShown)         Shows, or no longer shows, that an answer is being written.
+     *   getLastMessage()                The last message, or null when the chat has none. Undefined until they are loaded.
+     *   getMessages()                   The messages that are shown, in order, as { id, role, content }.
+     *   reload()                        Loads the messages again. Returns false when they cannot be loaded now.
+     *
      * The chat says what became of a message with steerApplied and steerNotApplied.
      */
     function attach(options) {
@@ -175,6 +197,18 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         let conversationId = '';
         let isPaused = false;
         let isSteeringMissing = false;
+
+        // When the page the restored cards come from was left, while they were to go by themselves. Zero otherwise.
+        let leftAt = 0;
+        // The message that was being answered then, as { text, afterId }: the saved message before it. It can have been lost
+        // on its way to the server.
+        let leftMessage = null;
+        // The connection was lost on this page, which says so, and not on the one before it.
+        let isConnectionLost = false;
+        // The answer that goes on on the server although the page it was for is gone. It has no stream here.
+        let leftAnswer = null;
+        let leftAnswerCheck = 0;
+        let leftAnswerTimer = 0;
 
         list.setAttribute('aria-label', labels.list);
         status.setAttribute('role', 'status');
@@ -195,6 +229,10 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             return storageKeyPrefix + (options.scope || 'session') + ':' + id;
         }
 
+        function isBusy() {
+            return options.isBusy() || !!leftAnswer;
+        }
+
         function save() {
             if (conversationId) {
                 writeStoredCards(getStorageKey(conversationId), cards.filter(card => card.settledState !== states.removed).map(card => {
@@ -204,8 +242,13 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                     if (isWithServer(card)) {
                         stored.state = states.steering;
                         stored.steerId = card.steerId;
-                    } else if (card.state === states.next) {
+                    } else if (card.state === states.next || card.state === states.waiting || card.wasClicked) {
                         stored.state = states.next;
+                    }
+
+                    if (leftAt) {
+                        stored.leftAt = leftAt;
+                        stored.leftMessage = leftMessage;
                     }
 
                     return stored;
@@ -405,6 +448,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
         function send(card) {
             isPaused = false;
+            leftAt = 0;
             detach(card);
             options.send(card.text);
         }
@@ -414,7 +458,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 return;
             }
 
-            if (options.isBusy() && !isSteeringMissing && options.canSteer?.()) {
+            if (isBusy() && !isSteeringMissing && options.canSteer?.()) {
                 steer(card);
 
                 return;
@@ -519,8 +563,16 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         }
 
         function stopAndSend(card) {
-            if (!options.isBusy()) {
+            if (!isBusy()) {
                 send(card);
+
+                return;
+            }
+
+            // The message goes once the page has what the stopped answer had.
+            if (leftAnswer && !options.isBusy()) {
+                setState(card, states.waiting);
+                stopLeftAnswer();
 
                 return;
             }
@@ -559,7 +611,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             const clicked = cards.find(card => card.state === states.next);
 
             if (clicked) {
-                if (!options.isBusy() && (options.canSendAtOnce ?? options.canSendNext)()) {
+                if (!isBusy() && (options.canSendAtOnce ?? options.canSendNext)()) {
                     send(clicked);
                 }
 
@@ -573,7 +625,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
             const next = cards.find(card => card.state === states.queued);
 
-            if (next && !next.isEditing && !isPaused && !options.isBusy() && options.canSendNext()) {
+            if (next && !next.isEditing && !isPaused && !isBusy() && options.canSendNext()) {
                 send(next);
             }
         }
@@ -585,8 +637,9 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
         function refresh() {
             container.hidden = cards.length === 0;
-            status.hidden = !isPaused;
-            addButton.hidden = !options.isBusy() || !options.inputElement.value.trim();
+            // Until it is known whether the messages go on by themselves, nothing says that they do not.
+            status.hidden = !isPaused || (!!leftAt && !isConnectionLost);
+            addButton.hidden = !isBusy() || !options.inputElement.value.trim();
         }
 
         function pause() {
@@ -594,6 +647,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             const clicked = cards.filter(card => !isIdle(card));
 
             isPaused = cards.length > 0;
+            leftAt = 0;
+            cards.forEach(card => { card.wasClicked = false; });
             cards = clicked.concat(cards.filter(isIdle));
             list.prepend(...clicked.map(card => card.element));
 
@@ -609,6 +664,198 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             refresh();
         }
 
+        // Finds out whether an answer of the conversation goes on although its page is gone. The messages wait for it as for
+        // one of this page. While it is written the server is asked now and then, which keeps it going.
+        async function checkLeftAnswer(areMessagesNew) {
+            const check = ++leftAnswerCheck;
+            const id = conversationId;
+            let isAnswering = false;
+
+            window.clearTimeout(leftAnswerTimer);
+
+            if (!id || !options.watchAnswer || options.isBusy()) {
+                return;
+            }
+
+            try {
+                isAnswering = await options.watchAnswer(id);
+            } catch (error) {
+                if (check !== leftAnswerCheck || !(leftAnswer || leftAt)) {
+                    return;
+                }
+
+                if (isMissingMethod(error)) {
+                    stayPaused();
+                } else {
+                    checkLeftAnswerIn(watchAnswerMs);
+                }
+
+                return;
+            }
+
+            // The chat moved on in the meantime: to another conversation, a newer check, or an answer of its own.
+            if (check !== leftAnswerCheck || options.isBusy()) {
+                return;
+            }
+
+            if (isAnswering) {
+                followLeftAnswer();
+            } else if (!leftAnswer) {
+                resumeAfterLoad();
+            } else if (leftAnswer.isReloaded || (areMessagesNew && options.getLastMessage()?.role === 'assistant')) {
+                endLeftAnswer();
+            } else {
+                // It ended, and the page does not have it: it was not told, or loaded the messages right before that. When it
+                // still does not come, the answer failed or the conversation is gone.
+                checkLeftAnswerIn(watchAnswerMs);
+                leftAnswer.isReloaded = options.reload();
+            }
+        }
+
+        function checkLeftAnswerIn(delay) {
+            window.clearTimeout(leftAnswerTimer);
+            leftAnswerTimer = window.setTimeout(() => checkLeftAnswer(false), delay);
+        }
+
+        function followLeftAnswer() {
+            if (!leftAnswer) {
+                leftAnswer = { isStopping: false, isReloaded: false };
+
+                // The messages waited for this answer on the page before this one, and go on doing so.
+                if (leftAt) {
+                    goOn();
+                }
+            }
+
+            leftAnswer.isReloaded = false;
+
+            if (leftAnswer.isStopping) {
+                stopLeftAnswer();
+
+                return;
+            }
+
+            options.showLeftAnswer(true);
+            refresh();
+            checkLeftAnswerIn(watchAnswerMs);
+        }
+
+        // The answer ends a moment later, with what it had until now.
+        function stopLeftAnswer() {
+            leftAnswer.isStopping = true;
+            checkLeftAnswerIn(leftAnswerRetryMs);
+            options.stopLeftAnswer(conversationId).catch(error => console.error(error));
+        }
+
+        function endLeftAnswer() {
+            const hasFailed = !leftAnswer.isStopping && !isAnswered();
+
+            forgetLeftAnswer();
+            endRun(hasFailed);
+        }
+
+        function forgetLeftAnswer() {
+            leftAnswerCheck++;
+            window.clearTimeout(leftAnswerTimer);
+
+            if (leftAnswer) {
+                leftAnswer = null;
+                options.showLeftAnswer(false);
+            }
+        }
+
+        function isAnswered() {
+            const last = options.getLastMessage();
+
+            return !!last && last.role === 'assistant' && !last.isStopped;
+        }
+
+        // No answer is being written. The messages go on when the one they waited for ended while the page loaded.
+        function resumeAfterLoad() {
+            if (!leftAt || options.getLastMessage() === undefined) {
+                return;
+            }
+
+            const elapsed = Date.now() - leftAt;
+            const isSaved = isLeftMessageSaved();
+
+            if (elapsed <= resumeWithinMs && isSaved && isAnswered()) {
+                goOn();
+            } else if (elapsed <= noticeWithinMs && (!isSaved || options.getLastMessage()?.role === 'user')) {
+                // The server may not know yet that the page before this one is gone.
+                checkLeftAnswerIn(leftAnswerRetryMs);
+            } else {
+                stayPaused();
+            }
+        }
+
+        function isLeftMessageSaved() {
+            if (!leftMessage) {
+                return true;
+            }
+
+            // The user can have sent the same text before. Only the newest messages may be loaded, without the one before it.
+            const messages = options.getMessages();
+            const start = messages.findIndex(message => !!message.id && message.id === leftMessage.afterId) + 1;
+
+            return messages.slice(start).some(message => message.role === 'user' && getText(message) === leftMessage.text);
+        }
+
+        function getText(message) {
+            return (message.content || '').trim();
+        }
+
+        // Remembers that the messages were to go by themselves, for the page or the connection that takes over.
+        function markAsLeft(isAnswering) {
+            const messages = isAnswering ? options.getMessages() : [];
+            const index = messages.findLastIndex(message => message.role === 'user');
+
+            leftAt = Date.now();
+            leftMessage = index < 0
+                ? null
+                : { text: getText(messages[index]), afterId: messages.slice(0, index).findLast(message => !!message.id)?.id };
+        }
+
+        function stayPaused() {
+            leftAt = 0;
+            save();
+            refresh();
+        }
+
+        // The messages of the page before this one go by themselves again, the ones the user clicked first.
+        function goOn() {
+            leftAt = 0;
+            isPaused = false;
+
+            for (const card of cards.filter(card => card.wasClicked)) {
+                card.wasClicked = false;
+
+                if (card.state === states.queued) {
+                    setState(card, states.next);
+                } else if (card.settledState === states.queued) {
+                    card.settledState = states.next;
+                }
+            }
+
+            save();
+            refresh();
+            sendNextSoon();
+        }
+
+        // An answer ended. After one that failed the messages wait for the user.
+        function endRun(hasFailed) {
+            if (hasFailed) {
+                isPaused = cards.length > 0;
+                cards.filter(card => card.state === states.waiting).forEach(card => setState(card, states.queued));
+            }
+
+            // The server says what became of the messages it had before the answer ends. It could not when the
+            // connection was lost.
+            settleAll(hasFailed ? states.queued : states.next);
+            refresh();
+            sendNextSoon();
+        }
+
         return {
             /* Adds a message to the end of the queue. */
             add: add,
@@ -622,6 +869,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 }
 
                 const kept = conversationId ? [] : cards;
+
+                forgetLeftAnswer();
 
                 if (conversationId) {
                     for (const card of cards) {
@@ -641,11 +890,15 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 const isResuming = stored.length > 0 && !!options.resumesOnLoad(newId);
 
                 isPaused = stored.length > 0 && !isResuming;
+                leftAt = isPaused && options.watchAnswer ? Math.max(...storedCards.map(card => Number(card.leftAt) || 0)) : 0;
+                leftMessage = storedCards.find(card => card.leftMessage && typeof card.leftMessage.text === 'string')?.leftMessage ?? null;
+                isConnectionLost = false;
 
                 stored.forEach((card, index) => {
                     const state = storedCards[index].state;
 
                     card.isRestored = true;
+                    card.wasClicked = !!leftAt && (state === states.steering || state === states.next);
                     card.steerId = storedCards[index].steerId;
 
                     if (state === states.steering && options.withdraw) {
@@ -663,6 +916,36 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 }
             },
 
+            /* The messages of the conversation were loaded and are shown. */
+            loaded() {
+                isConnectionLost = false;
+                refresh();
+                checkLeftAnswer(true);
+            },
+
+            /* The page goes away. Its messages go on by themselves on the page that takes over, once the answer ended. */
+            leave() {
+                if (options.watchAnswer && !isPaused && cards.length) {
+                    markAsLeft(isBusy());
+                    save();
+                    leftAt = 0;
+                }
+            },
+
+            /* The browser shows the page again as it was when the user left it. Another page can have sent the messages. */
+            returned() {
+                const id = conversationId;
+
+                this.setConversation('');
+                this.setConversation(id);
+            },
+
+            /* Whether an answer is being written whose page is gone. */
+            hasLeftAnswer: () => !!leftAnswer,
+
+            /* The user stopped such an answer. */
+            stopLeftAnswer: stopLeftAnswer,
+
             /* The chat started an answer, or can stop it now. */
             runChanged() {
                 refresh();
@@ -672,18 +955,20 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 }
             },
 
-            /* An answer ended. The next message goes, unless the answer failed: then it waits for the user. */
-            runEnded(hasFailed) {
-                if (hasFailed) {
-                    isPaused = cards.length > 0;
-                    cards.filter(card => card.state === states.waiting).forEach(card => setState(card, states.queued));
+            /*
+             * An answer of this page ended. The next message goes, unless the answer failed: then it waits for the user.
+             * An answer whose connection was lost can go on on the server, so the messages may go on after it.
+             */
+            runEnded(hasFailed, isLost) {
+                if (isLost && options.watchAnswer && !isPaused && cards.length) {
+                    isConnectionLost = true;
+                    markAsLeft(true);
+                    cards.forEach(card => { card.wasClicked = !isIdle(card); });
+                    save();
                 }
 
-                // The server says what became of the messages it had before the answer ends. It could not when the
-                // connection was lost.
-                settleAll(hasFailed ? states.queued : states.next);
-                refresh();
-                sendNextSoon();
+                forgetLeftAnswer();
+                endRun(hasFailed);
             },
 
             /* A message joined the answer. The chat shows it where it did. */
@@ -719,6 +1004,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             /* The user sent a message themselves: the queue goes on after its answer. */
             resume() {
                 isPaused = false;
+                leftAt = 0;
                 refresh();
             },
 

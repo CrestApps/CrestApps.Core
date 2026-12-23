@@ -39,7 +39,7 @@ builder.Services.AddCrestAppsCore(crestApps => crestApps
     )
 );
 
-// Optional: how long a run keeps going after its page closes (two minutes by default).
+// Optional: how long a run keeps going while no page shows its chat (two minutes by default).
 builder.Services.Configure<AGUIChatOptions>(options => options.DisconnectedRunTimeout = TimeSpan.FromMinutes(1));
 
 var app = builder.Build();
@@ -223,9 +223,18 @@ An agent opens one page per turn. When the model asks for several at once, the f
 
 The chat continues at most five pages in a row. Then it asks whether to keep going (`aguiKeepGoingPrompt` and `aguiKeepGoingLabel`), and a click on **Keep going**, the next message the user sends, or their answer to an [approval](#tool-approvals), starts a new chain. When no page loads after all, such as when a page saves the form by itself, the chat continues the turn on the same page after two seconds, or after 30 when the page had begun to leave, as for a file to download. A run over HTTP (`MapAGUIChat`) has no page to continue on, so its turn goes on as usual.
 
-A run also keeps going on the server after its connection drops, for `AGUIChatOptions.DisconnectedRunTimeout` (two minutes by default), and its answer is saved. A stop the user asks for ends it at once. When it ends, the hub sends the session to its group, so the chat on the next page shows the answer, or continues the turn, as soon as it is saved.
-
 Tools that end a turn this way set `AICompletionContextKeys.EndTurnAfterToolCalls` in `AIInvocationScope.Current.Items` when the completion context carries `AICompletionContextKeys.ContinuesOnNextPage`. The model is not asked again after that round of tool calls.
+
+## Runs whose page is gone
+
+A run keeps going on the server when its page is gone, because it was reloaded, opened another page or was closed, or when its connection dropped. Its answer is saved.
+
+- **A page shows the chat again.** The page asks with `WatchAnswer(sessionId)` whether such an answer is being written, and shows that it is. It asks again every ten seconds, which keeps the run going for as long as the chat is on screen. `StopAnswer(sessionId)` stops it. When the run ends, the hub sends the session to its group, so the chat shows the answer, or continues the turn, as soon as it is saved.
+- **No page comes back.** The run ends after `AGUIChatOptions.DisconnectedRunTimeout` (two minutes by default), so a closed browser leaves nothing running. What the answer had until then is saved, marked as stopped. With a timeout of zero a run ends with its connection.
+- **The user sends another message.** Its run waits for the one before it, so a chat has one answer without a page at a time, and the model sees both in order.
+- **The user deletes the chat.** Nothing of the answer is saved.
+
+A page finds the run only on the server it runs on. With several servers, a page that connects to another one shows the answer once the user loads the chat again. The classic `SendMessage` stream of the AI chat ends with its connection. Chat Interactions works like a run: see [Messages sent while the AI answers](chat.md#messages-sent-while-the-ai-answers).
 
 ```csharp
 services.Configure<AGUIChatOptions>(options => options.DisconnectedRunTimeout = TimeSpan.FromMinutes(1));

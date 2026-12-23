@@ -1152,7 +1152,9 @@ The queue waits when the answer:
 - goes on on another page. The cards move there with the user, and are sent after that answer.
 - was stopped by the user, failed, or was refused. The queue is then paused until the user sends a message or clicks **Send now**.
 
-Nothing is sent from the queue during a voice conversation. The cards are kept in `sessionStorage` for the session, so they are still there after a reload, paused.
+Nothing is sent from the queue during a voice conversation.
+
+**After a reload.** The answer goes on on the server, and the page shows that it is being written. Stop and **Send now** work on it as before. The cards are kept in `sessionStorage`, and are sent once that answer is complete. They are paused instead when the queue was paused before the reload, when the answer failed or was cut off, when the message before them never reached the server, and when the page was left more than two minutes ago and the answer has ended. A copy of the tab gets the cards too, but only the tab they were written in sends them by itself. See [Runs whose page is gone](ag-ui.md#runs-whose-page-is-gone) for how long an answer goes on.
 
 **Send now** on a card delivers that message at once, and the other cards keep their order:
 
@@ -1166,7 +1168,7 @@ Nothing is sent from the queue during a voice conversation. The cards are kept i
 
 A message that was to join an answer is sent once, whatever happens. When the answer ends, asks for an approval or opens another page before its next step, the message is sent as the next turn, ahead of the other cards. When the user clicks Stop first, it goes back to the front of the queue. When the prompt security check or the rate limit refuses it, the answer goes on and the card shows why.
 
-**A stopped answer is kept.** What the AI had written when the user stopped it is checked like any other answer, saved with `IsStopped` set, and shown with "You stopped this answer." The model sees it, and the tool calls that were done, in the next turns. It is also told which calls were still running and may have run in part, so it checks before it makes one again. Nothing is saved when the answer had no text and no such tool call yet, or when the check takes longer than 15 seconds. An answer whose connection dropped is not marked as stopped.
+**A stopped answer is kept.** What the AI had written when the user stopped it, or when no page showed the chat for too long, is checked like any other answer, saved with `IsStopped` set, and shown with "This answer was stopped before it was finished." The model sees it, and the tool calls that were done, in the next turns. It is also told which calls were still running and may have run in part, so it checks before it makes one again. Nothing is saved when the answer had no text and no such tool call yet, or when the check takes longer than 15 seconds.
 
 #### What a host does
 
@@ -1259,6 +1261,8 @@ A client of your own can call the same methods of `AIChatHubCore`:
 | `LoadEarlierMessages(sessionId, beforeMessageId, messageCount)` | The page before a message the client has. |
 | `GetToolCallDetails(sessionId, messageId, callId)` | The input and the result of a tool call that is listed in the message's `toolCallsWithoutDetails`. |
 | `JoinSession(sessionId)` | `true` when the caller joined the session, without loading any message. |
+| `WatchAnswer(sessionId)` | `true` while an answer is being written whose page is gone. Asking keeps it going. |
+| `StopAnswer(sessionId)` | Nothing. Stops such an answer, and saves what it had. |
 
 `LoadSession(sessionId)` still sends the whole session. All of them check the caller in `FindAccessibleSessionAsync` and make what they send of a message in `CreateSessionMessage`. A hub can override both, for example to send no tool calls to visitors.
 

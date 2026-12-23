@@ -34,7 +34,7 @@ public sealed class AIChatSessionPrompt : CatalogItem
     public bool IsGeneratedPrompt { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether the user stopped the answer before it was complete. The text and the tool
+    /// Gets or sets a value indicating whether the answer was stopped before it was complete. The text and the tool
     /// calls are what it had until then.
     /// </summary>
     public bool IsStopped { get; set; }

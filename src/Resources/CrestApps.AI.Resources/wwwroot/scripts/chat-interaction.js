@@ -8,6 +8,7 @@
 		const isPageMarkup = (element) => !window.CoreAIChatSurface.isInsideRenderedMessage(element);
 		const queryPageElements = (selector) => window.CoreAIChatSurface.queryPageElements(selector);
 		const queryPageElement = (selector) => window.CoreAIChatSurface.queryPageElement(selector);
+		const PAGE_LOADS_WITHIN_MS = 3e4;
 		var defaultConfig = {
 			generatedImageAltText: "Generated Image",
 			generatedImageMaxWidth: 400,
@@ -19,7 +20,7 @@
 			copyTitle: "Click here to copy response to clipboard.",
 			copiedTitle: "Response copied to clipboard.",
 			copyResetDelayMs: 2e3,
-			stoppedLabel: "You stopped this answer.",
+			stoppedLabel: "This answer was stopped before it was finished.",
 			queueLabels: {},
 			assistantLabel: "Assistant",
 			assistantAvatarUrl: null,
@@ -437,6 +438,7 @@
 						isPlaceholderVisible: true,
 						isStreaming: false,
 						isNavigatingAway: false,
+						hasMissedAnswer: false,
 						autoScroll: true,
 						stream: null,
 						isSending: false,
@@ -485,22 +487,42 @@
 				methods: {
 					handleBeforeUnload() {
 						this.isNavigatingAway = true;
+						clearTimeout(this.pageStaysTimer);
+						this.pageStaysTimer = setTimeout(() => {
+							this.isNavigatingAway = false;
+							this.messageQueue?.sendNextSoon();
+						}, PAGE_LOADS_WITHIN_MS);
+					},
+					handlePageHide() {
+						this.messageQueue?.leave();
+					},
+					handlePageShow(event) {
+						if (event.persisted) this.messageQueue?.returned();
 					},
 					async startConnection() {
 						this.connection = new signalR.HubConnectionBuilder().withUrl(config.signalRHubUrl).withAutomaticReconnect().build();
 						this.connection.serverTimeoutInMilliseconds = 6e5;
 						this.connection.keepAliveIntervalInMilliseconds = 15e3;
 						this.connection.on("LoadInteraction", (data) => {
+							if (this.isAnswering() && data.itemId === this.getItemId()) {
+								this.hasMissedAnswer = true;
+								return;
+							}
+							this.hasMissedAnswer = false;
 							this.initializeInteraction(data.itemId, true);
 							this.messages = [];
 							const titleInput = queryPageElement("[data-chat-interaction-title], .setting-input[data-setting=\"title\"], input[name=\"ChatInteraction.Title\"], input[name=\"Title\"]");
-							if (titleInput && data.title) titleInput.value = data.title;
+							if (titleInput && data.title && !this.settingsDirty) titleInput.value = data.title;
 							(data.messages ?? []).forEach((msg) => {
 								this.addMessage(msg);
 								this.$nextTick(() => {
 									renderMessageMedia(msg);
 								});
 							});
+							this.messageQueue?.loaded();
+						});
+						this.connection.on("AnswerEnded", (itemId) => {
+							if (itemId === this.getItemId()) this.loadMissedAnswer();
 						});
 						this.connection.on("SettingsSaved", (itemId, title) => {
 							const historyItem = queryPageElement(`.chat-interaction-history-item[data-interaction-id="${CSS.escape(String(itemId))}"]`);
@@ -763,6 +785,9 @@
 					isAnswering() {
 						return !!this.stream || this.isSending;
 					},
+					isAnswerRunning() {
+						return this.isAnswering() || !!this.messageQueue?.hasLeftAnswer();
+					},
 					isVoiceSessionLive() {
 						return this.isConversationMode || !!(this.realtimeController && this.realtimeController.isActive());
 					},
@@ -799,8 +824,34 @@
 							showApplied: (text) => this.addMessage({
 								role: "user",
 								content: text
-							})
+							}),
+							watchAnswer: (id) => this.connection.invoke("WatchAnswer", id),
+							stopLeftAnswer: (id) => this.connection.invoke("StopAnswer", id),
+							showLeftAnswer: (isShown) => this.showLeftAnswer(isShown),
+							getLastMessage: () => this.getLastSavedMessage(),
+							getMessages: () => this.messages,
+							reload: () => this.loadMissedAnswer()
 						});
+					},
+					showLeftAnswer(isShown) {
+						if (!isShown) {
+							this.hideTypingIndicator();
+							this.streamingFinished();
+							return;
+						}
+						if (!this.messages.some((message) => this.isIndicator(message))) this.showTypingIndicator();
+						this.streamingStarted();
+					},
+					loadMissedAnswer() {
+						this.hasMissedAnswer = this.isAnswering() || this.isVoiceSessionLive();
+						if (!this.hasMissedAnswer) this.reloadCurrentInteraction();
+						return !this.hasMissedAnswer;
+					},
+					showMissedAnswer() {
+						if (this.hasMissedAnswer) this.loadMissedAnswer();
+					},
+					getLastSavedMessage() {
+						return this.messages.filter((message) => !!message.id).pop() ?? null;
 					},
 					async withdrawSteer(id) {
 						if (this.connection?.state !== signalR.HubConnectionState.Connected) throw new Error("The chat is not connected.");
@@ -924,6 +975,7 @@
 								this.stream?.dispose();
 								this.stream = null;
 								this.messageQueue?.runEnded(answer.hasFailed);
+								this.showMissedAnswer();
 							},
 							error: (err) => {
 								this.processReferences(references, messageIndex);
@@ -934,7 +986,8 @@
 								if (!this.isNavigatingAway) this.addMessage(this.getServiceDownMessage());
 								this.stream?.dispose();
 								this.stream = null;
-								this.messageQueue?.runEnded(true);
+								this.messageQueue?.runEnded(true, true);
+								this.showMissedAnswer();
 								console.error("Stream error:", err);
 							}
 						});
@@ -1132,7 +1185,10 @@
 						var next = this.realtimeButton && this.realtimeButton.nextElementSibling;
 						var audioSettings = next && next.id === "realtime-audio-settings" ? next : null;
 						if (audioSettings) audioSettings.hidden = !live;
-						if (!live) this.messageQueue?.sendNextSoon();
+						if (!live) {
+							this.messageQueue?.sendNextSoon();
+							this.showMissedAnswer();
+						}
 					},
 					toggleConversationMode() {
 						if (this.isConversationMode) this.stopConversationMode();
@@ -1489,18 +1545,18 @@
 						this.inputElement.addEventListener("keydown", (event) => {
 							if (event.key !== "Enter" || event.shiftKey || this.isAnswering() && !this.messageQueue) return;
 							event.preventDefault();
-							if (this.isAnswering()) this.queueInput();
+							if (this.isAnswerRunning()) this.queueInput();
 							else this.buttonElement.click();
 						});
 						this.inputElement.addEventListener("input", (e) => {
 							this.handleUserInput(e);
-							if (e.target.value.trim() || this.isAnswering()) this.buttonElement.removeAttribute("disabled");
+							if (e.target.value.trim() || this.isAnswerRunning()) this.buttonElement.removeAttribute("disabled");
 							else this.buttonElement.setAttribute("disabled", true);
 						});
 						this.inputElement.addEventListener("paste", () => {
 							setTimeout(() => {
 								this.prompt = this.inputElement.value;
-								if (this.inputElement.value.trim() || this.isAnswering()) this.buttonElement.removeAttribute("disabled");
+								if (this.inputElement.value.trim() || this.isAnswerRunning()) this.buttonElement.removeAttribute("disabled");
 								else this.buttonElement.setAttribute("disabled", true);
 							}, 0);
 						});
@@ -1508,6 +1564,11 @@
 							if (this.stream != null) {
 								this.stopAnswer();
 								this.messageQueue?.pause();
+								return;
+							}
+							if (this.messageQueue?.hasLeftAnswer()) {
+								this.messageQueue.stopLeftAnswer();
+								this.messageQueue.pause();
 								return;
 							}
 							this.sendMessage();
@@ -1726,7 +1787,7 @@
 								self.hideTypingIndicator();
 								self.streamingFinished();
 								self.messageQueue?.pause();
-							}
+							} else if (self.messageQueue?.hasLeftAnswer()) self.messageQueue.pause();
 							window.setTimeout(() => {
 								self.connection.invoke("ClearHistory", itemId).catch((err) => console.error("Error clearing history:", err));
 							}, 0);
@@ -1747,7 +1808,7 @@
 					},
 					debouncedSaveSettings() {
 						this.clearPendingSettingsSave();
-						if (this.stream) return;
+						if (this.stream || this.messageQueue?.hasLeftAnswer()) return;
 						this.saveSettingsTimeout = setTimeout(() => {
 							if (this.settingsDirty) {
 								this.saveSettings();
@@ -1929,10 +1990,16 @@
 						});
 					})();
 					window.addEventListener("beforeunload", this.handleBeforeUnload);
+					window.addEventListener("pagehide", this.handlePageHide);
+					window.addEventListener("pageshow", this.handlePageShow);
 					window.addEventListener("crestapps-ai-chat-stop-tts", this.handleExternalTtsStop);
 				},
 				beforeUnmount() {
+					this.messageQueue?.leave();
+					clearTimeout(this.pageStaysTimer);
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);
+					window.removeEventListener("pagehide", this.handlePageHide);
+					window.removeEventListener("pageshow", this.handlePageShow);
 					window.removeEventListener("crestapps-ai-chat-stop-tts", this.handleExternalTtsStop);
 					if (this.fontAwesomeObserver) {
 						this.fontAwesomeObserver.disconnect();

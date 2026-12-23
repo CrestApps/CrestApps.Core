@@ -56,7 +56,7 @@ public sealed class AIChatHubStoppedTurnTests
         await using var host = new ChatTurnTestHost();
         using var stop = new CancellationTokenSource();
 
-        var messages = host.CreateHub().SendMessage(host.Profile.ItemId, "Tell me a story.", ChatTurnTestHost.SessionId, sessionProfileId: null, stop.Token);
+        var messages = host.CreateHub().SendMessage(host.Profile.ItemId, "Tell me a story.", host.SessionId, sessionProfileId: null, stop.Token);
         var answer = await host.NextAnswerAsync(TestToken);
 
         answer.Write("Once upon");
@@ -295,7 +295,7 @@ public sealed class AIChatHubStoppedTurnTests
     }
 
     [Fact]
-    public async Task RunAgent_WhenTheConnectionDropsAndTheRunTakesTooLong_SavesNoAnswer()
+    public async Task RunAgent_WhenTheConnectionDropsAndTheRunTakesTooLong_SavesWhatItHadMarkedAsStopped()
     {
         await using var host = new ChatTurnTestHost(services => services.Configure<AGUIChatOptions>(options => options.DisconnectedRunTimeout = TimeSpan.FromMilliseconds(100)));
         using var connection = new CancellationTokenSource();
@@ -311,7 +311,9 @@ public sealed class AIChatHubStoppedTurnTests
         stream.Cancel();
         await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
 
-        Assert.Equal([ChatRole.User], host.SavedPrompts.Select(prompt => prompt.Role));
+        Assert.Equal([ChatRole.User, ChatRole.Assistant], host.SavedPrompts.Select(prompt => prompt.Role));
+        Assert.Equal("Hello", host.SavedPrompts[^1].Content);
+        Assert.True(host.SavedPrompts[^1].IsStopped);
     }
 
     [Fact]
@@ -321,7 +323,7 @@ public sealed class AIChatHubStoppedTurnTests
         using var connection = new CancellationTokenSource();
         using var stream = new CancellationTokenSource();
 
-        var messages = host.CreateHub(connection).SendMessage(host.Profile.ItemId, "Hi", ChatTurnTestHost.SessionId, sessionProfileId: null, stream.Token);
+        var messages = host.CreateHub(connection).SendMessage(host.Profile.ItemId, "Hi", host.SessionId, sessionProfileId: null, stream.Token);
         var answer = await host.NextAnswerAsync(TestToken);
 
         answer.Write("Hello");

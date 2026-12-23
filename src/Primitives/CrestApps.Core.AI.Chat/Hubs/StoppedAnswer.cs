@@ -3,7 +3,7 @@ using CrestApps.Core.AI.Models;
 namespace CrestApps.Core.AI.Chat.Hubs;
 
 /// <summary>
-/// Decides what is kept of an answer the user stopped.
+/// Decides what is kept of an answer that was stopped: by the user, or because its page was gone for too long.
 /// </summary>
 internal static class StoppedAnswer
 {
@@ -14,9 +14,9 @@ internal static class StoppedAnswer
     public static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// The result the model gets for a call that was running when the user stopped the answer.
+    /// The result the model gets for a call that was running when the answer was stopped.
     /// </summary>
-    public const string InterruptedResult = "The user stopped the answer before this call returned. It may have run in part: check what it did before you make it again.";
+    public const string InterruptedResult = "The answer was stopped before this call returned. It may have run in part: check what it did before you make it again.";
 
     /// <summary>
     /// Creates the tool activity of a stopped answer: the calls that have a result as they are, and the others marked as

@@ -103,10 +103,10 @@ window.coreAIChatManager = function () {
         aguiRunningLabel: 'Running',
         // A call that never ran, because a call before it opened another page.
         aguiSkippedLabel: 'Skipped',
-        // A call that had no result when the user stopped the answer.
+        // A call that had no result when the answer was stopped.
         aguiStoppedLabel: 'Stopped',
         // Shown under an answer the user stopped before it was complete.
-        stoppedLabel: 'You stopped this answer.',
+        stoppedLabel: 'This answer was stopped before it was finished.',
         // Texts of the queue of messages sent while the AI is still answering, by the names in chat-queue.js.
         queueLabels: {},
         // Asked when the agent opened as many pages in a row as it may; {0} is how many it opened.
@@ -1363,6 +1363,8 @@ window.coreAIChatManager = function () {
                     isPlaceholderVisible: true,
                     isStreaming: false,
                     isNavigatingAway: false,
+                    // An answer that ended whose page was gone, and that could not be shown yet.
+                    hasMissedAnswer: false,
                     autoScroll: true,
                     stream: null,
                     pageTools: null,
@@ -1456,6 +1458,21 @@ window.coreAIChatManager = function () {
             methods: {
                 handleBeforeUnload() {
                     this.isNavigatingAway = true;
+
+                    // A page that is still here after that was not left: the link was a file, or the user chose to stay.
+                    clearTimeout(this.pageStaysTimer);
+                    this.pageStaysTimer = setTimeout(() => {
+                        this.isNavigatingAway = false;
+                        this.messageQueue?.sendNextSoon();
+                    }, PAGE_LOADS_WITHIN_MS);
+                },
+                handlePageHide() {
+                    this.messageQueue?.leave();
+                },
+                handlePageShow(event) {
+                    if (event.persisted) {
+                        this.messageQueue?.returned();
+                    }
                 },
                 handleDragOver(e) {
                     if (!config.sessionDocumentsEnabled) return;
@@ -1884,20 +1901,30 @@ window.coreAIChatManager = function () {
                     this.connection.keepAliveIntervalInMilliseconds = 15000;
 
                     this.connection.on("LoadSession", (data) => {
-                        // The hub also sends the session when a run that outlived its page ends. A message the user
-                        // sent since then is streaming, and its answer must not be wiped by the older session.
-                        if (this.isAnswering() && data && data.sessionId === this.getSessionId()) {
+                        // The hub also sends the session when a run that outlived its page ends: only its newest messages.
+                        const isEndedRun = !!data && 'hasEarlierMessages' in data;
+
+                        // The user moved on to another chat since they loaded that session.
+                        if (isEndedRun && data.sessionId !== this.getSessionId()) {
                             return;
                         }
 
-                        // Only the newest messages: a run that outlived its page has ended.
-                        if (data && 'hasEarlierMessages' in data) {
+                        // A message the user sent since then is streaming, and its answer must not be wiped by the older
+                        // session. Neither does it end a voice session.
+                        if ((this.isAnswering() || (isEndedRun && this.isConversationMode)) && data && data.sessionId === this.getSessionId()) {
+                            this.hasMissedAnswer = true;
+
+                            return;
+                        }
+
+                        if (isEndedRun) {
                             this.showRecentMessages(data);
 
                             return;
                         }
 
                         // Switching to another session must not leave a prior realtime/voice session running.
+                        this.hasMissedAnswer = false;
                         this.forceStopActiveVoice();
                         this.initializeSession(data.sessionId, true);
                         this.resetHistory(true);
@@ -1928,6 +1955,7 @@ window.coreAIChatManager = function () {
                         }
 
                         this.continueRunOnThisPage(data);
+                        this.messageQueue?.loaded();
                     });
 
                     // Realtime lifecycle events (ReceiveRealtimeEvent, and ReceiveError while a voice session is
@@ -2505,6 +2533,7 @@ window.coreAIChatManager = function () {
                     try {
                         if (await this.connection.invoke("JoinSession", sessionId) && this.getSessionId() === sessionId) {
                             this.initializeSession(sessionId, true);
+                            this.messageQueue?.loaded();
                         }
                     } catch (err) {
                         console.error(err);
@@ -2532,6 +2561,10 @@ window.coreAIChatManager = function () {
                 // Whether an answer is being written, or was asked for: its stream opens only after the page tools were sent.
                 isAnswering() {
                     return !!this.stream || [this.aguiRun, this.streamedAnswer].some(answer => !!answer && answer.isStarting === true);
+                },
+                // Whether an answer is being written on this page, or goes on although the page it was for is gone.
+                isAnswerRunning() {
+                    return this.isAnswering() || !!this.messageQueue?.hasLeftAnswer();
                 },
                 // Whether the user sent something that is shown, answered or not.
                 hasSentMessages() {
@@ -2577,8 +2610,10 @@ window.coreAIChatManager = function () {
                         this.isHistoryLoaded = true;
                         this.documents = page.documents || [];
                         this.addEarlierMessages(page, this.withoutShownMessages(page.messages ?? []));
+                        this.messageQueue?.loaded();
                     } else if (page && isAnswering) {
                         // The answer that is being written must not be wiped by the older messages.
+                        this.hasMissedAnswer = true;
                         this.setHistoryStatus('');
                         this.watchForEarlierMessages();
                     } else if (page) {
@@ -2645,7 +2680,33 @@ window.coreAIChatManager = function () {
                         requestAnimationFrame(() => this.watchForEarlierMessages());
                     });
 
+                    this.hasMissedAnswer = false;
                     this.continueRunOnThisPage(page);
+                    this.messageQueue?.loaded();
+                },
+                // Loads the session again for an answer that ended without its page, unless that would cut off an answer or a
+                // voice session of this page. It is loaded after them then.
+                loadMissedAnswer() {
+                    this.hasMissedAnswer = this.isAnswering() || this.isConversationMode;
+
+                    if (!this.hasMissedAnswer && this.getSessionId()) {
+                        this.loadSession(this.getSessionId());
+                    }
+
+                    return !this.hasMissedAnswer;
+                },
+                showMissedAnswer() {
+                    if (this.hasMissedAnswer) {
+                        this.loadMissedAnswer();
+                    }
+                },
+                getLastSavedMessage() {
+                    if (!this.isHistoryLoaded && config.messageCount > 0) {
+                        return undefined;
+                    }
+
+                    // What is only shown, such as an error, has no id.
+                    return this.messages.filter(message => !!message.id).pop() ?? null;
                 },
                 async loadEarlierMessages() {
                     if (this.historyStatus === 'loading' || !this.hasEarlierMessages || !this.oldestMessageId) {
@@ -2961,7 +3022,37 @@ window.coreAIChatManager = function () {
                         showApplied: text => this.addMessage({ role: 'user', content: text }),
                         canSendAtOnce: () => this.canSendClickedMessage(),
                         settled: () => this.continueWaitingRun(),
+                        // An answer goes on on the server when its page is gone, such as when it was reloaded.
+                        watchAnswer: id => this.connection.invoke('WatchAnswer', id),
+                        stopLeftAnswer: id => this.stopLeftAnswer(id),
+                        showLeftAnswer: isShown => this.showLeftAnswer(isShown),
+                        getLastMessage: () => this.getLastSavedMessage(),
+                        getMessages: () => this.messages,
+                        reload: () => this.loadMissedAnswer(),
                     });
+                },
+                // Shows that an answer is being written which has no stream on this page. Its text comes once it ended.
+                showLeftAnswer(isShown) {
+                    if (!isShown) {
+                        this.hideTypingIndicator();
+                        this.streamingFinished();
+
+                        return;
+                    }
+
+                    if (!this.messages.some(message => this.isIndicator(message))) {
+                        this.showTypingIndicator();
+                    }
+
+                    this.streamingStarted();
+                },
+                async stopLeftAnswer(sessionId) {
+                    // The user stopped it, so it does not go on on the page it opened either.
+                    if (readContinueRunMarker()?.sessionId === sessionId) {
+                        writeContinueRunMarker(null);
+                    }
+
+                    await this.connection.invoke('StopAnswer', sessionId);
                 },
                 async withdrawSteer(id) {
                     // The chat asks as its page loads, before it is connected.
@@ -3342,6 +3433,7 @@ window.coreAIChatManager = function () {
                                     this.stream?.dispose();
                                     this.stream = null;
                                     this.messageQueue?.runEnded(answer.hasFailed);
+                                    this.showMissedAnswer();
                                 },
                                 error: (err) => {
                                     this.processReferences(references, answer.index);
@@ -3778,7 +3870,8 @@ window.coreAIChatManager = function () {
                         this.aguiRun = null;
                     }
 
-                    this.messageQueue?.runEnded(run.hasFailed);
+                    this.messageQueue?.runEnded(run.hasFailed, run.isConnectionLost);
+                    this.showMissedAnswer();
 
                     if (run.message && run.message.continuesOnNextPage) {
                         setTimeout(() => this.continueRunWhenPageStays(run.message.id, false), PAGE_STAYS_AFTER_MS);
@@ -3898,6 +3991,7 @@ window.coreAIChatManager = function () {
                                     }
 
                                     run.hasFailed = true;
+                                    run.isConnectionLost = true;
                                     this.finishAGUIRun(run);
 
                                     if (!this.isNavigatingAway) {
@@ -5068,7 +5162,7 @@ window.coreAIChatManager = function () {
                         if (event.key === "Enter" && !event.shiftKey) {
                             event.preventDefault();
 
-                            if (this.messageQueue && this.isAnswering()) {
+                            if (this.messageQueue && this.isAnswerRunning()) {
                                 this.queueInput();
                             } else {
                                 this.buttonElement.click();
@@ -5080,7 +5174,7 @@ window.coreAIChatManager = function () {
                         this.handleUserInput(e);
 
                         // While the AI answers the button stops it, whatever the message box has.
-                        if (e.target.value.trim() || (this.messageQueue && this.isAnswering())) {
+                        if (e.target.value.trim() || (this.messageQueue && this.isAnswerRunning())) {
                             this.buttonElement.removeAttribute('disabled');
                         } else {
                             this.buttonElement.setAttribute('disabled', true);
@@ -5092,6 +5186,13 @@ window.coreAIChatManager = function () {
                         if (this.stream != null) {
                             this.stopAnswer();
                             this.messageQueue?.pause();
+
+                            return;
+                        }
+
+                        if (this.messageQueue?.hasLeftAnswer()) {
+                            this.messageQueue.stopLeftAnswer();
+                            this.messageQueue.pause();
 
                             return;
                         }
@@ -5430,6 +5531,7 @@ window.coreAIChatManager = function () {
                     // The queue waited for the voice session.
                     if (!active) {
                         this.messageQueue?.sendNextSoon();
+                        this.showMissedAnswer();
                     }
                 }
             },
@@ -5449,10 +5551,16 @@ window.coreAIChatManager = function () {
                 })();
 
                 window.addEventListener('beforeunload', this.handleBeforeUnload);
+                window.addEventListener('pagehide', this.handlePageHide);
+                window.addEventListener('pageshow', this.handlePageShow);
                 window.addEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);
             },
             beforeUnmount() {
+                this.messageQueue?.leave();
+                clearTimeout(this.pageStaysTimer);
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);
+                window.removeEventListener('pagehide', this.handlePageHide);
+                window.removeEventListener('pageshow', this.handlePageShow);
                 window.removeEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);
 
                 if (this.fontAwesomeObserver) {

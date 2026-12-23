@@ -61,7 +61,7 @@
 			aguiRunningLabel: "Running",
 			aguiSkippedLabel: "Skipped",
 			aguiStoppedLabel: "Stopped",
-			stoppedLabel: "You stopped this answer.",
+			stoppedLabel: "This answer was stopped before it was finished.",
 			queueLabels: {},
 			aguiKeepGoingPrompt: "I opened {0} pages in a row. Should I keep going?",
 			aguiKeepGoingLabel: "Keep going",
@@ -792,6 +792,7 @@
 						isPlaceholderVisible: true,
 						isStreaming: false,
 						isNavigatingAway: false,
+						hasMissedAnswer: false,
 						autoScroll: true,
 						stream: null,
 						pageTools: null,
@@ -867,6 +868,17 @@
 				methods: {
 					handleBeforeUnload() {
 						this.isNavigatingAway = true;
+						clearTimeout(this.pageStaysTimer);
+						this.pageStaysTimer = setTimeout(() => {
+							this.isNavigatingAway = false;
+							this.messageQueue?.sendNextSoon();
+						}, PAGE_LOADS_WITHIN_MS);
+					},
+					handlePageHide() {
+						this.messageQueue?.leave();
+					},
+					handlePageShow(event) {
+						if (event.persisted) this.messageQueue?.returned();
 					},
 					handleDragOver(e) {
 						if (!config.sessionDocumentsEnabled) return;
@@ -1189,11 +1201,17 @@
 						this.connection.serverTimeoutInMilliseconds = 6e5;
 						this.connection.keepAliveIntervalInMilliseconds = 15e3;
 						this.connection.on("LoadSession", (data) => {
-							if (this.isAnswering() && data && data.sessionId === this.getSessionId()) return;
-							if (data && "hasEarlierMessages" in data) {
+							const isEndedRun = !!data && "hasEarlierMessages" in data;
+							if (isEndedRun && data.sessionId !== this.getSessionId()) return;
+							if ((this.isAnswering() || isEndedRun && this.isConversationMode) && data && data.sessionId === this.getSessionId()) {
+								this.hasMissedAnswer = true;
+								return;
+							}
+							if (isEndedRun) {
 								this.showRecentMessages(data);
 								return;
 							}
+							this.hasMissedAnswer = false;
 							this.forceStopActiveVoice();
 							this.initializeSession(data.sessionId, true);
 							this.resetHistory(true);
@@ -1214,6 +1232,7 @@
 								content: config.initialPrompt
 							});
 							this.continueRunOnThisPage(data);
+							this.messageQueue?.loaded();
 						});
 						this.connection.on("ReceiveError", (error) => {
 							console.error("SignalR Error: ", error);
@@ -1585,7 +1604,10 @@
 					},
 					async joinSession(sessionId) {
 						try {
-							if (await this.connection.invoke("JoinSession", sessionId) && this.getSessionId() === sessionId) this.initializeSession(sessionId, true);
+							if (await this.connection.invoke("JoinSession", sessionId) && this.getSessionId() === sessionId) {
+								this.initializeSession(sessionId, true);
+								this.messageQueue?.loaded();
+							}
 						} catch (err) {
 							console.error(err);
 						}
@@ -1600,6 +1622,9 @@
 					},
 					isAnswering() {
 						return !!this.stream || [this.aguiRun, this.streamedAnswer].some((answer) => !!answer && answer.isStarting === true);
+					},
+					isAnswerRunning() {
+						return this.isAnswering() || !!this.messageQueue?.hasLeftAnswer();
 					},
 					hasSentMessages() {
 						return this.isAnswering() || this.messages.some((message) => message.role === "user");
@@ -1627,7 +1652,9 @@
 							this.isHistoryLoaded = true;
 							this.documents = page.documents || [];
 							this.addEarlierMessages(page, this.withoutShownMessages(page.messages ?? []));
+							this.messageQueue?.loaded();
 						} else if (page && isAnswering) {
+							this.hasMissedAnswer = true;
 							this.setHistoryStatus("");
 							this.watchForEarlierMessages();
 						} else if (page) this.showRecentMessages(page);
@@ -1670,7 +1697,21 @@
 							}
 							requestAnimationFrame(() => this.watchForEarlierMessages());
 						});
+						this.hasMissedAnswer = false;
 						this.continueRunOnThisPage(page);
+						this.messageQueue?.loaded();
+					},
+					loadMissedAnswer() {
+						this.hasMissedAnswer = this.isAnswering() || this.isConversationMode;
+						if (!this.hasMissedAnswer && this.getSessionId()) this.loadSession(this.getSessionId());
+						return !this.hasMissedAnswer;
+					},
+					showMissedAnswer() {
+						if (this.hasMissedAnswer) this.loadMissedAnswer();
+					},
+					getLastSavedMessage() {
+						if (!this.isHistoryLoaded && config.messageCount > 0) return;
+						return this.messages.filter((message) => !!message.id).pop() ?? null;
 					},
 					async loadEarlierMessages() {
 						if (this.historyStatus === "loading" || !this.hasEarlierMessages || !this.oldestMessageId) return;
@@ -1872,8 +1913,27 @@
 								content: text
 							}),
 							canSendAtOnce: () => this.canSendClickedMessage(),
-							settled: () => this.continueWaitingRun()
+							settled: () => this.continueWaitingRun(),
+							watchAnswer: (id) => this.connection.invoke("WatchAnswer", id),
+							stopLeftAnswer: (id) => this.stopLeftAnswer(id),
+							showLeftAnswer: (isShown) => this.showLeftAnswer(isShown),
+							getLastMessage: () => this.getLastSavedMessage(),
+							getMessages: () => this.messages,
+							reload: () => this.loadMissedAnswer()
 						});
+					},
+					showLeftAnswer(isShown) {
+						if (!isShown) {
+							this.hideTypingIndicator();
+							this.streamingFinished();
+							return;
+						}
+						if (!this.messages.some((message) => this.isIndicator(message))) this.showTypingIndicator();
+						this.streamingStarted();
+					},
+					async stopLeftAnswer(sessionId) {
+						if (readContinueRunMarker()?.sessionId === sessionId) writeContinueRunMarker(null);
+						await this.connection.invoke("StopAnswer", sessionId);
 					},
 					async withdrawSteer(id) {
 						if (!await this.ensureConnectionStarted()) throw new Error("The chat is not connected.");
@@ -2146,6 +2206,7 @@
 									this.stream?.dispose();
 									this.stream = null;
 									this.messageQueue?.runEnded(answer.hasFailed);
+									this.showMissedAnswer();
 								},
 								error: (err) => {
 									this.processReferences(references, answer.index);
@@ -2430,7 +2491,8 @@
 						this.stream?.dispose();
 						this.stream = null;
 						if (this.aguiRun === run) this.aguiRun = null;
-						this.messageQueue?.runEnded(run.hasFailed);
+						this.messageQueue?.runEnded(run.hasFailed, run.isConnectionLost);
+						this.showMissedAnswer();
 						if (run.message && run.message.continuesOnNextPage) setTimeout(() => this.continueRunWhenPageStays(run.message.id, false), PAGE_STAYS_AFTER_MS);
 					},
 					continueRunWhenPageStays(messageId, hasWaited) {
@@ -2517,6 +2579,7 @@
 										return;
 									}
 									run.hasFailed = true;
+									run.isConnectionLost = true;
 									this.finishAGUIRun(run);
 									if (!this.isNavigatingAway) this.addMessage(this.getServiceDownMessage());
 									console.error("Stream error:", err);
@@ -3282,19 +3345,24 @@
 							if (this.stream != null && !this.messageQueue) return;
 							if (event.key === "Enter" && !event.shiftKey) {
 								event.preventDefault();
-								if (this.messageQueue && this.isAnswering()) this.queueInput();
+								if (this.messageQueue && this.isAnswerRunning()) this.queueInput();
 								else this.buttonElement.click();
 							}
 						});
 						this.inputElement.addEventListener("input", (e) => {
 							this.handleUserInput(e);
-							if (e.target.value.trim() || this.messageQueue && this.isAnswering()) this.buttonElement.removeAttribute("disabled");
+							if (e.target.value.trim() || this.messageQueue && this.isAnswerRunning()) this.buttonElement.removeAttribute("disabled");
 							else this.buttonElement.setAttribute("disabled", true);
 						});
 						this.buttonElement.addEventListener("click", () => {
 							if (this.stream != null) {
 								this.stopAnswer();
 								this.messageQueue?.pause();
+								return;
+							}
+							if (this.messageQueue?.hasLeftAnswer()) {
+								this.messageQueue.stopLeftAnswer();
+								this.messageQueue.pause();
 								return;
 							}
 							if (this.messageQueue && this.isAnswering()) return;
@@ -3500,7 +3568,10 @@
 					isConversationMode(active) {
 						if (this.micButton) this.micButton.style.display = active ? "none" : this.speechToTextEnabled ? "" : "none";
 						if (!this.realtimeEnabled) this.setVoiceSessionLive(active);
-						if (!active) this.messageQueue?.sendNextSoon();
+						if (!active) {
+							this.messageQueue?.sendNextSoon();
+							this.showMissedAnswer();
+						}
 					}
 				},
 				mounted() {
@@ -3514,10 +3585,16 @@
 						});
 					})();
 					window.addEventListener("beforeunload", this.handleBeforeUnload);
+					window.addEventListener("pagehide", this.handlePageHide);
+					window.addEventListener("pageshow", this.handlePageShow);
 					window.addEventListener("crestapps-ai-chat-stop-tts", this.handleExternalTtsStop);
 				},
 				beforeUnmount() {
+					this.messageQueue?.leave();
+					clearTimeout(this.pageStaysTimer);
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);
+					window.removeEventListener("pagehide", this.handlePageHide);
+					window.removeEventListener("pageshow", this.handlePageShow);
 					window.removeEventListener("crestapps-ai-chat-stop-tts", this.handleExternalTtsStop);
 					if (this.fontAwesomeObserver) {
 						this.fontAwesomeObserver.disconnect();

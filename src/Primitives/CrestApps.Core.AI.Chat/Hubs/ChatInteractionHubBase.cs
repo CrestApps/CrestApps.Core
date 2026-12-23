@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using CrestApps.Core.AI.AGUI;
 using CrestApps.Core.AI.Capabilities;
+using CrestApps.Core.AI.Chat.AGUI;
 using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Chat.Realtime;
 using CrestApps.Core.AI.Clients;
@@ -56,6 +57,8 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
     // The turn this invocation streams, or null when it streams none that the user can stop (a voice turn). A hub
     // instance serves one invocation.
     private ChatTurnRun _turnRun;
+    private HubCallerContext _turnContext;
+    private IGroupManager _turnGroups;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatInteractionHubBase"/> class.
@@ -74,6 +77,25 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
     }
 
     protected ILogger Logger { get; }
+
+    /// <summary>
+    /// Gets the context of the caller. The context SignalR gives a hub cannot be read once the client is gone, and a turn
+    /// goes on after that, so a turn keeps its own.
+    /// </summary>
+    protected new HubCallerContext Context
+    {
+        get => _turnContext ?? base.Context;
+        set => base.Context = value;
+    }
+
+    /// <summary>
+    /// Gets the groups of the hub. Like <see cref="Context"/>, they stay available to a turn whose client is gone.
+    /// </summary>
+    protected new IGroupManager Groups
+    {
+        get => _turnGroups ?? base.Groups;
+        set => base.Groups = value;
+    }
 
     /// <summary>
     /// Executes an action within a service scope. Override in a host that needs a
@@ -275,6 +297,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
         try
         {
+            if (await WasDeletedMeanwhileAsync(services, interaction.ItemId))
+            {
+                return;
+            }
+
             await SaveInteractionChangesAsync(interactionManager, interaction, invocationContext);
             await CommitChangesAsync(services);
         }
@@ -763,17 +790,100 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
     /// <summary>
     /// Streams a chat response for the given prompt.
     /// </summary>
+    /// <remarks>
+    /// The answer keeps going for a while when the connection drops, for example when the page is reloaded, so it is saved;
+    /// a stop the user asks for ends it at once. The page that takes over follows it with <see cref="WatchAnswer"/> and
+    /// stops it with <see cref="StopAnswer"/>.
+    /// </remarks>
     /// <param name="itemId">The item id.</param>
     /// <param name="prompt">The prompt.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     public virtual ChannelReader<CompletionPartialMessage> SendMessage(string itemId, string prompt, CancellationToken cancellationToken)
     {
         var channel = Channel.CreateUnbounded<CompletionPartialMessage>();
+        var connectionAborted = Context?.ConnectionAborted ?? CancellationToken.None;
+        var options = _services.GetService<IOptions<AGUIChatOptions>>()?.Value ?? new AGUIChatOptions();
+        var turnCancellation = new AGUIRunCancellation(options.DisconnectedRunTimeout, cancellationToken, connectionAborted);
 
-        _turnRun = new ChatTurnRun(itemId, Context?.ConnectionId, cancellationToken, Context?.ConnectionAborted ?? CancellationToken.None);
-        _ = RunTurnInScopeAsync(services => HandlePromptAsync(channel.Writer, services, itemId, prompt, cancellationToken));
+        // The turn can outlive the client, and with it what SignalR gave this hub. Clients is kept once it was read.
+        _ = Clients;
+        _turnContext = Context;
+        _turnGroups = Groups;
+        _turnRun = new ChatTurnRun(itemId, Context?.ConnectionId, cancellationToken, connectionAborted, turnCancellation);
+        _ = RunTurnInScopeAsync(services => AnswerPromptAsync(channel.Writer, services, itemId, prompt, turnCancellation));
 
         return channel.Reader;
+    }
+
+    private async Task AnswerPromptAsync(
+        ChannelWriter<CompletionPartialMessage> writer,
+        IServiceProvider services,
+        string itemId,
+        string prompt,
+        AGUIRunCancellation turnCancellation)
+    {
+        using (turnCancellation)
+        {
+            await HandlePromptAsync(writer, services, itemId, prompt, turnCancellation.Token);
+
+            _turnRun.EndAnswer();
+
+            // The page that took over loaded the interaction before the answer was saved, and joined its group.
+            if (turnCancellation.ConnectionLost && !string.IsNullOrWhiteSpace(itemId))
+            {
+                await Clients.Group(GetInteractionGroupName(itemId)).AnswerEnded(itemId);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Follows an answer that goes on although its page is gone, for the page that took over. As long as a page asks, the
+    /// answer is not cut off after <see cref="AGUIChatOptions.DisconnectedRunTimeout"/>. The page is told with
+    /// <see cref="IChatInteractionHubClient.AnswerEnded"/> once the answer ended.
+    /// </summary>
+    /// <param name="itemId">The item id.</param>
+    /// <returns><see langword="true"/> while such an answer is being written; otherwise, <see langword="false"/>. An answer
+    /// that streams to an open page is not one.</returns>
+    public virtual async Task<bool> WatchAnswer(string itemId)
+    {
+        var isAnswering = false;
+
+        if (!ChatTurnRun.HasLeftAnswer(itemId))
+        {
+            return false;
+        }
+
+        await RunInScopeAsync(async services =>
+        {
+            // The page asks again and again, so an interaction that was deleted meanwhile is no error.
+            if (await services.GetRequiredService<ICatalogManager<ChatInteraction>>().FindByIdAsync(itemId) is null)
+            {
+                return;
+            }
+
+            var interaction = await FindAccessibleInteractionAsync(services, itemId);
+
+            isAnswering = interaction is not null && ChatTurnRun.KeepLeftAnswersGoing(interaction.ItemId);
+        });
+
+        return isAnswering;
+    }
+
+    /// <summary>
+    /// Stops an answer that goes on although its page is gone. What it had is saved, marked as stopped.
+    /// </summary>
+    /// <param name="itemId">The item id.</param>
+    public virtual Task StopAnswer(string itemId)
+    {
+        return RunInScopeAsync(async services =>
+        {
+            var interaction = await FindAccessibleInteractionAsync(services, itemId);
+
+            if (interaction is not null)
+            {
+                ChatTurnRun.StopLeftAnswers(interaction.ItemId);
+            }
+        });
     }
 
     /// <summary>
@@ -918,8 +1028,10 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 return;
             }
 
-            var prompts = await promptStore.GetPromptsAsync(itemId);
+            // Joined before the messages are read, so the end of an answer that is saved in between is not missed.
             await Groups.AddToGroupAsync(Context.ConnectionId, GetInteractionGroupName(interaction.ItemId));
+
+            var prompts = await promptStore.GetPromptsAsync(itemId);
             await Clients.Caller.LoadInteraction(CreateInteractionPayload(interaction, prompts));
         });
     }
@@ -1041,9 +1153,10 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 return;
             }
 
-            // The page stops the answer that is being written before it clears the history. What that answer had is saved
-            // first, or it would come back in the cleared history.
-            await ChatTurnRun.WaitForStoppedAsync(itemId, CancellationToken.None);
+            // The page stops the answer that is being written before it clears the history. One that goes on without its
+            // page is stopped here. What they had is saved first, or it would come back in the cleared history.
+            ChatTurnRun.StopLeftAnswers(itemId);
+            await ChatTurnRun.WaitForEarlierAsync(itemId, next: null, CancellationToken.None);
 
             var clearedPrompts = await promptStore.GetPromptsAsync(itemId);
 
@@ -2005,8 +2118,9 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 return;
             }
 
-            // A message sent right after a Stop must find what the stopped answer had, so that turn saves first.
-            await ChatTurnRun.WaitForStoppedAsync(itemId, cancellationToken);
+            // A message sent right after a Stop must find what the stopped answer had, so that turn saves first. An answer
+            // whose page is gone goes on, and is waited for as well: it is part of what this message follows.
+            await ChatTurnRun.WaitForEarlierAsync(itemId, _turnRun, cancellationToken);
 
             var interactionManager = services.GetRequiredService<ICatalogManager<ChatInteraction>>();
             var interaction = await interactionManager.FindByIdAsync(itemId, cancellationToken);
@@ -2037,7 +2151,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
             prompt = prompt.Trim();
 
-            await Groups.AddToGroupAsync(Context.ConnectionId, GetInteractionGroupName(interaction.ItemId), cancellationToken);
+            // A connection that dropped while the turn waited for an earlier one cannot join anymore.
+            if (_turnRun?.HasLostPage != true)
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, GetInteractionGroupName(interaction.ItemId), cancellationToken);
+            }
 
             var promptStore = services.GetRequiredService<IChatInteractionPromptStore>();
             var handlerResolver = services.GetRequiredService<IChatResponseHandlerResolver>();
@@ -2166,7 +2284,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                             Appearance = handlerContext.AssistantAppearance,
                         };
 
-                        await writer.WriteAsync(partialMessage, cancellationToken);
+                        // Nobody reads the answer of a page that is gone, so its parts are not kept until it ends.
+                        if (_turnRun?.HasLostPage != true)
+                        {
+                            await writer.WriteAsync(partialMessage, cancellationToken);
+                        }
                     }
                 }
                 finally
@@ -2179,6 +2301,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 await SaveStoppedAnswerAsync(services, assistantPrompt, GetToolCalls(), builder.ToString(), references, contentItemIds);
 
                 throw;
+            }
+
+            if (await WasDeletedMeanwhileAsync(services, itemId))
+            {
+                return;
             }
 
             CollectStreamingReferences(services, handlerContext, references, contentItemIds);
@@ -2246,6 +2373,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             {
                 // The user stopped the turn. The messages go back to them.
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (await WasDeletedMeanwhileAsync(services, itemId))
+                {
+                    return false;
+                }
 
                 CollectStreamingReferences(services, handlerContext, references, contentItemIds);
                 await WriteUncitedImagesAsync();
@@ -2448,8 +2580,21 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
     }
 
     /// <summary>
-    /// Saves what an answer had when the user stopped it, marked as stopped, so the next turn knows what was already
-    /// done. Does nothing when the user did not stop it: a turn whose connection dropped ends as it did before.
+    /// Checks whether the interaction was deleted while its answer went on without a page, so the answer is not to be
+    /// saved.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="itemId">The item id.</param>
+    /// <returns><see langword="true"/> when the interaction is gone; otherwise, <see langword="false"/>.</returns>
+    private async Task<bool> WasDeletedMeanwhileAsync(IServiceProvider services, string itemId)
+    {
+        return _turnRun?.HasLostPage == true &&
+            await services.GetRequiredService<ICatalogManager<ChatInteraction>>().FindByIdAsync(itemId, CancellationToken.None) is null;
+    }
+
+    /// <summary>
+    /// Saves what an answer had when it was stopped, marked as stopped, so the next turn knows what was already done: when
+    /// the user stopped it, or when its page was gone for too long.
     /// </summary>
     /// <param name="services">The service provider.</param>
     /// <param name="assistantPrompt">The message the answer was streamed as.</param>
@@ -2475,7 +2620,7 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         {
             var toolActivity = StoppedAnswer.CreateToolActivity(toolCalls);
 
-            if (!StoppedAnswer.IsWorthSaving(text, toolActivity))
+            if (!StoppedAnswer.IsWorthSaving(text, toolActivity) || await WasDeletedMeanwhileAsync(services, assistantPrompt.ChatInteractionId))
             {
                 return;
             }

@@ -70,6 +70,8 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     // The turn this invocation streams, or null when it streams none that the user can stop (a voice turn, a run over
     // HTTP).
     private ChatTurnRun _turnRun;
+    private HubCallerContext _turnContext;
+    private IGroupManager _turnGroups;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AIChatHubCore"/> class.
@@ -88,6 +90,25 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     }
 
     protected ILogger Logger { get; }
+
+    /// <summary>
+    /// Gets the context of the caller. The context SignalR gives a hub cannot be read once the client is gone, and a turn
+    /// goes on after that, so a turn keeps its own.
+    /// </summary>
+    protected new HubCallerContext Context
+    {
+        get => _turnContext ?? base.Context;
+        set => base.Context = value;
+    }
+
+    /// <summary>
+    /// Gets the groups of the hub. Like <see cref="Context"/>, they stay available to a turn whose client is gone.
+    /// </summary>
+    protected new IGroupManager Groups
+    {
+        get => _turnGroups ?? base.Groups;
+        set => base.Groups = value;
+    }
 
     /// <summary>
     /// Executes an action within a service scope. Override in a host that needs a
@@ -238,9 +259,18 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         }
     }
 
-    private ChatTurnRun CreateTurnRun(string sessionId, CancellationToken streamToken)
+    /// <summary>
+    /// Starts to track the turn this invocation streams.
+    /// </summary>
+    /// <param name="sessionId">The session id, or <see langword="null"/> when the turn is the first of a new session.</param>
+    /// <param name="streamToken">The token of the turn's stream.</param>
+    /// <param name="cancellation">The cancellation of a turn that goes on for a while after its connection dropped, or
+    /// <see langword="null"/>.</param>
+    private void BeginTurnRun(string sessionId, CancellationToken streamToken, AGUIRunCancellation cancellation = null)
     {
-        return new ChatTurnRun(sessionId, Context?.ConnectionId, streamToken, Context?.ConnectionAborted ?? CancellationToken.None);
+        _turnContext = Context;
+        _turnGroups = Groups;
+        _turnRun = new ChatTurnRun(sessionId, Context?.ConnectionId, streamToken, Context?.ConnectionAborted ?? CancellationToken.None, cancellation);
     }
 
     private static async Task RunAsUserAsync(IServiceProvider services, ClaimsPrincipal user, HttpContext connectionContext, Func<IServiceProvider, Task> action)
@@ -940,7 +970,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     {
         var channel = Channel.CreateUnbounded<CompletionPartialMessage>();
 
-        _turnRun = CreateTurnRun(sessionId, cancellationToken);
+        BeginTurnRun(sessionId, cancellationToken);
         _ = RunTurnInScopeAsync(services => HandleSendMessageAsync(channel.Writer, services, profileId, prompt, sessionId, sessionProfileId, cancellationToken));
 
         return channel.Reader;
@@ -953,8 +983,9 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     /// <c>state</c> and <c>resume</c> carry the page context, the shared state and the answers to tool approvals.
     /// </summary>
     /// <remarks>
-    /// The run keeps going for a while when the connection drops (for example when a page tool opened another page),
-    /// so its answer is saved; a stop the user asks for ends it at once.
+    /// The run keeps going for a while when the connection drops (for example when the page is reloaded, or a page tool
+    /// opened another page), so its answer is saved; a stop the user asks for ends it at once. The page that takes over
+    /// follows it with <see cref="WatchAnswer"/> and stops it with <see cref="StopAnswer"/>.
     /// </remarks>
     /// <param name="input">The AG-UI run input.</param>
     /// <param name="cancellationToken">The cancellation token of the stream.</param>
@@ -985,7 +1016,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         var runCancellation = CreateRunCancellation(cancellationToken);
 
-        _turnRun = CreateTurnRun(turn.Request.ThreadId, cancellationToken);
+        BeginTurnRun(turn.Request.ThreadId, cancellationToken, runCancellation);
         _ = RunTurnInScopeAsync(services => ExecuteAGUIRunAsync(turn, services, output.Writer, runCancellation));
 
         return output.Reader;
@@ -1100,13 +1131,18 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         return "Your answers to this chat are already being processed.";
     }
 
-    private static AGUIChatTurn CreateAGUITurn(RunAgentInput input, ChannelWriter<JsonElement> output)
+    private AGUIChatTurn CreateAGUITurn(RunAgentInput input, ChannelWriter<JsonElement> output)
     {
         var request = AGUIRunRequest.From(input);
+
+        // Nobody reads the events of a run whose page is gone, so they are not kept until it ends.
+        var connectionAborted = Context?.ConnectionAborted ?? CancellationToken.None;
         var events = new AGUIRunEventWriter(
             request.ThreadId,
             request.RunId,
-            (evt, _) => output.WriteAsync(AGUIJson.SerializeEvent(evt), CancellationToken.None),
+            (evt, _) => connectionAborted.IsCancellationRequested
+                ? ValueTask.CompletedTask
+                : output.WriteAsync(AGUIJson.SerializeEvent(evt), CancellationToken.None),
             new HashSet<string>(request.ClientTools.Select(tool => tool.Name), StringComparer.Ordinal));
 
         return new AGUIChatTurn(request, events);
@@ -1153,8 +1189,11 @@ public class AIChatHubCore<TClient> : Hub<TClient>
                 output?.TryComplete();
             }
 
-            // The page that started the run is gone (a page tool opened another page). The page that took over loaded
-            // the session before the answer was saved, and joined the session's group, so it gets the session again.
+            _turnRun?.EndAnswer();
+
+            // The page that started the run is gone (it was reloaded, or a page tool opened another page). The page that
+            // took over loaded the session before the answer was saved, and joined the session's group, so it gets the
+            // session again.
             if (output is not null && cancellation.ConnectionLost && !string.IsNullOrEmpty(turn.Events.ThreadId))
             {
                 await SendSessionToGroupAsync(services, turn.Events.ThreadId);
@@ -1310,8 +1349,11 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             }
 
             var (chatSession, profile) = accessibleSession.Value;
-            var prompts = await services.GetRequiredService<IAIChatSessionPromptStore>().GetPromptsAsync(chatSession.SessionId);
+
+            // Joined before the messages are read, so an answer that is saved in between is either read or sent.
             await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(chatSession.SessionId));
+
+            var prompts = await services.GetRequiredService<IAIChatSessionPromptStore>().GetPromptsAsync(chatSession.SessionId);
             await Clients.Caller.LoadSession(CreateSessionPayload(chatSession, profile, prompts));
         });
     }
@@ -1513,6 +1555,56 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         });
 
         return result;
+    }
+
+    /// <summary>
+    /// Follows an answer that goes on although its page is gone, for the page that took over. As long as a page asks, the
+    /// answer is not cut off after <see cref="AGUIChatOptions.DisconnectedRunTimeout"/>. The page gets the session with
+    /// <see cref="IAIChatHubClient.LoadSession"/> once the answer ended.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    /// <returns><see langword="true"/> while such an answer is being written; otherwise, <see langword="false"/>. An answer
+    /// that streams to an open page is not one.</returns>
+    public virtual async Task<bool> WatchAnswer(string sessionId)
+    {
+        var isAnswering = false;
+
+        if (!ChatTurnRun.HasLeftAnswer(sessionId))
+        {
+            return false;
+        }
+
+        await RunInScopeAsync(async services =>
+        {
+            // The page asks again and again, so a session that was deleted meanwhile is no error.
+            if (await services.GetRequiredService<IAIChatSessionManager>().FindAsync(sessionId) is null)
+            {
+                return;
+            }
+
+            var accessibleSession = await FindAccessibleSessionAsync(services, sessionId);
+
+            isAnswering = accessibleSession is not null && ChatTurnRun.KeepLeftAnswersGoing(accessibleSession.Value.ChatSession.SessionId);
+        });
+
+        return isAnswering;
+    }
+
+    /// <summary>
+    /// Stops an answer that goes on although its page is gone. What it had is saved, marked as stopped.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    public virtual Task StopAnswer(string sessionId)
+    {
+        return RunInScopeAsync(async services =>
+        {
+            var accessibleSession = await FindAccessibleSessionAsync(services, sessionId);
+
+            if (accessibleSession is not null)
+            {
+                ChatTurnRun.StopLeftAnswers(accessibleSession.Value.ChatSession.SessionId);
+            }
+        });
     }
 
     /// <summary>
@@ -3086,7 +3178,8 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         bool isNew;
 
         // A message sent right after a Stop must find what the stopped answer had, so that turn saves first.
-        await ChatTurnRun.WaitForStoppedAsync(sessionId, cancellationToken);
+        // An answer whose page is gone goes on, and is waited for as well: it is part of what this message follows.
+        await ChatTurnRun.WaitForEarlierAsync(sessionId, _turnRun, cancellationToken);
 
         try
         {
@@ -3121,7 +3214,12 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             await turn.Events.StartAsync(CancellationToken.None);
         }
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(chatSession.SessionId), cancellationToken);
+        // A connection that dropped while the turn waited for an earlier one cannot join anymore.
+        if (_turnRun?.HasLostPage != true)
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(chatSession.SessionId), cancellationToken);
+        }
+
         var utcNow = GetUtcNow();
         if (IsEndedStatus(chatSession.Status))
         {
@@ -3336,6 +3434,11 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             throw;
         }
 
+        if (await WasDeletedMeanwhileAsync(services, chatSession))
+        {
+            return;
+        }
+
         // Final pass for any references added by the last tool call.
         CollectStreamingReferences(services, handlerContext, references, contentItemIds);
         stopwatch.Stop();
@@ -3488,6 +3591,11 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         {
             // The user stopped the turn. The messages go back to them.
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (await WasDeletedMeanwhileAsync(services, chatSession))
+            {
+                return false;
+            }
 
             CollectStreamingReferences(services, handlerContext, references, contentItemIds);
             await WriteNewReferencesAsync(turn, assistantMessage.ItemId, references, writtenReferenceCount);
@@ -3656,9 +3764,22 @@ public class AIChatHubCore<TClient> : Hub<TClient>
     }
 
     /// <summary>
-    /// Saves what an answer had when the user stopped it, marked as stopped, so the next turn knows what was already
-    /// done. Does nothing when the user did not stop it: a turn whose connection dropped ends as it did before. Text that
-    /// the output checks block, or that could not be checked, is not saved.
+    /// Checks whether the session was deleted while its answer went on without a page. Saving the answer would bring the
+    /// session back.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="chatSession">The chat session.</param>
+    /// <returns><see langword="true"/> when the session is gone; otherwise, <see langword="false"/>.</returns>
+    private async Task<bool> WasDeletedMeanwhileAsync(IServiceProvider services, AIChatSession chatSession)
+    {
+        return _turnRun?.HasLostPage == true &&
+            await services.GetRequiredService<IAIChatSessionManager>().FindByIdAsync(chatSession.SessionId, CancellationToken.None) is null;
+    }
+
+    /// <summary>
+    /// Saves what an answer had when it was stopped, marked as stopped, so the next turn knows what was already done: when
+    /// the user stopped it, or when its page was gone for too long. Does nothing for a turn that ends with its connection
+    /// and lost it. Text that the output checks block, or that could not be checked, is not saved.
     /// </summary>
     /// <param name="services">The service provider.</param>
     /// <param name="profile">The profile.</param>
@@ -3694,7 +3815,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         {
             var toolActivity = StoppedAnswer.CreateToolActivity(toolCalls);
 
-            if (!StoppedAnswer.IsWorthSaving(text, toolActivity))
+            if (!StoppedAnswer.IsWorthSaving(text, toolActivity) || await WasDeletedMeanwhileAsync(services, chatSession))
             {
                 return;
             }
@@ -3834,7 +3955,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             return null;
         }
 
-        await ChatTurnRun.WaitForStoppedAsync(turn.Request.ThreadId, cancellationToken);
+        await ChatTurnRun.WaitForEarlierAsync(turn.Request.ThreadId, _turnRun, cancellationToken);
 
         var sessionManager = services.GetRequiredService<IAIChatSessionManager>();
         var profileManager = services.GetRequiredService<IAIProfileManager>();
@@ -3886,7 +4007,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         turn.Events.ThreadId = chatSession.SessionId;
         await turn.Events.StartAsync(CancellationToken.None);
 
-        if (Context is not null && Groups is not null)
+        if (Context is not null && Groups is not null && _turnRun?.HasLostPage != true)
         {
             await Groups.AddToGroupAsync(Context.ConnectionId, GetSessionGroupName(chatSession.SessionId), cancellationToken);
         }

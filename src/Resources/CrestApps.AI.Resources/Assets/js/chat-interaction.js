@@ -25,6 +25,9 @@ window.chatInteractionManager = function () {
     const queryPageElements = selector => window.CoreAIChatSurface.queryPageElements(selector);
     const queryPageElement = selector => window.CoreAIChatSurface.queryPageElement(selector);
 
+    // How long a page that said it goes away can take to do so.
+    const PAGE_LOADS_WITHIN_MS = 30000;
+
     // Defaults (can be overridden by instanceConfig)
     var defaultConfig = {
         // UI defaults for generated media
@@ -42,7 +45,7 @@ window.chatInteractionManager = function () {
         copiedTitle: 'Response copied to clipboard.',
         copyResetDelayMs: 2000,
         // Shown under an answer the user stopped before it was complete.
-        stoppedLabel: 'You stopped this answer.',
+        stoppedLabel: 'This answer was stopped before it was finished.',
         // Texts of the queue of messages sent while the AI is still answering, by the names in chat-queue.js.
         queueLabels: {},
         assistantLabel: 'Assistant',
@@ -746,6 +749,8 @@ window.chatInteractionManager = function () {
                     isPlaceholderVisible: true,
                     isStreaming: false,
                     isNavigatingAway: false,
+                    // An answer that ended whose page was gone, and that could not be shown yet.
+                    hasMissedAnswer: false,
                     autoScroll: true,
                     stream: null,
                     // The message was taken, and its stream is about to open.
@@ -805,6 +810,21 @@ window.chatInteractionManager = function () {
             methods: {
                 handleBeforeUnload() {
                     this.isNavigatingAway = true;
+
+                    // A page that is still here after that was not left: the link was a file, or the user chose to stay.
+                    clearTimeout(this.pageStaysTimer);
+                    this.pageStaysTimer = setTimeout(() => {
+                        this.isNavigatingAway = false;
+                        this.messageQueue?.sendNextSoon();
+                    }, PAGE_LOADS_WITHIN_MS);
+                },
+                handlePageHide() {
+                    this.messageQueue?.leave();
+                },
+                handlePageShow(event) {
+                    if (event.persisted) {
+                        this.messageQueue?.returned();
+                    }
                 },
                 async startConnection() {
                     this.connection = new signalR.HubConnectionBuilder()
@@ -818,10 +838,19 @@ window.chatInteractionManager = function () {
                     this.connection.keepAliveIntervalInMilliseconds = 15000;
 
                     this.connection.on("LoadInteraction", (data) => {
+                        // A message the user sent since they asked for it is streaming, and must not be wiped.
+                        if (this.isAnswering() && data.itemId === this.getItemId()) {
+                            this.hasMissedAnswer = true;
+
+                            return;
+                        }
+
+                        this.hasMissedAnswer = false;
                         this.initializeInteraction(data.itemId, true);
-                        this.messages = [];// Update the title field if it exists
+                        this.messages = [];
+                        // Update the title field if it exists, unless the user changed it and it is not saved yet.
                         const titleInput = queryPageElement('[data-chat-interaction-title], .setting-input[data-setting="title"], input[name="ChatInteraction.Title"], input[name="Title"]');
-                        if (titleInput && data.title) {
+                        if (titleInput && data.title && !this.settingsDirty) {
                             titleInput.value = data.title;
                         }
 
@@ -832,6 +861,15 @@ window.chatInteractionManager = function () {
                                 renderMessageMedia(msg);
                             });
                         });
+
+                        this.messageQueue?.loaded();
+                    });
+
+                    // An answer ended whose page was gone, such as the one before this page was reloaded.
+                    this.connection.on("AnswerEnded", (itemId) => {
+                        if (itemId === this.getItemId()) {
+                            this.loadMissedAnswer();
+                        }
                     });
 
                     this.connection.on("SettingsSaved", (itemId, title) => {
@@ -1199,6 +1237,10 @@ window.chatInteractionManager = function () {
                 isAnswering() {
                     return !!this.stream || this.isSending;
                 },
+                // Whether an answer is being written on this page, or goes on although the page it was for is gone.
+                isAnswerRunning() {
+                    return this.isAnswering() || !!this.messageQueue?.hasLeftAnswer();
+                },
                 isVoiceSessionLive() {
                     return this.isConversationMode || !!(this.realtimeController && this.realtimeController.isActive());
                 },
@@ -1248,7 +1290,49 @@ window.chatInteractionManager = function () {
                         steer: (id, text) => this.connection.invoke('SteerRun', this.getItemId(), id, text),
                         withdraw: id => this.withdrawSteer(id),
                         showApplied: text => this.addMessage({ role: 'user', content: text }),
+                        // An answer goes on on the server when its page is gone, such as when it was reloaded.
+                        watchAnswer: id => this.connection.invoke('WatchAnswer', id),
+                        stopLeftAnswer: id => this.connection.invoke('StopAnswer', id),
+                        showLeftAnswer: isShown => this.showLeftAnswer(isShown),
+                        getLastMessage: () => this.getLastSavedMessage(),
+                        getMessages: () => this.messages,
+                        reload: () => this.loadMissedAnswer(),
                     });
+                },
+                // Shows that an answer is being written which has no stream on this page. Its text comes once it ended.
+                showLeftAnswer(isShown) {
+                    if (!isShown) {
+                        this.hideTypingIndicator();
+                        this.streamingFinished();
+
+                        return;
+                    }
+
+                    if (!this.messages.some(message => this.isIndicator(message))) {
+                        this.showTypingIndicator();
+                    }
+
+                    this.streamingStarted();
+                },
+                // Loads the interaction again for an answer that ended without its page, unless that would cut off an answer of
+                // this page or mix with a voice session. It is loaded after them then.
+                loadMissedAnswer() {
+                    this.hasMissedAnswer = this.isAnswering() || this.isVoiceSessionLive();
+
+                    if (!this.hasMissedAnswer) {
+                        this.reloadCurrentInteraction();
+                    }
+
+                    return !this.hasMissedAnswer;
+                },
+                showMissedAnswer() {
+                    if (this.hasMissedAnswer) {
+                        this.loadMissedAnswer();
+                    }
+                },
+                getLastSavedMessage() {
+                    // What is only shown, such as an error, has no id.
+                    return this.messages.filter(message => !!message.id).pop() ?? null;
                 },
                 async withdrawSteer(id) {
                     // The chat asks as its page loads, before it is connected.
@@ -1462,6 +1546,7 @@ window.chatInteractionManager = function () {
                                 this.stream?.dispose();
                                 this.stream = null;
                                 this.messageQueue?.runEnded(answer.hasFailed);
+                                this.showMissedAnswer();
                             },
                             error: (err) => {
                                 this.processReferences(references, messageIndex);
@@ -1480,7 +1565,8 @@ window.chatInteractionManager = function () {
 
                                 this.stream?.dispose();
                                 this.stream = null;
-                                this.messageQueue?.runEnded(true);
+                                this.messageQueue?.runEnded(true, true);
+                                this.showMissedAnswer();
 
                                 console.error("Stream error:", err);
                             }
@@ -1776,6 +1862,7 @@ window.chatInteractionManager = function () {
                     // The queue waited for the voice session.
                     if (!live) {
                         this.messageQueue?.sendNextSoon();
+                        this.showMissedAnswer();
                     }
                 },
                 toggleConversationMode() {
@@ -2320,7 +2407,7 @@ window.chatInteractionManager = function () {
 
                         event.preventDefault();
 
-                        if (this.isAnswering()) {
+                        if (this.isAnswerRunning()) {
                             this.queueInput();
                         } else {
                             this.buttonElement.click();
@@ -2331,7 +2418,7 @@ window.chatInteractionManager = function () {
                         this.handleUserInput(e);
 
                         // While the AI answers the button stops it, whatever the message box has.
-                        if (e.target.value.trim() || this.isAnswering()) {
+                        if (e.target.value.trim() || this.isAnswerRunning()) {
                             this.buttonElement.removeAttribute('disabled');
                         } else {
                             this.buttonElement.setAttribute('disabled', true);
@@ -2342,7 +2429,7 @@ window.chatInteractionManager = function () {
                         // Use setTimeout to allow the paste to complete before checking the value
                         setTimeout(() => {
                             this.prompt = this.inputElement.value;
-                            if (this.inputElement.value.trim() || this.isAnswering()) {
+                            if (this.inputElement.value.trim() || this.isAnswerRunning()) {
                                 this.buttonElement.removeAttribute('disabled');
                             } else {
                                 this.buttonElement.setAttribute('disabled', true);
@@ -2354,6 +2441,13 @@ window.chatInteractionManager = function () {
                         if (this.stream != null) {
                             this.stopAnswer();
                             this.messageQueue?.pause();
+
+                            return;
+                        }
+
+                        if (this.messageQueue?.hasLeftAnswer()) {
+                            this.messageQueue.stopLeftAnswer();
+                            this.messageQueue.pause();
 
                             return;
                         }
@@ -2704,6 +2798,9 @@ window.chatInteractionManager = function () {
                             self.hideTypingIndicator();
                             self.streamingFinished();
                             self.messageQueue?.pause();
+                        } else if (self.messageQueue?.hasLeftAnswer()) {
+                            // The server stops it before it clears the history.
+                            self.messageQueue.pause();
                         }
 
                         // The stop goes to the server a moment later than this call would. It has to be there first, so
@@ -2738,8 +2835,8 @@ window.chatInteractionManager = function () {
                     // Clear any existing timeout to reset the debounce timer
                     this.clearPendingSettingsSave();
 
-                    // Don't save while streaming — it will be saved when streaming completes.
-                    if (this.stream) {
+                    // Don't save while an answer is written — it will be saved when the answer is complete.
+                    if (this.stream || this.messageQueue?.hasLeftAnswer()) {
                         return;
                     }
 
@@ -3018,10 +3115,16 @@ window.chatInteractionManager = function () {
                 })();
 
                 window.addEventListener('beforeunload', this.handleBeforeUnload);
+                window.addEventListener('pagehide', this.handlePageHide);
+                window.addEventListener('pageshow', this.handlePageShow);
                 window.addEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);
             },
             beforeUnmount() {
+                this.messageQueue?.leave();
+                clearTimeout(this.pageStaysTimer);
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);
+                window.removeEventListener('pagehide', this.handlePageHide);
+                window.removeEventListener('pageshow', this.handlePageShow);
                 window.removeEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);
 
                 if (this.fontAwesomeObserver) {

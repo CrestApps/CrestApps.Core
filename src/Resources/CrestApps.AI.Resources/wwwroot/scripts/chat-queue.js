@@ -8,6 +8,10 @@
 		"use strict";
 		const storageKeyPrefix = "crestapps-ai-chat-queue:";
 		const settleRetryMs = 3e3;
+		const watchAnswerMs = 1e4;
+		const leftAnswerRetryMs = 2e3;
+		const resumeWithinMs = 12e4;
+		const noticeWithinMs = 3e4;
 		const states = {
 			queued: "queued",
 			waiting: "waiting",
@@ -92,6 +96,12 @@
 			let conversationId = "";
 			let isPaused = false;
 			let isSteeringMissing = false;
+			let leftAt = 0;
+			let leftMessage = null;
+			let isConnectionLost = false;
+			let leftAnswer = null;
+			let leftAnswerCheck = 0;
+			let leftAnswerTimer = 0;
 			list.setAttribute("aria-label", labels.list);
 			status.setAttribute("role", "status");
 			container.hidden = true;
@@ -107,6 +117,9 @@
 			function getStorageKey(id) {
 				return storageKeyPrefix + (options.scope || "session") + ":" + id;
 			}
+			function isBusy() {
+				return options.isBusy() || !!leftAnswer;
+			}
 			function save() {
 				if (conversationId) writeStoredCards(getStorageKey(conversationId), cards.filter((card) => card.settledState !== states.removed).map((card) => {
 					const stored = {
@@ -116,7 +129,11 @@
 					if (isWithServer(card)) {
 						stored.state = states.steering;
 						stored.steerId = card.steerId;
-					} else if (card.state === states.next) stored.state = states.next;
+					} else if (card.state === states.next || card.state === states.waiting || card.wasClicked) stored.state = states.next;
+					if (leftAt) {
+						stored.leftAt = leftAt;
+						stored.leftMessage = leftMessage;
+					}
 					return stored;
 				}));
 			}
@@ -255,12 +272,13 @@
 			}
 			function send(card) {
 				isPaused = false;
+				leftAt = 0;
 				detach(card);
 				options.send(card.text);
 			}
 			function sendNow(card) {
 				if (card.isEditing || !cards.includes(card)) return;
-				if (options.isBusy() && !isSteeringMissing && options.canSteer?.()) {
+				if (isBusy() && !isSteeringMissing && options.canSteer?.()) {
 					steer(card);
 					return;
 				}
@@ -311,8 +329,13 @@
 				});
 			}
 			function stopAndSend(card) {
-				if (!options.isBusy()) {
+				if (!isBusy()) {
 					send(card);
+					return;
+				}
+				if (leftAnswer && !options.isBusy()) {
+					setState(card, states.waiting);
+					stopLeftAnswer();
 					return;
 				}
 				if (!options.canInterrupt()) {
@@ -335,24 +358,28 @@
 				}
 				const clicked = cards.find((card) => card.state === states.next);
 				if (clicked) {
-					if (!options.isBusy() && (options.canSendAtOnce ?? options.canSendNext)()) send(clicked);
+					if (!isBusy() && (options.canSendAtOnce ?? options.canSendNext)()) send(clicked);
 					return;
 				}
 				if (cards.some(isWithServer)) return;
 				const next = cards.find((card) => card.state === states.queued);
-				if (next && !next.isEditing && !isPaused && !options.isBusy() && options.canSendNext()) send(next);
+				if (next && !next.isEditing && !isPaused && !isBusy() && options.canSendNext()) send(next);
 			}
 			function sendNextSoon() {
 				window.setTimeout(sendNext, 0);
 			}
 			function refresh() {
 				container.hidden = cards.length === 0;
-				status.hidden = !isPaused;
-				addButton.hidden = !options.isBusy() || !options.inputElement.value.trim();
+				status.hidden = !isPaused || !!leftAt && !isConnectionLost;
+				addButton.hidden = !isBusy() || !options.inputElement.value.trim();
 			}
 			function pause() {
 				const clicked = cards.filter((card) => !isIdle(card));
 				isPaused = cards.length > 0;
+				leftAt = 0;
+				cards.forEach((card) => {
+					card.wasClicked = false;
+				});
 				cards = clicked.concat(cards.filter(isIdle));
 				list.prepend(...clicked.map((card) => card.element));
 				for (const card of clicked) if (!isWithServer(card)) setState(card, states.queued);
@@ -360,12 +387,131 @@
 				save();
 				refresh();
 			}
+			async function checkLeftAnswer(areMessagesNew) {
+				const check = ++leftAnswerCheck;
+				const id = conversationId;
+				let isAnswering = false;
+				window.clearTimeout(leftAnswerTimer);
+				if (!id || !options.watchAnswer || options.isBusy()) return;
+				try {
+					isAnswering = await options.watchAnswer(id);
+				} catch (error) {
+					if (check !== leftAnswerCheck || !(leftAnswer || leftAt)) return;
+					if (isMissingMethod(error)) stayPaused();
+					else checkLeftAnswerIn(watchAnswerMs);
+					return;
+				}
+				if (check !== leftAnswerCheck || options.isBusy()) return;
+				if (isAnswering) followLeftAnswer();
+				else if (!leftAnswer) resumeAfterLoad();
+				else if (leftAnswer.isReloaded || areMessagesNew && options.getLastMessage()?.role === "assistant") endLeftAnswer();
+				else {
+					checkLeftAnswerIn(watchAnswerMs);
+					leftAnswer.isReloaded = options.reload();
+				}
+			}
+			function checkLeftAnswerIn(delay) {
+				window.clearTimeout(leftAnswerTimer);
+				leftAnswerTimer = window.setTimeout(() => checkLeftAnswer(false), delay);
+			}
+			function followLeftAnswer() {
+				if (!leftAnswer) {
+					leftAnswer = {
+						isStopping: false,
+						isReloaded: false
+					};
+					if (leftAt) goOn();
+				}
+				leftAnswer.isReloaded = false;
+				if (leftAnswer.isStopping) {
+					stopLeftAnswer();
+					return;
+				}
+				options.showLeftAnswer(true);
+				refresh();
+				checkLeftAnswerIn(watchAnswerMs);
+			}
+			function stopLeftAnswer() {
+				leftAnswer.isStopping = true;
+				checkLeftAnswerIn(leftAnswerRetryMs);
+				options.stopLeftAnswer(conversationId).catch((error) => console.error(error));
+			}
+			function endLeftAnswer() {
+				const hasFailed = !leftAnswer.isStopping && !isAnswered();
+				forgetLeftAnswer();
+				endRun(hasFailed);
+			}
+			function forgetLeftAnswer() {
+				leftAnswerCheck++;
+				window.clearTimeout(leftAnswerTimer);
+				if (leftAnswer) {
+					leftAnswer = null;
+					options.showLeftAnswer(false);
+				}
+			}
+			function isAnswered() {
+				const last = options.getLastMessage();
+				return !!last && last.role === "assistant" && !last.isStopped;
+			}
+			function resumeAfterLoad() {
+				if (!leftAt || options.getLastMessage() === void 0) return;
+				const elapsed = Date.now() - leftAt;
+				const isSaved = isLeftMessageSaved();
+				if (elapsed <= resumeWithinMs && isSaved && isAnswered()) goOn();
+				else if (elapsed <= noticeWithinMs && (!isSaved || options.getLastMessage()?.role === "user")) checkLeftAnswerIn(leftAnswerRetryMs);
+				else stayPaused();
+			}
+			function isLeftMessageSaved() {
+				if (!leftMessage) return true;
+				const messages = options.getMessages();
+				const start = messages.findIndex((message) => !!message.id && message.id === leftMessage.afterId) + 1;
+				return messages.slice(start).some((message) => message.role === "user" && getText(message) === leftMessage.text);
+			}
+			function getText(message) {
+				return (message.content || "").trim();
+			}
+			function markAsLeft(isAnswering) {
+				const messages = isAnswering ? options.getMessages() : [];
+				const index = messages.findLastIndex((message) => message.role === "user");
+				leftAt = Date.now();
+				leftMessage = index < 0 ? null : {
+					text: getText(messages[index]),
+					afterId: messages.slice(0, index).findLast((message) => !!message.id)?.id
+				};
+			}
+			function stayPaused() {
+				leftAt = 0;
+				save();
+				refresh();
+			}
+			function goOn() {
+				leftAt = 0;
+				isPaused = false;
+				for (const card of cards.filter((card) => card.wasClicked)) {
+					card.wasClicked = false;
+					if (card.state === states.queued) setState(card, states.next);
+					else if (card.settledState === states.queued) card.settledState = states.next;
+				}
+				save();
+				refresh();
+				sendNextSoon();
+			}
+			function endRun(hasFailed) {
+				if (hasFailed) {
+					isPaused = cards.length > 0;
+					cards.filter((card) => card.state === states.waiting).forEach((card) => setState(card, states.queued));
+				}
+				settleAll(hasFailed ? states.queued : states.next);
+				refresh();
+				sendNextSoon();
+			}
 			return {
 				add,
 				setConversation(id) {
 					const newId = id || "";
 					if (newId === conversationId) return;
 					const kept = conversationId ? [] : cards;
+					forgetLeftAnswer();
 					if (conversationId) for (const card of cards) {
 						card.observer?.disconnect();
 						card.element.remove();
@@ -377,9 +523,13 @@
 					list.prepend(...stored.map((card) => card.element));
 					const isResuming = stored.length > 0 && !!options.resumesOnLoad(newId);
 					isPaused = stored.length > 0 && !isResuming;
+					leftAt = isPaused && options.watchAnswer ? Math.max(...storedCards.map((card) => Number(card.leftAt) || 0)) : 0;
+					leftMessage = storedCards.find((card) => card.leftMessage && typeof card.leftMessage.text === "string")?.leftMessage ?? null;
+					isConnectionLost = false;
 					stored.forEach((card, index) => {
 						const state = storedCards[index].state;
 						card.isRestored = true;
+						card.wasClicked = !!leftAt && (state === states.steering || state === states.next);
 						card.steerId = storedCards[index].steerId;
 						if (state === states.steering && options.withdraw) settle(card, isResuming ? states.next : states.queued);
 						else if (state === states.next && isResuming) setState(card, states.next);
@@ -388,18 +538,40 @@
 					refresh();
 					if (kept.length) sendNextSoon();
 				},
+				loaded() {
+					isConnectionLost = false;
+					refresh();
+					checkLeftAnswer(true);
+				},
+				leave() {
+					if (options.watchAnswer && !isPaused && cards.length) {
+						markAsLeft(isBusy());
+						save();
+						leftAt = 0;
+					}
+				},
+				returned() {
+					const id = conversationId;
+					this.setConversation("");
+					this.setConversation(id);
+				},
+				hasLeftAnswer: () => !!leftAnswer,
+				stopLeftAnswer,
 				runChanged() {
 					refresh();
 					if (cards.some((card) => card.state === states.waiting)) sendNextSoon();
 				},
-				runEnded(hasFailed) {
-					if (hasFailed) {
-						isPaused = cards.length > 0;
-						cards.filter((card) => card.state === states.waiting).forEach((card) => setState(card, states.queued));
+				runEnded(hasFailed, isLost) {
+					if (isLost && options.watchAnswer && !isPaused && cards.length) {
+						isConnectionLost = true;
+						markAsLeft(true);
+						cards.forEach((card) => {
+							card.wasClicked = !isIdle(card);
+						});
+						save();
 					}
-					settleAll(hasFailed ? states.queued : states.next);
-					refresh();
-					sendNextSoon();
+					forgetLeftAnswer();
+					endRun(hasFailed);
 				},
 				steerApplied(id) {
 					const card = cards.find((card) => card.steerId === id);
@@ -418,6 +590,7 @@
 				pause,
 				resume() {
 					isPaused = false;
+					leftAt = 0;
 					refresh();
 				},
 				sendNextSoon

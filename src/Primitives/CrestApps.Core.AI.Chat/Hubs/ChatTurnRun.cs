@@ -5,13 +5,17 @@ namespace CrestApps.Core.AI.Chat.Hubs;
 
 /// <summary>
 /// A turn that is running in this process for a chat session or a chat interaction. It knows whether the user stopped
-/// it, and lets the next turn of the same conversation wait until a stopped turn has saved what it had.
+/// it, and lets the next turn of the same conversation wait until a stopped turn has saved what it had. A turn that goes
+/// on after its page was gone can be found, kept going and stopped from the page that took over.
 /// </summary>
 internal sealed class ChatTurnRun : IDisposable
 {
-    // The longest a new turn waits for a stopped one. It covers the check of the stopped answer, which can call a
+    // The longest a new turn waits for one that was cancelled. It covers the check of the stopped answer, which can call a
     // guardrail model; after that the new turn goes on without what the stopped one had.
     private static readonly TimeSpan _maxWaitForStopped = TimeSpan.FromSeconds(20);
+
+    // How often a waiting turn keeps the one before it going. A run goes on for longer than that.
+    private static readonly TimeSpan _keepGoingInterval = TimeSpan.FromSeconds(30);
 
     // The runs by conversation. A conversation can have several: one for each tab the user chats in. Ignoring case, like
     // the session lookup.
@@ -21,12 +25,14 @@ internal sealed class ChatTurnRun : IDisposable
     private readonly string _connectionId;
     private readonly CancellationToken _streamToken;
     private readonly CancellationToken _connectionAborted;
+    private readonly AGUIRunCancellation _cancellation;
     private readonly CancellationTokenRegistration _registration;
     private readonly TaskCompletionSource<bool> _stopDecision = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private string _conversationId;
     private volatile TurnSteering _steering;
+    private volatile bool _isAnswerOver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatTurnRun"/> class.
@@ -36,11 +42,19 @@ internal sealed class ChatTurnRun : IDisposable
     /// <param name="connectionId">The connection the turn streams to.</param>
     /// <param name="streamToken">The token of the turn's stream, cancelled by a stop and by a dropped connection.</param>
     /// <param name="connectionAborted">The token cancelled when the connection drops.</param>
-    public ChatTurnRun(string conversationId, string connectionId, CancellationToken streamToken, CancellationToken connectionAborted)
+    /// <param name="cancellation">The cancellation of a turn that goes on for a while after its connection dropped, or
+    /// <see langword="null"/> when the turn ends with its connection.</param>
+    public ChatTurnRun(
+        string conversationId,
+        string connectionId,
+        CancellationToken streamToken,
+        CancellationToken connectionAborted,
+        AGUIRunCancellation cancellation = null)
     {
         _connectionId = connectionId;
         _streamToken = streamToken;
         _connectionAborted = connectionAborted;
+        _cancellation = cancellation;
         SetConversation(conversationId);
         _registration = streamToken.Register(() => _ = DecideWhetherStoppedAsync());
     }
@@ -52,32 +66,91 @@ internal sealed class ChatTurnRun : IDisposable
     private bool IsStopping => _streamToken.IsCancellationRequested && !_connectionAborted.IsCancellationRequested;
 
     /// <summary>
-    /// Waits for the turns of a conversation that the user stopped, until they saved what they had. Turns that go on, and
-    /// turns whose connection dropped, are not waited for.
+    /// Gets a value indicating whether the turn goes on although its connection dropped.
+    /// </summary>
+    public bool HasLostPage => _cancellation?.ConnectionLost == true;
+
+    /// <summary>
+    /// Waits for the earlier turns of a conversation that the next turn has to know: the ones the user stopped, until they
+    /// saved what they had, and the ones that go on after their page was gone, until they ended. A turn that streams to an
+    /// open page is not waited for, and neither is one that ends with its connection and lost it. While the page of the
+    /// next turn is open, the turns it waits for are not cut off.
     /// </summary>
     /// <param name="conversationId">The id of the session or interaction.</param>
+    /// <param name="next">The turn that waits, or <see langword="null"/>. Only the turns before it are waited for, so two
+    /// turns never wait for each other.</param>
     /// <param name="cancellationToken">The cancellation token of the caller.</param>
-    /// <returns>A task that completes when the stopped turns ended, or took too long.</returns>
-    public static async Task WaitForStoppedAsync(string conversationId, CancellationToken cancellationToken)
+    /// <returns>A task that completes when the turns ended, or took too long to end once they were cancelled.</returns>
+    public static async Task WaitForEarlierAsync(string conversationId, ChatTurnRun next, CancellationToken cancellationToken)
     {
-        foreach (var run in GetRuns(conversationId))
+        foreach (var run in GetRuns(conversationId).TakeWhile(run => run != next))
         {
-            if (!run.IsStopping)
+            if (!run.IsStopping && !run.HasLostPage)
             {
                 continue;
             }
 
-            using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run._connectionAborted);
-            giveUp.CancelAfter(_maxWaitForStopped);
+            using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var cancelled = (run._cancellation?.Token ?? run._streamToken).Register(() => giveUp.CancelAfter(_maxWaitForStopped));
 
             try
             {
-                await run._completion.Task.WaitAsync(giveUp.Token);
+                while (!run._completion.Task.IsCompleted)
+                {
+                    if (next is { HasLostPage: false } && run.HasLostPage)
+                    {
+                        run._cancellation.KeepGoing();
+                    }
+
+                    await Task.WhenAny(run._completion.Task, Task.Delay(_keepGoingInterval, giveUp.Token));
+                    giveUp.Token.ThrowIfCancellationRequested();
+                }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                // The connection dropped after all, or the stopped turn takes too long to save.
+                // The cancelled turn takes too long to end.
             }
+        }
+    }
+
+    /// <summary>
+    /// Finds out whether an answer of the conversation goes on although its page is gone. It says nothing about who may
+    /// know that.
+    /// </summary>
+    /// <param name="conversationId">The id of the session or interaction.</param>
+    /// <returns><see langword="true"/> when such an answer is being written; otherwise, <see langword="false"/>.</returns>
+    public static bool HasLeftAnswer(string conversationId)
+    {
+        return GetLeftRuns(conversationId).Length > 0;
+    }
+
+    /// <summary>
+    /// Finds out whether an answer of the conversation goes on although its page is gone, and keeps it going, because a
+    /// page that shows the conversation asks.
+    /// </summary>
+    /// <param name="conversationId">The id of the session or interaction.</param>
+    /// <returns><see langword="true"/> when such an answer is being written; otherwise, <see langword="false"/>.</returns>
+    public static bool KeepLeftAnswersGoing(string conversationId)
+    {
+        var runs = GetLeftRuns(conversationId);
+
+        foreach (var run in runs)
+        {
+            run._cancellation.KeepGoing();
+        }
+
+        return runs.Length > 0;
+    }
+
+    /// <summary>
+    /// Stops the answers of the conversation that go on although their page is gone.
+    /// </summary>
+    /// <param name="conversationId">The id of the session or interaction.</param>
+    public static void StopLeftAnswers(string conversationId)
+    {
+        foreach (var run in GetLeftRuns(conversationId))
+        {
+            run._cancellation.Stop();
         }
     }
 
@@ -158,13 +231,28 @@ internal sealed class ChatTurnRun : IDisposable
     }
 
     /// <summary>
-    /// Checks whether the user stopped the turn. A dropped connection cancels the stream too, so this waits a moment for
-    /// the connection to report that it dropped.
+    /// Says that the answer is saved, or failed. A page that asks from here on is told that none is being written, so it is
+    /// called before the pages are told that the answer ended: one that still found it is told afterwards.
     /// </summary>
-    /// <returns><see langword="true"/> when the user stopped the turn; <see langword="false"/> when it was not cancelled,
-    /// or its connection dropped.</returns>
+    public void EndAnswer()
+    {
+        _isAnswerOver = true;
+    }
+
+    /// <summary>
+    /// Checks whether the turn was stopped, so what it had is to be saved: by the user, or because its page was gone for
+    /// too long. For a turn that ends with its connection, a dropped connection is no stop. It cancels the stream too, so
+    /// this waits a moment for the connection to report that it dropped.
+    /// </summary>
+    /// <returns><see langword="true"/> when the turn was stopped; <see langword="false"/> when it was not cancelled, or
+    /// ended with its connection.</returns>
     public Task<bool> WasStoppedAsync()
     {
+        if (_cancellation is not null)
+        {
+            return Task.FromResult(_cancellation.Token.IsCancellationRequested);
+        }
+
         return _streamToken.IsCancellationRequested
             ? _stopDecision.Task
             : Task.FromResult(false);
@@ -199,6 +287,13 @@ internal sealed class ChatTurnRun : IDisposable
                 ? [.. runs]
                 : [];
         }
+    }
+
+    private static ChatTurnRun[] GetLeftRuns(string conversationId)
+    {
+        return GetRuns(conversationId)
+            .Where(run => run.HasLostPage && !run._isAnswerOver)
+            .ToArray();
     }
 
     private void Remove()

@@ -13,19 +13,27 @@ const assetsDirectory = path.join(__dirname, '../../src/Resources/CrestApps.AI.R
 const SESSION = 'session-1';
 const STORAGE_KEY = 'crestapps-ai-chat-queue:session:' + SESSION;
 
+// A page that is open asks the server again and again, so each test closes its own.
+const openWindows = [];
+
+test.afterEach(() => openWindows.splice(0).forEach(window => window.close()));
+
 function readAsset(name) {
     return fs.readFileSync(path.join(assetsDirectory, name), 'utf8');
 }
 
 // Starts the chat with a Vue that only records the app it is given, and a hub whose streams the test writes.
 // `client` is the chat of a session, or 'interaction' for the Chat Interactions page.
-async function startChat({ client = 'chat', sessionId = SESSION, config = {}, stored = null, marker = null, withQueue = true, hub = {} } = {}) {
+async function startChat({ client = 'chat', sessionId = SESSION, config = {}, stored = null, marker = null, withQueue = true, hub = {}, speed = 1 } = {}) {
     const isInteraction = client === 'interaction';
     const dom = new JSDOM(`<!doctype html><html><body>
         <div id="chat-container"><div id="placeholder"></div><div id="chat-app"></div></div>
         <div id="composer"><div id="row"><textarea id="chat-input" data-profile-id="profile-1"></textarea><button id="send-btn"></button></div></div>
         </body></html>`, { url: 'https://chat.example.test/admin', runScripts: 'outside-only' });
     const window = dom.window;
+
+    openWindows.push(window);
+
     const runs = [];
     const calls = [];
     // What reaches the server, in order.
@@ -98,6 +106,12 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
     window.marked = { use() { }, setOptions() { }, parse: text => text, Renderer: function () { } };
     window.DOMPurify = createDOMPurify(window);
     window.requestAnimationFrame = callback => callback();
+
+    // The waits of seconds pass faster, so a test does not take that long.
+    const setWindowTimeout = window.setTimeout;
+
+    window.setTimeout = (callback, delay) => setWindowTimeout(callback, delay >= 1000 ? delay / speed : delay);
+
     window.signalR = { HubConnectionState: { Connected: 'Connected', Disconnected: 'Disconnected' }, HubConnectionBuilder: function () { return builder; } };
     window.Vue = {
         createApp(appDefinition) {
@@ -108,7 +122,7 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
     };
 
     if (stored) {
-        window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(stored.map((card, i) => ({ id: 'stored-' + i, ...(typeof card === 'string' ? { text: card } : card) }))));
+        window.sessionStorage.setItem(isInteraction ? STORAGE_KEY.replace('session:', 'interaction:') : STORAGE_KEY, JSON.stringify(stored.map((card, i) => ({ id: 'stored-' + i, ...(typeof card === 'string' ? { text: card } : card) }))));
     }
 
     if (marker) {
@@ -901,3 +915,421 @@ test('a chat with one answer at a time, or without the script, takes one message
         assert.ok(!chat.input.disabled);
     }
 });
+
+// An answer goes on on the server when its page is gone. These tests load the page that takes over.
+//
+// `server.isAnswering` is what the server says about such an answer. Ending it shows the page what was saved.
+async function startAfterReload({ client = 'chat', queued = [], leftAt = Date.now(), isAnswering = true, isStopSlow = false, messages, ...options } = {}) {
+    const isInteraction = client === 'interaction';
+    const server = {
+        isAnswering,
+        messages: messages ?? [{ id: 'u1', role: 'user', content: 'first' }],
+        load() {
+            if (isInteraction) {
+                chat.handlers.LoadInteraction({ itemId: SESSION, messages: server.messages });
+            } else {
+                chat.handlers.LoadSession({ sessionId: SESSION, messages: server.messages });
+            }
+        },
+        async end(message, isTold = true) {
+            server.isAnswering = false;
+
+            if (message) {
+                server.messages = server.messages.concat(message);
+            }
+
+            if (isTold && isInteraction) {
+                chat.handlers.AnswerEnded(SESSION);
+            } else if (isTold) {
+                chat.handlers.LoadSession({ sessionId: SESSION, messages: server.messages, hasEarlierMessages: false });
+            }
+
+            await settle();
+        },
+    };
+    let chat = null;
+
+    chat = await startChat({
+        client,
+        stored: queued.map(card => ({ ...(typeof card === 'string' ? { text: card } : card), ...(leftAt ? { leftAt } : {}) })),
+        hub: {
+            WatchAnswer: () => server.isAnswering,
+            StopAnswer: () => { server.isStopAsked = true; },
+            LoadSession: () => server.load(),
+            LoadInteraction: () => server.load(),
+        },
+        ...options,
+    });
+
+    server.load();
+    await settle();
+
+    return { chat, server };
+}
+
+const isWritingShown = chat => chat.app.messages.some(message => message.role === 'indicator');
+const isPausedShown = chat => !chat.container.hidden && !chat.container.querySelector('.ai-chat-queue-status').hidden;
+const answer = { id: 'a1', role: 'assistant', content: 'Answer one' };
+
+for (const client of ['chat', 'interaction']) {
+    test(`after a reload the page shows that the answer is being written, and sends the next message once it ended (${client})`, async () => {
+        const { chat, server } = await startAfterReload({ client, queued: ['second', 'third'] });
+
+        assert.ok(isWritingShown(chat));
+        assert.ok(!isPausedShown(chat));
+        assert.ok(!chat.button.disabled, 'the answer can be stopped');
+        assert.deepStrictEqual(chat.sent(), []);
+
+        // A message the user writes now waits too.
+        await chat.send('fourth');
+        assert.deepStrictEqual(chat.texts(), ['second', 'third', 'fourth']);
+
+        await server.end(answer);
+        assert.ok(chat.transcript().includes('assistant: Answer one'));
+        assert.deepStrictEqual(chat.sent(), ['second']);
+        assert.deepStrictEqual(chat.texts(), ['third', 'fourth']);
+    });
+
+    test(`Stop after a reload stops the answer, and the queue waits for the user (${client})`, async () => {
+        const { chat, server } = await startAfterReload({ client, queued: ['second'] });
+
+        await chat.stop();
+        assert.deepStrictEqual(chat.invoked('StopAnswer'), [['StopAnswer', SESSION]]);
+
+        await server.end({ ...answer, isStopped: true });
+        assert.ok(!isWritingShown(chat));
+        assert.ok(isPausedShown(chat));
+        assert.deepStrictEqual(chat.sent(), []);
+
+        await chat.sendNow(0);
+        assert.deepStrictEqual(chat.sent(), ['second']);
+    });
+
+    test(`Send now after a reload stops the answer, and sends that message once the answer is saved (${client})`, async () => {
+        const { chat, server } = await startAfterReload({ client, queued: ['second', 'third'] });
+
+        await chat.sendNow(1);
+        assert.strictEqual(chat.invoked('StopAnswer').length, 1);
+        assert.deepStrictEqual(chat.sent(), []);
+
+        await server.end({ ...answer, isStopped: true });
+        assert.deepStrictEqual(chat.sent(), ['third']);
+        assert.deepStrictEqual(chat.texts(), ['second']);
+
+        chat.runs[0].say?.('Answer three');
+        await (client === 'chat' ? chat.runs[0].finish() : chat.runs[0].complete());
+        assert.deepStrictEqual(chat.sent(), ['third', 'second'], 'the others go on after it');
+    });
+
+    test(`after a reload an answer that failed, or was cut off, pauses the queue (${client})`, async () => {
+        for (const ending of [null, { ...answer, isStopped: true }]) {
+            const { chat, server } = await startAfterReload({ client, queued: ['second'] });
+
+            await server.end(ending);
+            assert.ok(!isWritingShown(chat));
+            assert.ok(isPausedShown(chat));
+            assert.deepStrictEqual(chat.sent(), []);
+        }
+    });
+
+    test(`the page finds out by itself that the answer ended when it was not told (${client})`, async () => {
+        const { chat, server } = await startAfterReload({ client, queued: ['second'], speed: 200 });
+
+        assert.ok(chat.invoked('WatchAnswer').length >= 1);
+        await server.end(answer, false);
+        await wait(200);
+
+        assert.ok(chat.transcript().includes('assistant: Answer one'));
+        assert.deepStrictEqual(chat.sent(), ['second']);
+    });
+
+    test(`the queue goes on when the answer ended while the page loaded (${client})`, async () => {
+        const { chat } = await startAfterReload({ client, queued: ['second'], isAnswering: false, messages: [{ id: 'u1', role: 'user', content: 'first' }, answer] });
+
+        assert.deepStrictEqual(chat.sent(), ['second']);
+    });
+}
+
+test('after a reload the page keeps asking while the answer is written, which keeps it going', async () => {
+    const { chat } = await startAfterReload({ speed: 200 });
+
+    await wait(250);
+    assert.ok(chat.invoked('WatchAnswer').length >= 3);
+    assert.strictEqual(chat.app.messages.filter(message => message.role === 'indicator').length, 1);
+});
+
+test('a server that notices late that the page is gone is asked again', async () => {
+    const { chat, server } = await startAfterReload({ queued: ['second'], isAnswering: false, speed: 100 });
+
+    assert.ok(!isPausedShown(chat), 'it is not known yet whether the queue goes on');
+    server.isAnswering = true;
+    await wait(80);
+    assert.ok(isWritingShown(chat));
+
+    await server.end(answer);
+    assert.deepStrictEqual(chat.sent(), ['second']);
+});
+
+test('messages of a page that was left long ago, or was copied, wait for the user', async () => {
+    const messages = [{ id: 'u1', role: 'user', content: 'first' }, answer];
+
+    for (const leftAt of [Date.now() - 10 * 60000, 0]) {
+        const { chat } = await startAfterReload({ queued: ['second'], leftAt, isAnswering: false, messages });
+
+        assert.ok(isPausedShown(chat));
+        assert.deepStrictEqual(chat.sent(), []);
+        assert.deepStrictEqual(chat.stored(), ['second']);
+    }
+
+    // The tab it was copied from sends it.
+    const { chat, server } = await startAfterReload({ queued: ['second'], leftAt: 0 });
+
+    assert.ok(isWritingShown(chat));
+    await server.end(answer);
+    assert.deepStrictEqual(chat.sent(), []);
+    assert.ok(isPausedShown(chat));
+});
+
+test('a server without WatchAnswer leaves the messages for the user', async () => {
+    const { chat } = await startAfterReload({
+        queued: ['second'],
+        hub: { WatchAnswer: () => { throw new Error('Failed to invoke \'WatchAnswer\' due to an error on the server. HubException: Method does not exist.'); } },
+    });
+
+    assert.ok(isPausedShown(chat));
+    assert.deepStrictEqual(chat.sent(), []);
+});
+
+test('leaving the page says when, unless the queue waits for the user', async () => {
+    const chat = await startChat();
+    const storedCards = () => JSON.parse(chat.window.sessionStorage.getItem(STORAGE_KEY));
+
+    await chat.send('first');
+    await chat.send('second');
+    assert.strictEqual(storedCards()[0].leftAt, undefined);
+
+    chat.app.handlePageHide();
+    assert.ok(Date.now() - storedCards()[0].leftAt < 5000);
+
+    await chat.stop();
+    chat.app.handlePageHide();
+    assert.strictEqual(storedCards()[0].leftAt, undefined);
+});
+
+test('after a lost connection the queue goes on with the answer that went on without it', async () => {
+    let isAnswering = true;
+    const chat = await startChat({ hub: { WatchAnswer: () => isAnswering } });
+    const messages = [{ id: 'u1', role: 'user', content: 'first' }];
+
+    await chat.send('first');
+    await chat.send('second');
+    await chat.runs[0].fail();
+    assert.deepStrictEqual(chat.sent(), ['first']);
+
+    // The page connects again, and loads the session.
+    chat.handlers.LoadSession({ sessionId: SESSION, messages });
+    await settle();
+    assert.ok(isWritingShown(chat));
+
+    isAnswering = false;
+    chat.handlers.LoadSession({ sessionId: SESSION, messages: messages.concat(answer), hasEarlierMessages: false });
+    await settle();
+    assert.deepStrictEqual(chat.sent(), ['first', 'second']);
+});
+
+test('the end of an answer in another chat does not switch the page to that chat', async () => {
+    const chat = await startChat();
+
+    chat.handlers.LoadSession({ sessionId: 'session-2', messages: [], hasEarlierMessages: false });
+    await settle();
+    assert.strictEqual(chat.app.getSessionId(), SESSION);
+});
+
+test('an answer that ended while the page answers another message is shown after it', async () => {
+    const { chat, server } = await startAfterReload({ isAnswering: false });
+
+    await chat.send('second');
+    chat.runs[0].say('Answer two');
+    await server.end(answer);
+    assert.ok(!chat.transcript().includes('assistant: Answer one'));
+    assert.strictEqual(chat.invoked('LoadSession').length, 1);
+
+    await chat.runs[0].finish();
+    assert.strictEqual(chat.invoked('LoadSession').length, 2);
+    assert.ok(chat.transcript().includes('assistant: Answer one'));
+});
+
+for (const client of ['chat', 'interaction']) {
+    test(`the queue goes on when a page that said it goes away stays (${client})`, async () => {
+        const chat = await startChat({ client, speed: 200 });
+
+        await chat.send('first');
+        await chat.send('second');
+        chat.app.handleBeforeUnload();
+        await (client === 'chat' ? chat.runs[0].finish() : chat.runs[0].complete());
+        assert.deepStrictEqual(chat.sent(), ['first']);
+
+        await wait(200);
+        assert.deepStrictEqual(chat.sent(), ['first', 'second']);
+    });
+}
+
+test('the queue waits for the user when the message before it never reached the server', async () => {
+    // The user said the same before, and that was answered.
+    const messages = [{ id: 'u1', role: 'user', content: 'yes' }, answer];
+    const lost = { text: 'yes', afterId: answer.id };
+    const { chat } = await startAfterReload({ queued: [{ text: 'second', leftMessage: lost }], leftAt: Date.now() - 40000, isAnswering: false, messages });
+
+    assert.deepStrictEqual(chat.sent(), []);
+    assert.ok(isPausedShown(chat));
+
+    const saved = await startAfterReload({
+        queued: [{ text: 'second', leftMessage: lost }],
+        isAnswering: false,
+        messages: messages.concat({ id: 'u2', role: 'user', content: 'yes' }, { ...answer, id: 'a2' }),
+    });
+
+    assert.deepStrictEqual(saved.chat.sent(), ['second']);
+});
+
+test('a text the user sent before is found when only the newest messages are loaded', async () => {
+    const { chat } = await startAfterReload({
+        queued: [{ text: 'second', leftMessage: { text: 'yes', afterId: 'not-loaded' } }],
+        isAnswering: false,
+        messages: [{ id: 'u9', role: 'user', content: 'yes' }, { ...answer, id: 'a9' }],
+    });
+
+    assert.deepStrictEqual(chat.sent(), ['second']);
+});
+
+test('leaving the page remembers the message that is being answered', async () => {
+    const chat = await startChat();
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.app.handlePageHide();
+    assert.deepStrictEqual(JSON.parse(chat.window.sessionStorage.getItem(STORAGE_KEY))[0].leftMessage, { text: 'first' });
+});
+
+test('after an error of the server the queue says that it is paused', async () => {
+    const chat = await startChat();
+
+    await chat.send('first');
+    await chat.send('second');
+    await chat.runs[0].fail();
+    assert.ok(isPausedShown(chat));
+});
+
+test('a page that comes back from the memory of the browser reads its cards again', async () => {
+    const chat = await startChat();
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.app.handlePageHide();
+
+    // The page in between sent it.
+    chat.window.sessionStorage.removeItem(STORAGE_KEY);
+    chat.app.handlePageShow({ persisted: true });
+    assert.deepStrictEqual(chat.texts(), []);
+});
+
+test('a chat that is deleted in another tab is not asked about forever', async () => {
+    const { chat, server } = await startAfterReload({ speed: 200, queued: ['second'] });
+
+    server.load = () => { };
+    server.isAnswering = false;
+    await wait(300);
+
+    const asked = chat.calls.length;
+
+    assert.ok(!isWritingShown(chat));
+    assert.ok(isPausedShown(chat));
+    await wait(200);
+    assert.strictEqual(chat.calls.length, asked);
+});
+
+test('an answer saved right after the messages were loaded is no failure', async () => {
+    const { chat, server } = await startAfterReload({ queued: ['second'] });
+
+    // These messages were read before the answer was saved, and the question comes after it.
+    server.isAnswering = false;
+    chat.handlers.LoadSession({ sessionId: SESSION, messages: server.messages });
+    server.messages = server.messages.concat(answer);
+    await settle();
+    await settle();
+    assert.deepStrictEqual(chat.sent(), ['second']);
+});
+
+test('a second answer that went on is loaded too', async () => {
+    const { chat, server } = await startAfterReload({ speed: 200, queued: ['second'] });
+    const reads = () => chat.calls.filter(call => (call.name ?? call[0]) === 'LoadSession').length;
+    const load = server.load;
+
+    // The first one ended without notice, and the next one is found once the messages were loaded.
+    server.isAnswering = false;
+    server.load = (...args) => {
+        server.isAnswering = true;
+        load(...args);
+    };
+    await wait(120);
+    server.load = load;
+
+    const before = reads();
+
+    server.messages = server.messages.concat(answer);
+    server.isAnswering = false;
+    await wait(200);
+    assert.ok(reads() > before);
+    assert.deepStrictEqual(chat.sent(), ['second']);
+});
+
+test('a closed widget loads the answer before it decides that it failed', async () => {
+    let isAnswering = true;
+    const pages = [{ sessionId: SESSION, hasEarlierMessages: false, messages: [{ id: 'u1', role: 'user', content: 'first' }, answer] }];
+    const chat = await startChat({
+        stored: [{ text: 'second', leftAt: Date.now() }],
+        config: { messageCount: 20 },
+        hub: { WatchAnswer: () => isAnswering, JoinSession: () => true, LoadRecentMessages: () => (isAnswering ? null : pages[0]) },
+    });
+
+    chat.app.isHistoryLoaded = false;
+    await chat.app.joinSession(SESSION);
+    await settle();
+    assert.deepStrictEqual(chat.sent(), []);
+
+    isAnswering = false;
+    await chat.app.joinSession(SESSION);
+    await settle();
+    await settle();
+    assert.deepStrictEqual(chat.sent(), ['second']);
+});
+
+test('Chat Interactions keeps a title the user changed while the answer went on', async () => {
+    const { chat } = await startAfterReload({ client: 'interaction' });
+    const title = chat.document.createElement('input');
+
+    title.name = 'Title';
+    title.value = 'New title';
+    chat.document.body.append(title);
+    chat.app.settingsDirty = true;
+    chat.handlers.LoadInteraction({ itemId: SESSION, title: 'Old title', messages: [] });
+    assert.strictEqual(title.value, 'New title');
+});
+
+test('Chat Interactions saves its settings once the answer that goes on has ended', async () => {
+    const { chat, server } = await startAfterReload({ client: 'interaction' });
+
+    // They are saved 850 ms after the last change.
+    chat.app.settingsDirty = true;
+    chat.app.debouncedSaveSettings();
+    await wait(900);
+    assert.strictEqual(chat.invoked('SaveSettings').length, 0);
+
+    await server.end(answer);
+    await wait(900);
+    assert.strictEqual(chat.invoked('SaveSettings').length, 1);
+});
+
+function wait(delay) {
+    return new Promise(resolve => setTimeout(resolve, delay));
+}
