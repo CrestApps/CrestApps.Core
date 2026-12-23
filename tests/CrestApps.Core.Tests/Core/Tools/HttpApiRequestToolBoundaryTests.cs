@@ -140,6 +140,9 @@ public sealed class HttpApiRequestToolBoundaryTests
     [InlineData("https://api.example.com/api", "%252e%252e%252fadmin")]
     [InlineData("https://api.example.com/api", "..;/admin")]
     [InlineData("https://api.example.com/api", "..%3bv=1/admin")]
+    [InlineData("https://api.example.com/api", ";x/..;/admin")]
+    [InlineData("https://api.example.com/api", "%3bx/..%3b/admin")]
+    [InlineData("https://api.example.com/api", "orders/..;/..;/admin")]
     [InlineData("https://api.example.com/api/orders.json", "../users.json")]
     public async Task APathThatLeavesTheBaseUrl_IsRefused(string baseUrl, string path)
     {
@@ -208,8 +211,15 @@ public sealed class HttpApiRequestToolBoundaryTests
     [Theory]
     [InlineData("..", false)]
     [InlineData(".", false)]
-    [InlineData("../7", true)]
+    [InlineData("../7", false)]
+    [InlineData("../../admin", false)]
+    [InlineData("..\\7", false)]
+    [InlineData("7/../8", false)]
+    [InlineData("..;v=1", false)]
+    [InlineData("%2e%2e", false)]
     [InlineData("7..", true)]
+    [InlineData("7/8", true)]
+    [InlineData("100% a..b", true)]
     public async Task AParameterInThePathTemplate_CannotBeADotSegment(string value, bool sent)
     {
         var handler = new RecordingHandler();

@@ -15,8 +15,8 @@ public sealed class HttpApiRequestToolSettings
     /// <summary>
     /// Gets or sets an optional path appended to <see cref="BaseUrl"/>, which may contain
     /// <c>{parameterName}</c> tokens substituted from parameters bound to the path placement. Each
-    /// substituted value is escaped as a single path segment, and a value that is <c>.</c> or <c>..</c> is
-    /// refused, so a value can neither add segments nor traverse upwards.
+    /// substituted value is escaped as a single path segment, and a value that holds a <c>.</c> or <c>..</c>
+    /// segment is refused, so a value can neither add segments nor traverse upwards.
     /// </summary>
     public string PathTemplate { get; set; }
 

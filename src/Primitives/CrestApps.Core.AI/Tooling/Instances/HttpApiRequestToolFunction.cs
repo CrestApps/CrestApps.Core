@@ -345,8 +345,8 @@ public sealed class HttpApiRequestToolFunction : AIFunction
     /// <summary>
     /// Determines whether a request's path is the configured path or below it, segment by segment. <see cref="Uri"/> has
     /// already resolved the dot segments it knows. A server or a proxy on the way may resolve others, such as
-    /// <c>..%2f</c>, <c>%252e%252e</c> or <c>..;</c>, so the part below the configured path must not climb out of it
-    /// however often it is unescaped.
+    /// <c>..%2f</c>, <c>%252e%252e</c> or <c>..;</c>, and how far one climbs depends on what it does with empty segments
+    /// and path parameters, so the part below the configured path must not hold any.
     /// </summary>
     /// <param name="configuredPath">The path the administrator configured.</param>
     /// <param name="requestPath">The path of the request.</param>
@@ -360,53 +360,35 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             return false;
         }
 
-        var relativePath = requestPath[root.Length..];
+        return CountDotSegments(requestPath[root.Length..]) == 0;
+    }
+
+    /// <summary>
+    /// Counts the <c>.</c> and <c>..</c> segments of a path once it is fully unescaped, as the servers and proxies on the
+    /// way may read it. A path that is still escaped after <see cref="MaxPathEscapes"/> rounds has the largest count.
+    /// </summary>
+    /// <param name="path">The path, which may be followed by a query or a fragment.</param>
+    private static int CountDotSegments(string path)
+    {
+        var end = path.IndexOfAny(_pathEnds);
+        var current = end < 0 ? path : path[..end];
 
         for (var i = 0; i < MaxPathEscapes; i++)
         {
-            if (Climbs(relativePath))
+            var unescaped = Uri.UnescapeDataString(current);
+
+            if (string.Equals(unescaped, current, StringComparison.Ordinal))
             {
-                return false;
+                // Some servers drop what follows a semicolon before they resolve the segment.
+                return current
+                    .Split(_pathSeparators)
+                    .Count(segment => segment.Split(';')[0] is "." or "..");
             }
 
-            var unescaped = Uri.UnescapeDataString(relativePath);
-
-            if (string.Equals(unescaped, relativePath, StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            relativePath = unescaped;
+            current = unescaped;
         }
 
-        return false;
-    }
-
-    private static bool Climbs(string relativePath)
-    {
-        var depth = 0;
-
-        foreach (var segment in relativePath.Split(_pathSeparators, StringSplitOptions.RemoveEmptyEntries))
-        {
-            // Some servers drop what follows a semicolon before they resolve the segment.
-            switch (segment.Split(';')[0])
-            {
-                case "..":
-                    if (--depth < 0)
-                    {
-                        return true;
-                    }
-
-                    break;
-                case ".":
-                    break;
-                default:
-                    depth++;
-                    break;
-            }
-        }
-
-        return false;
+        return int.MaxValue;
     }
 
     private HttpMethod ResolveMethod()
@@ -939,8 +921,8 @@ public sealed class HttpApiRequestToolFunction : AIFunction
                 continue;
             }
 
-            // Escaping the value as a single data segment stops it adding path segments. A value that is a dot
-            // segment itself has nothing to escape, so it is refused below.
+            // Escaping the value as a single data segment stops it adding path segments on a server that keeps the
+            // escapes. One that unescapes them first would still climb, so a dot segment in a value is refused below.
             result = result.Replace(
                 "{" + resolved.Binding.Name + "}",
                 Uri.EscapeDataString(resolved.StringValue ?? string.Empty),
@@ -954,19 +936,10 @@ public sealed class HttpApiRequestToolFunction : AIFunction
 
         if (CountDotSegments(result) > CountDotSegments(template))
         {
-            throw new InvalidOperationException("The value of a path parameter cannot be '.' or '..'.");
+            throw new InvalidOperationException("The value of a path parameter cannot contain a '.' or '..' segment.");
         }
 
         return result;
-    }
-
-    private static int CountDotSegments(string path)
-    {
-        var end = path.IndexOfAny(_pathEnds);
-
-        return (end < 0 ? path : path[..end])
-            .Split(_pathSeparators)
-            .Count(segment => Uri.UnescapeDataString(segment) is "." or "..");
     }
 
     private static void WriteBodyValue(JsonObject target, AIToolResolvedParameter resolved)
