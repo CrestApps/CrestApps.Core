@@ -1330,6 +1330,27 @@ test('Chat Interactions saves its settings once the answer that goes on has ende
     assert.strictEqual(chat.invoked('SaveSettings').length, 1);
 });
 
+// The sample's Chat Interactions view has a chat of its own, so it needs what the shared clients give the queue.
+for (const surface of [
+    'src/Resources/CrestApps.AI.Resources/Assets/js/ai-chat.js',
+    'src/Resources/CrestApps.AI.Resources/Assets/js/chat-interaction.js',
+    'src/Startup/CrestApps.Core.Mvc.Web/Areas/ChatInteractions/Views/ChatInteraction/Chat.cshtml',
+]) {
+    test(`${path.basename(surface)} follows an answer that goes on after its page was reloaded`, () => {
+        const source = fs.readFileSync(path.join(__dirname, '../../', surface), 'utf8');
+        const start = source.indexOf('CoreAIChatQueue.attach({');
+        const options = source.slice(start, source.indexOf('\n' + /^ */.exec(source.slice(source.lastIndexOf('\n', start) + 1))[0] + '});', start));
+
+        for (const name of ['watchAnswer', 'stopLeftAnswer', 'showLeftAnswer', 'getLastMessage', 'getMessages', 'reload']) {
+            assert.match(options, new RegExp(`\\b${name}:`), `${surface} does not give the queue ${name}`);
+        }
+
+        for (const call of [/\bonreconnected\(/, /\bloaded\(\)/, /\breturned\(\)/, /\bleave\(\)/, /\bhasLeftAnswer\(\)/]) {
+            assert.match(source, call, `${surface} does not use ${call}`);
+        }
+    });
+}
+
 function wait(delay) {
     return new Promise(resolve => setTimeout(resolve, delay));
 }

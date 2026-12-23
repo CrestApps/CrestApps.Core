@@ -3806,7 +3806,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
         HashSet<string> contentItemIds,
         ChatResponseHandlerContext handlerContext)
     {
-        if (_turnRun is null || !await _turnRun.WasStoppedAsync())
+        if (_turnRun?.WasStopped != true)
         {
             return;
         }

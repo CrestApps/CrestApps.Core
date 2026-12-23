@@ -3606,11 +3606,10 @@
 					}
 					this.clearCopiedMessageState();
 					this.stopAudio(false);
-					if (this.stream) {
-						this.stream.dispose();
-						this.stream = null;
-					}
-					if (this.connection) this.connection.stop();
+					this.isNavigatingAway = true;
+					this.messageQueue = null;
+					this.stream = null;
+					this.connection?.stop();
 					if (widgetBehavior && typeof widgetBehavior.onBeforeUnmount === "function") widgetBehavior.onBeforeUnmount(this, config);
 				},
 				template: config.messageTemplate

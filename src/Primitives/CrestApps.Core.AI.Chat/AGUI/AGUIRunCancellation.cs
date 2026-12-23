@@ -7,12 +7,6 @@ namespace CrestApps.Core.AI.Chat.AGUI;
 /// </summary>
 internal sealed class AGUIRunCancellation : IDisposable
 {
-    /// <summary>
-    /// How long to wait, after the stream was cancelled, for the connection to report that it dropped. SignalR cancels
-    /// both, in no fixed order.
-    /// </summary>
-    public static readonly TimeSpan DisconnectGrace = TimeSpan.FromMilliseconds(250);
-
     // How long a run goes on, at least, after a page last asked about it. A page asks every ten seconds, or about once a
     // minute when its tab is in the background.
     private static readonly TimeSpan _watchedRunTimeout = TimeSpan.FromSeconds(90);
@@ -47,7 +41,7 @@ internal sealed class AGUIRunCancellation : IDisposable
         Token = _source.Token;
         _disconnectedRunTimeout = disconnectedRunTimeout;
         _connectionAborted = connectionAborted;
-        _registration = streamToken.Register(() => _ = OnStreamCancelledAsync());
+        _registration = streamToken.Register(OnStreamCancelled);
     }
 
     /// <summary>
@@ -61,7 +55,7 @@ internal sealed class AGUIRunCancellation : IDisposable
     public bool ConnectionLost => _connectionAborted.IsCancellationRequested;
 
     /// <summary>
-    /// Ends the run at once, for a user who stops it from the page that took over.
+    /// Ends the run at once, for a user who stops it.
     /// </summary>
     public void Stop()
     {
@@ -98,34 +92,17 @@ internal sealed class AGUIRunCancellation : IDisposable
         _source.Dispose();
     }
 
-    private async Task OnStreamCancelledAsync()
+    private void OnStreamCancelled()
     {
-        try
-        {
-            if (!ConnectionLost)
-            {
-                await Task.Delay(DisconnectGrace, _connectionAborted);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // The connection dropped while waiting.
-        }
-
+        // SignalR links the token of a stream to the one of its connection, so a connection that dropped is known here
+        // already. A user who stops the answer and reloads the page right after it has still stopped it.
         if (ConnectionLost && _disconnectedRunTimeout > TimeSpan.Zero)
         {
             EndAfter(_disconnectedRunTimeout);
-
-            return;
         }
-
-        try
+        else
         {
-            _source.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // The run ended already.
+            Stop();
         }
     }
 

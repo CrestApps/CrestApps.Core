@@ -27,12 +27,12 @@ internal sealed class ChatTurnRun : IDisposable
     private readonly CancellationToken _connectionAborted;
     private readonly AGUIRunCancellation _cancellation;
     private readonly CancellationTokenRegistration _registration;
-    private readonly TaskCompletionSource<bool> _stopDecision = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private string _conversationId;
     private volatile TurnSteering _steering;
     private volatile bool _isAnswerOver;
+    private volatile bool _isStreamStopped;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatTurnRun"/> class.
@@ -56,7 +56,7 @@ internal sealed class ChatTurnRun : IDisposable
         _connectionAborted = connectionAborted;
         _cancellation = cancellation;
         SetConversation(conversationId);
-        _registration = streamToken.Register(() => _ = DecideWhetherStoppedAsync());
+        _registration = streamToken.Register(() => _isStreamStopped = IsStopping);
     }
 
     /// <summary>
@@ -64,6 +64,12 @@ internal sealed class ChatTurnRun : IDisposable
     /// arrives.
     /// </summary>
     private bool IsStopping => _streamToken.IsCancellationRequested && !_connectionAborted.IsCancellationRequested;
+
+    /// <summary>
+    /// Gets a value indicating whether the turn was stopped, so what it had is to be saved: by the user, or because its
+    /// page was gone for too long. For a turn that ends with its connection, a dropped connection is no stop.
+    /// </summary>
+    public bool WasStopped => _cancellation?.Token.IsCancellationRequested ?? (_isStreamStopped || IsStopping);
 
     /// <summary>
     /// Gets a value indicating whether the turn goes on although its connection dropped.
@@ -85,7 +91,7 @@ internal sealed class ChatTurnRun : IDisposable
     {
         foreach (var run in GetRuns(conversationId).TakeWhile(run => run != next))
         {
-            if (!run.IsStopping && !run.HasLostPage)
+            if (!run.WasStopped && !run.HasLostPage)
             {
                 continue;
             }
@@ -240,25 +246,6 @@ internal sealed class ChatTurnRun : IDisposable
     }
 
     /// <summary>
-    /// Checks whether the turn was stopped, so what it had is to be saved: by the user, or because its page was gone for
-    /// too long. For a turn that ends with its connection, a dropped connection is no stop. It cancels the stream too, so
-    /// this waits a moment for the connection to report that it dropped.
-    /// </summary>
-    /// <returns><see langword="true"/> when the turn was stopped; <see langword="false"/> when it was not cancelled, or
-    /// ended with its connection.</returns>
-    public Task<bool> WasStoppedAsync()
-    {
-        if (_cancellation is not null)
-        {
-            return Task.FromResult(_cancellation.Token.IsCancellationRequested);
-        }
-
-        return _streamToken.IsCancellationRequested
-            ? _stopDecision.Task
-            : Task.FromResult(false);
-    }
-
-    /// <summary>
     /// Ends the turn, and lets the turns that wait for it go on.
     /// </summary>
     public void Dispose()
@@ -270,7 +257,6 @@ internal sealed class ChatTurnRun : IDisposable
             Remove();
         }
 
-        _stopDecision.TrySetResult(false);
         _completion.TrySetResult();
     }
 
@@ -311,15 +297,5 @@ internal sealed class ChatTurnRun : IDisposable
         }
 
         _conversationId = null;
-    }
-
-    private async Task DecideWhetherStoppedAsync()
-    {
-        if (!_connectionAborted.IsCancellationRequested)
-        {
-            await Task.Delay(AGUIRunCancellation.DisconnectGrace, _connectionAborted).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-
-        _stopDecision.TrySetResult(!_connectionAborted.IsCancellationRequested);
     }
 }

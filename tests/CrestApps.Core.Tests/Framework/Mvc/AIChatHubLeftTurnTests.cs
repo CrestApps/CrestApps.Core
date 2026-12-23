@@ -418,7 +418,7 @@ public sealed class AIChatHubLeftTurnTests
 
         public void Leave()
         {
-            // SignalR cancels both, in no fixed order.
+            // SignalR links the stream to its connection, so the connection is known to be gone first.
             Connection.Cancel();
             _stream.Cancel();
         }

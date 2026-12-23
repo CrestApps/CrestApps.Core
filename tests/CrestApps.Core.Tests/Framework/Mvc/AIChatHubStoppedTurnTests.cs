@@ -281,11 +281,9 @@ public sealed class AIChatHubStoppedTurnTests
         answer.Write("Hello");
         await WaitForTextAsync(events, "Hello");
 
-        stream.Cancel();
         connection.Cancel();
+        stream.Cancel();
 
-        // Longer than the time a stop takes to be told from a drop.
-        await Task.Delay(AGUIRunCancellation.DisconnectGrace * 2, TestToken);
         answer.Write(" there.");
         answer.Complete();
         await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
@@ -317,6 +315,49 @@ public sealed class AIChatHubStoppedTurnTests
     }
 
     [Fact]
+    public async Task RunAgent_WhenStoppedAndTheConnectionDropsRightAfter_IsStopped()
+    {
+        await using var host = new ChatTurnTestHost();
+        using var connection = new CancellationTokenSource();
+        using var stream = new CancellationTokenSource();
+
+        var events = host.Run("Hi", stream.Token, connection);
+        var answer = await host.NextAnswerAsync(TestToken);
+
+        answer.Write("Hello");
+        await WaitForTextAsync(events, "Hello");
+
+        // The user stops the answer and reloads the page.
+        stream.Cancel();
+        connection.Cancel();
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+
+        Assert.Equal("Hello", host.SavedPrompts[^1].Content);
+        Assert.True(host.SavedPrompts[^1].IsStopped);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenStoppedAndTheConnectionDropsRightAfter_SavesWhatItHadMarkedAsStopped()
+    {
+        await using var host = new ChatTurnTestHost();
+        using var connection = new CancellationTokenSource();
+        using var stream = new CancellationTokenSource();
+
+        var messages = host.CreateHub(connection).SendMessage(host.Profile.ItemId, "Hi", host.SessionId, sessionProfileId: null, stream.Token);
+        var answer = await host.NextAnswerAsync(TestToken);
+
+        answer.Write("Hello");
+        await messages.ReadAsync(TestToken);
+
+        stream.Cancel();
+        connection.Cancel();
+        await messages.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestToken);
+
+        Assert.Equal("Hello", host.SavedPrompts[^1].Content);
+        Assert.True(host.SavedPrompts[^1].IsStopped);
+    }
+
+    [Fact]
     public async Task SendMessage_WhenTheConnectionDrops_SavesNoAnswer()
     {
         await using var host = new ChatTurnTestHost();
@@ -329,9 +370,8 @@ public sealed class AIChatHubStoppedTurnTests
         answer.Write("Hello");
         await messages.ReadAsync(TestToken);
 
-        // SignalR cancels both, in no fixed order.
-        stream.Cancel();
         connection.Cancel();
+        stream.Cancel();
         await messages.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestToken);
 
         Assert.Equal([ChatRole.User], host.SavedPrompts.Select(prompt => prompt.Role));

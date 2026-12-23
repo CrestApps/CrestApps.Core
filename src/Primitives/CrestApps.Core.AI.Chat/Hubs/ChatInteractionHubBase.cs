@@ -2611,7 +2611,7 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
         Dictionary<string, AICompletionReference> references,
         HashSet<string> contentItemIds)
     {
-        if (_turnRun is null || !await _turnRun.WasStoppedAsync())
+        if (_turnRun?.WasStopped != true)
         {
             return;
         }

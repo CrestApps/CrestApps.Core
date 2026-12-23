@@ -3135,13 +3135,11 @@ window.chatInteractionManager = function () {
                 this.clearCopiedMessageState();
                 this.stopAudio(false);
 
-                if (this.stream) {
-                    this.stream.dispose();
-                    this.stream = null;
-                }
-                if (this.connection) {
-                    this.connection.stop();
-                }
+                // The answer is not cancelled: that is how the user stops it. It goes on on the server once the connection ends.
+                this.isNavigatingAway = true;
+                this.messageQueue = null;
+                this.stream = null;
+                this.connection?.stop();
             },
             template: config.messageTemplate
         }).mount(config.appElementSelector);
