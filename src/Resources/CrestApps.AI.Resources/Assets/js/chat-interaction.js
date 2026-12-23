@@ -734,11 +734,7 @@ window.chatInteractionManager = function () {
             return;
         }
 
-        // Nothing inside this element is the page's own markup from here on: it is the chat's output, so the auto-start
-        // never reads a chat configuration from it (see CoreAIChatSurface).
-        window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector));
-
-        const app = Vue.createApp({
+        const vueApp = Vue.createApp({
             data() {
                 return {
                     inputElement: null,
@@ -749,6 +745,7 @@ window.chatInteractionManager = function () {
                     isPlaceholderVisible: true,
                     isStreaming: false,
                     isNavigatingAway: false,
+                    hasEnded: false,
                     // An answer that ended whose page was gone, and that could not be shown yet.
                     hasMissedAnswer: false,
                     autoScroll: true,
@@ -2227,6 +2224,11 @@ window.chatInteractionManager = function () {
                     return isValid;
                 },
                 queueSettingsSave() {
+                    // The page's settings are those of the chat that took over.
+                    if (this.hasEnded) {
+                        return;
+                    }
+
                     if (!this.validateSettings()) {
                         this.clearPendingSettingsSave();
                         this.settingsDirty = false;
@@ -3105,6 +3107,11 @@ window.chatInteractionManager = function () {
             mounted() {
                 (async () => {
                     await this.startConnection();
+
+                    if (this.hasEnded) {
+                        return;
+                    }
+
                     this.initializeApp();
 
                     this.$nextTick(() => {
@@ -3120,7 +3127,10 @@ window.chatInteractionManager = function () {
                 window.addEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);
             },
             beforeUnmount() {
+                // The page that takes over goes on with the queue, and nothing here may send from it anymore.
                 this.messageQueue?.leave();
+                this.messageQueue?.setConversation('');
+                this.messageQueue = null;
                 clearTimeout(this.pageStaysTimer);
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);
                 window.removeEventListener('pagehide', this.handlePageHide);
@@ -3133,18 +3143,31 @@ window.chatInteractionManager = function () {
                 }
 
                 this.clearCopiedMessageState();
+                this.clearPendingSettingsSave();
+                this.settingsDirty = false;
                 this.stopAudio(false);
 
                 // The answer is not cancelled: that is how the user stops it. It goes on on the server once the connection ends.
+                this.hasEnded = true;
                 this.isNavigatingAway = true;
-                this.messageQueue = null;
                 this.stream = null;
+
+                if (this.realtimeController?.isActive()) {
+                    this.realtimeController.stop();
+                }
+
+                this.stopConversationMode();
+                this.stopRecording();
                 this.connection?.stop();
             },
             template: config.messageTemplate
-        }).mount(config.appElementSelector);
+        });
 
-        return app;
+        // Nothing inside this element is the page's own markup from here on: it is the chat's output, so the auto-start
+        // never reads a chat configuration from it (see CoreAIChatSurface).
+        window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector), () => vueApp.unmount());
+
+        return vueApp.mount(config.appElementSelector);
     };
 
     const autoInitializeSelector = '[data-chat-interaction-config]';

@@ -426,8 +426,7 @@
 				console.error("The sendButtonElementSelector is required.");
 				return;
 			}
-			window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector));
-			return Vue.createApp({
+			const vueApp = Vue.createApp({
 				data() {
 					return {
 						inputElement: null,
@@ -438,6 +437,7 @@
 						isPlaceholderVisible: true,
 						isStreaming: false,
 						isNavigatingAway: false,
+						hasEnded: false,
 						hasMissedAnswer: false,
 						autoScroll: true,
 						stream: null,
@@ -1425,6 +1425,7 @@
 						return isValid;
 					},
 					queueSettingsSave() {
+						if (this.hasEnded) return;
 						if (!this.validateSettings()) {
 							this.clearPendingSettingsSave();
 							this.settingsDirty = false;
@@ -1982,6 +1983,7 @@
 				mounted() {
 					(async () => {
 						await this.startConnection();
+						if (this.hasEnded) return;
 						this.initializeApp();
 						this.$nextTick(() => {
 							this.updateCopyButtons();
@@ -1996,6 +1998,8 @@
 				},
 				beforeUnmount() {
 					this.messageQueue?.leave();
+					this.messageQueue?.setConversation("");
+					this.messageQueue = null;
 					clearTimeout(this.pageStaysTimer);
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);
 					window.removeEventListener("pagehide", this.handlePageHide);
@@ -2006,14 +2010,21 @@
 						this.fontAwesomeObserver = null;
 					}
 					this.clearCopiedMessageState();
+					this.clearPendingSettingsSave();
+					this.settingsDirty = false;
 					this.stopAudio(false);
+					this.hasEnded = true;
 					this.isNavigatingAway = true;
-					this.messageQueue = null;
 					this.stream = null;
+					if (this.realtimeController?.isActive()) this.realtimeController.stop();
+					this.stopConversationMode();
+					this.stopRecording();
 					this.connection?.stop();
 				},
 				template: config.messageTemplate
-			}).mount(config.appElementSelector);
+			});
+			window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector), () => vueApp.unmount());
+			return vueApp.mount(config.appElementSelector);
 		};
 		const autoInitializeSelector = "[data-chat-interaction-config]";
 		function parseJsonAttribute(element, attributeName, description) {

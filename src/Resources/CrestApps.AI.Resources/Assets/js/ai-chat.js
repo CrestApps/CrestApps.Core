@@ -1363,6 +1363,7 @@ window.coreAIChatManager = function () {
                     isPlaceholderVisible: true,
                     isStreaming: false,
                     isNavigatingAway: false,
+                    hasEnded: false,
                     // An answer that ended whose page was gone, and that could not be shown yet.
                     hasMissedAnswer: false,
                     autoScroll: true,
@@ -3882,7 +3883,7 @@ window.coreAIChatManager = function () {
                 continueRunWhenPageStays(messageId, hasWaited) {
                     const last = this.messages[this.messages.length - 1];
 
-                    if (!last || last.id !== messageId) {
+                    if (this.hasEnded || !last || last.id !== messageId) {
                         return;
                     }
 
@@ -5538,6 +5539,11 @@ window.coreAIChatManager = function () {
             mounted() {
                 (async () => {
                     await this.startConnection();
+
+                    if (this.hasEnded) {
+                        return;
+                    }
+
                     const isInitialized = this.initializeApp();
                     if (isInitialized && hasWidgetConfig && widgetBehavior && typeof widgetBehavior.onMounted === 'function') {
                         widgetBehavior.onMounted(this, config);
@@ -5556,7 +5562,10 @@ window.coreAIChatManager = function () {
                 window.addEventListener('crestapps-ai-chat-stop-tts', this.handleExternalTtsStop);
             },
             beforeUnmount() {
+                // The page that takes over goes on with the queue, and nothing here may send from it anymore.
                 this.messageQueue?.leave();
+                this.messageQueue?.setConversation('');
+                this.messageQueue = null;
                 clearTimeout(this.pageStaysTimer);
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);
                 window.removeEventListener('pagehide', this.handlePageHide);
@@ -5577,9 +5586,16 @@ window.coreAIChatManager = function () {
                 this.stopAudio(false);
 
                 // The answer is not cancelled: that is how the user stops it. It goes on on the server once the connection ends.
+                this.hasEnded = true;
                 this.isNavigatingAway = true;
-                this.messageQueue = null;
                 this.stream = null;
+
+                if (this.realtimeController?.isActive()) {
+                    this.realtimeController.stop();
+                }
+
+                this.stopConversationMode();
+                this.stopRecording();
                 this.connection?.stop();
 
                 if (widgetBehavior && typeof widgetBehavior.onBeforeUnmount === 'function') {
@@ -5589,11 +5605,13 @@ window.coreAIChatManager = function () {
             template: config.messageTemplate
         };
 
+        const vueApp = Vue.createApp(appDefinition);
+
         // Nothing inside this element is the page's own markup from here on: it is the chat's output, so the auto-start
         // never reads a chat configuration from it (see CoreAIChatSurface).
-        window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector));
+        window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector), () => vueApp.unmount());
 
-        const app = Vue.createApp(appDefinition).mount(config.appElementSelector);
+        const app = vueApp.mount(config.appElementSelector);
 
         if (widgetBehavior && typeof widgetBehavior.attach === 'function') {
             widgetBehavior.attach(app, config);

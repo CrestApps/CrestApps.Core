@@ -1154,7 +1154,7 @@ The queue waits when the answer:
 
 Nothing is sent from the queue during a voice conversation.
 
-**After a reload.** The answer goes on on the server, and the page shows that it is being written. Stop and **Send now** work on it as before. The cards are kept in `sessionStorage`, and are sent once that answer is complete. They are paused instead when the queue was paused before the reload, when the answer failed or was cut off, when the message before them never reached the server, and when the page was left more than two minutes ago and the answer has ended. A copy of the tab gets the cards too, but only the tab they were written in sends them by itself. See [Runs whose page is gone](ag-ui.md#runs-whose-page-is-gone) for how long an answer goes on.
+**After a reload.** The answer goes on on the server, and the page shows that it is being written. The same goes for a page that changes in place, such as a Blazor page: the chat ends when its element leaves the page, and the next one goes on with the answer and the cards. Stop and **Send now** work on it as before. The cards are kept in `sessionStorage`, and are sent once that answer is complete. They are paused instead when the queue was paused before the reload, when the answer failed or was cut off, when the message before them never reached the server, and when the page was left more than two minutes ago and the answer has ended. A copy of the tab gets the cards too, but only the tab they were written in sends them by itself. See [Runs whose page is gone](ag-ui.md#runs-whose-page-is-gone) for how long an answer goes on.
 
 **Send now** on a card delivers that message at once, and the other cards keep their order:
 

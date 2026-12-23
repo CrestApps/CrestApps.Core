@@ -792,6 +792,7 @@
 						isPlaceholderVisible: true,
 						isStreaming: false,
 						isNavigatingAway: false,
+						hasEnded: false,
 						hasMissedAnswer: false,
 						autoScroll: true,
 						stream: null,
@@ -2497,7 +2498,7 @@
 					},
 					continueRunWhenPageStays(messageId, hasWaited) {
 						const last = this.messages[this.messages.length - 1];
-						if (!last || last.id !== messageId) return;
+						if (this.hasEnded || !last || last.id !== messageId) return;
 						if (this.isNavigatingAway && !hasWaited) {
 							setTimeout(() => this.continueRunWhenPageStays(messageId, true), PAGE_LOADS_WITHIN_MS);
 							return;
@@ -3577,6 +3578,7 @@
 				mounted() {
 					(async () => {
 						await this.startConnection();
+						if (this.hasEnded) return;
 						if (this.initializeApp() && hasWidgetConfig && widgetBehavior && typeof widgetBehavior.onMounted === "function") widgetBehavior.onMounted(this, config);
 						this.$nextTick(() => {
 							this.updateCopyButtons();
@@ -3591,6 +3593,8 @@
 				},
 				beforeUnmount() {
 					this.messageQueue?.leave();
+					this.messageQueue?.setConversation("");
+					this.messageQueue = null;
 					clearTimeout(this.pageStaysTimer);
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);
 					window.removeEventListener("pagehide", this.handlePageHide);
@@ -3606,16 +3610,20 @@
 					}
 					this.clearCopiedMessageState();
 					this.stopAudio(false);
+					this.hasEnded = true;
 					this.isNavigatingAway = true;
-					this.messageQueue = null;
 					this.stream = null;
+					if (this.realtimeController?.isActive()) this.realtimeController.stop();
+					this.stopConversationMode();
+					this.stopRecording();
 					this.connection?.stop();
 					if (widgetBehavior && typeof widgetBehavior.onBeforeUnmount === "function") widgetBehavior.onBeforeUnmount(this, config);
 				},
 				template: config.messageTemplate
 			};
-			window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector));
-			const app = Vue.createApp(appDefinition).mount(config.appElementSelector);
+			const vueApp = Vue.createApp(appDefinition);
+			window.CoreAIChatSurface.registerRoot(document.querySelector(config.appElementSelector), () => vueApp.unmount());
+			const app = vueApp.mount(config.appElementSelector);
 			if (widgetBehavior && typeof widgetBehavior.attach === "function") widgetBehavior.attach(app, config);
 			return app;
 		};

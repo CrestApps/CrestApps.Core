@@ -40,6 +40,7 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
     const wire = [];
     const handlers = {};
     let definition = null;
+    let app = null;
 
     const connection = {
         state: 'Connected',
@@ -48,6 +49,7 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
         onreconnected() { },
         onclose() { },
         start: async () => { },
+        stop: async () => { calls.push(['stop']); },
         send() { },
         invoke: async (name, ...parameters) => {
             calls.push([name, ...parameters]);
@@ -117,7 +119,7 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
         createApp(appDefinition) {
             definition = appDefinition;
 
-            return { mount: () => ({}) };
+            return { mount: () => ({}), unmount: () => definition.beforeUnmount.call(app) };
         },
     };
 
@@ -152,7 +154,7 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
         ...config,
     });
 
-    const app = Object.assign({ $el: window.document.body, $nextTick: callback => callback() }, definition.data());
+    app = Object.assign({ $el: window.document.body, $nextTick: callback => callback() }, definition.data());
 
     for (const [key, method] of Object.entries(definition.methods)) {
         app[key] = method.bind(app);
@@ -1328,6 +1330,55 @@ test('Chat Interactions saves its settings once the answer that goes on has ende
     await server.end(answer);
     await wait(900);
     assert.strictEqual(chat.invoked('SaveSettings').length, 1);
+});
+
+for (const client of ['chat', 'interaction']) {
+    test(`a chat ends when a page that changes in place takes it away (${client})`, async () => {
+        const chat = await startChat({ client, hub: { WatchAnswer: () => false } });
+
+        await chat.send('first');
+        await chat.send('second');
+        chat.document.getElementById('chat-container').remove();
+        await settle();
+
+        assert.strictEqual(chat.invoked('stop').length, 1);
+        assert.ok(!chat.runs[0].isStopped, 'the answer goes on on the server');
+
+        const [card] = JSON.parse(chat.window.sessionStorage.getItem(client === 'interaction' ? STORAGE_KEY.replace('session:', 'interaction:') : STORAGE_KEY));
+        assert.strictEqual(card.text, 'second');
+        assert.ok(card.leftAt, 'the page that takes over sends it once the answer ended');
+        assert.strictEqual(card.leftMessage.text, 'first');
+
+        // The connection that ends reports an error. The page that took over has the queue now.
+        await chat.runs[0].fail();
+        assert.deepStrictEqual(chat.sent(), ['first']);
+        assert.deepStrictEqual(chat.texts(), []);
+        assert.ok(!chat.transcript().some(text => text.includes('unavailable')));
+    });
+}
+
+test('a chat that ended does not save the settings of the chat that took over', async () => {
+    const chat = await startChat({ client: 'interaction' });
+
+    chat.app.queueSettingsSave();
+    chat.document.getElementById('chat-container').remove();
+    await settle();
+
+    chat.app.queueSettingsSave();
+    await wait(900);
+    assert.strictEqual(chat.invoked('SaveSettings').length, 0);
+});
+
+test('a chat that ended does not go on with a run that opened the next page', async () => {
+    const chat = await startChat({ marker: { sessionId: SESSION, depth: 1, at: Date.now() } });
+
+    chat.app.addMessage({ id: 'part-1', role: 'assistant', content: 'Opening the page.', continuesOnNextPage: true });
+    chat.document.getElementById('chat-container').remove();
+    await settle();
+
+    chat.app.continueRunWhenPageStays('part-1', true);
+    await settle();
+    assert.strictEqual(chat.runs.length, 0);
 });
 
 // The sample's Chat Interactions view has a chat of its own, so it needs what the shared clients give the queue.
