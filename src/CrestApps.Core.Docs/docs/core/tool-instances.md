@@ -461,6 +461,12 @@ Each instance captures:
 
 Credentials (`ApiKey`, `BearerToken`, `Password`, `ClientSecret`) are data-protected at rest with the `HttpApiRequestToolConstants.DataProtectionPurpose` purpose.
 
+Every request carries the instance's credential, so it goes to the address you configure and below it, and nowhere else:
+
+- A path the model gives must stay below `BaseUrl` and `PathTemplate`. A path that climbs out of them with `..`, however it is escaped, is refused before anything is sent. A parameter bound to the path template cannot be `.` or `..`.
+- Redirects are not followed, for the API or for the token endpoint, not even on the same server. The model gets the status and is told that the redirect was not followed, and the log names the server it pointed to. Configure the final address.
+- Cookies are not kept, because every instance shares the client. A primary handler you set for the `HttpApiRequestToolConstants.HttpClientName` client is kept, with its redirects and cookies turned off.
+
 The tool exposes only the open arguments you enable (`path`, `query`, `body`) and returns a JSON envelope:
 
 ```json

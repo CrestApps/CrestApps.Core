@@ -95,6 +95,7 @@ public sealed class McpServerOptions
 
     /// <summary>
     /// Gets or sets the names, URIs or catalog ids of the resources exposed when <see cref="ExposeAllResources"/> is off.
+    /// An entry that is the id of a catalog resource exposes that resource only.
     /// </summary>
     public IList<string> Resources { get; set; } = [];
 

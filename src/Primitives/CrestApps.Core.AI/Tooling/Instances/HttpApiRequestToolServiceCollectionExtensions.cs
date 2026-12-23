@@ -1,6 +1,9 @@
 using CrestApps.Core.Builders;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.Tooling.Instances;
 
@@ -13,7 +16,9 @@ public static class HttpApiRequestToolServiceCollectionExtensions
 {
     /// <summary>
     /// Registers the named <see cref="System.Net.Http.HttpClient"/> and the built-in HTTP API request
-    /// source on the tool instances builder so users can create configured instances from it.
+    /// source on the tool instances builder so users can create configured instances from it. The client's
+    /// requests carry each instance's credential, so it neither follows redirects nor keeps cookies, whatever
+    /// primary handler a host sets for it.
     /// </summary>
     /// <param name="builder">The tool instances builder.</param>
     /// <param name="configure">
@@ -28,6 +33,7 @@ public static class HttpApiRequestToolServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(builder);
 
         builder.Services.AddHttpClient(HttpApiRequestToolConstants.HttpClientName);
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<HttpClientFactoryOptions>, HttpApiRequestHttpClientOptionsSetup>());
 
         builder.AddSource<HttpApiRequestToolInstanceSource>(HttpApiRequestToolConstants.SourceName, entry =>
         {

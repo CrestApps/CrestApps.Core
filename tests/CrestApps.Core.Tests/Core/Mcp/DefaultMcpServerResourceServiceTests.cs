@@ -86,6 +86,37 @@ public sealed class DefaultMcpServerResourceServiceTests
         Assert.Equal(["resource://one", "resource://two", "resource://provider"], (await service.ListAsync()).Select(resource => resource.Uri));
     }
 
+    /// <summary>
+    /// Verifies that an id in the settings exposes the catalog resource that has it, and no other resource whose name or
+    /// URI was set to that id, wherever that one is registered.
+    /// </summary>
+    [Theory]
+    [InlineData("name", "chosen-id", "resource://other")]
+    [InlineData("name", "CHOSEN-ID", "resource://other")]
+    [InlineData("uri", "other", "resource://chosen-id")]
+    [InlineData("code", "chosen-id", "resource://other")]
+    public async Task AnIdInTheSettings_ExposesOnlyTheResourceThatHasIt(string kind, string name, string uri)
+    {
+        var chosenId = kind == "uri" ? "resource://chosen-id" : "chosen-id";
+        var chosen = CreateCatalogResource(chosenId, "resource://chosen");
+        chosen.Resource.Name = "Handbook";
+        var other = CreateCatalogResource("other-id", uri);
+        other.Resource.Name = name;
+
+        var service = CreateService(
+            kind == "code" ? [chosen] : [other, chosen],
+            kind == "code" ? [CreateServerResource(name, uri)] : [],
+            [],
+            McpExposureTestServices.Create(options => options.Resources = [chosenId], signedIn: true));
+
+        Assert.Equal(["resource://chosen"], (await service.ListAsync()).Select(resource => resource.Uri));
+
+        var refused = await Assert.ThrowsAsync<McpException>(async () =>
+            await service.ReadAsync(CreateReadRequest(uri), TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Resource '{uri}' not found.", refused.Message);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
