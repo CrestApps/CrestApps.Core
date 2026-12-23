@@ -3179,7 +3179,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
 
         // A message sent right after a Stop must find what the stopped answer had, so that turn saves first.
         // An answer whose page is gone goes on, and is waited for as well: it is part of what this message follows.
-        await ChatTurnRun.WaitForEarlierAsync(sessionId, _turnRun, cancellationToken);
+        await ChatTurnRun.WaitForEarlierAsync(sessionId, _turnRun, _timeProvider, cancellationToken);
 
         try
         {
@@ -3568,11 +3568,22 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             ChatLog.PromptsStagedBeforeCommit(Logger, chatSession.SessionId, prompts.Count);
         }
 
+        _turnRun?.CompleteAnswer();
+
         // The answer is saved before the session handlers run. They can call a model (data extraction, post-session
         // tasks), and the prompt query above flushed the answer in a transaction that must not stay open while they wait.
         await SaveChatSessionAsync(services, sessionManager, chatSession);
 
-        await sessionHandlers.InvokeAsync((h, ctx) => h.MessageCompletedAsync(ctx), context, Logger);
+        await sessionHandlers.InvokeAsync(
+            async (handler, completedContext) =>
+            {
+                await handler.MessageCompletedAsync(completedContext);
+
+                // What one handler wrote (the analytics) must not stay open either while the next one waits for a model.
+                await CommitChangesAsync(services);
+            },
+            context,
+            Logger);
         await OnMessageCompletedAsync(services, context);
 
         // What the handlers changed on the session is saved onto the stored session, which the commit above detached.
@@ -3955,7 +3966,7 @@ public class AIChatHubCore<TClient> : Hub<TClient>
             return null;
         }
 
-        await ChatTurnRun.WaitForEarlierAsync(turn.Request.ThreadId, _turnRun, cancellationToken);
+        await ChatTurnRun.WaitForEarlierAsync(turn.Request.ThreadId, _turnRun, _timeProvider, cancellationToken);
 
         var sessionManager = services.GetRequiredService<IAIChatSessionManager>();
         var profileManager = services.GetRequiredService<IAIProfileManager>();

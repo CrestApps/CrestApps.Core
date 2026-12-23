@@ -1156,7 +1156,7 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             // The page stops the answer that is being written before it clears the history. One that goes on without its
             // page is stopped here. What they had is saved first, or it would come back in the cleared history.
             ChatTurnRun.StopLeftAnswers(itemId);
-            await ChatTurnRun.WaitForEarlierAsync(itemId, next: null, CancellationToken.None);
+            await ChatTurnRun.WaitForEarlierAsync(itemId, next: null, _timeProvider, CancellationToken.None);
 
             var clearedPrompts = await promptStore.GetPromptsAsync(itemId);
 
@@ -2120,7 +2120,7 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
             // A message sent right after a Stop must find what the stopped answer had, so that turn saves first. An answer
             // whose page is gone goes on, and is waited for as well: it is part of what this message follows.
-            await ChatTurnRun.WaitForEarlierAsync(itemId, _turnRun, cancellationToken);
+            await ChatTurnRun.WaitForEarlierAsync(itemId, _turnRun, _timeProvider, cancellationToken);
 
             var interactionManager = services.GetRequiredService<ICatalogManager<ChatInteraction>>();
             var interaction = await interactionManager.FindByIdAsync(itemId, cancellationToken);

@@ -11,7 +11,8 @@ namespace CrestApps.Core.AI.Chat.Hubs;
 internal sealed class ChatTurnRun : IDisposable
 {
     // The longest a new turn waits for one that was cancelled. It covers the check of the stopped answer, which can call a
-    // guardrail model; after that the new turn goes on without what the stopped one had.
+    // guardrail model; after that the new turn goes on without what the stopped one had. A turn whose answer is complete
+    // is waited for longer: see CompleteAnswer.
     private static readonly TimeSpan _maxWaitForStopped = TimeSpan.FromSeconds(20);
 
     // How often a waiting turn keeps the one before it going. A run goes on for longer than that.
@@ -31,6 +32,7 @@ internal sealed class ChatTurnRun : IDisposable
 
     private string _conversationId;
     private volatile TurnSteering _steering;
+    private volatile bool _isAnswerComplete;
     private volatile bool _isAnswerOver;
     private volatile bool _isStreamStopped;
 
@@ -85,9 +87,10 @@ internal sealed class ChatTurnRun : IDisposable
     /// <param name="conversationId">The id of the session or interaction.</param>
     /// <param name="next">The turn that waits, or <see langword="null"/>. Only the turns before it are waited for, so two
     /// turns never wait for each other.</param>
+    /// <param name="timeProvider">The clock that limits the wait for a cancelled turn.</param>
     /// <param name="cancellationToken">The cancellation token of the caller.</param>
     /// <returns>A task that completes when the turns ended, or took too long to end once they were cancelled.</returns>
-    public static async Task WaitForEarlierAsync(string conversationId, ChatTurnRun next, CancellationToken cancellationToken)
+    public static async Task WaitForEarlierAsync(string conversationId, ChatTurnRun next, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
         foreach (var run in GetRuns(conversationId).TakeWhile(run => run != next))
         {
@@ -97,7 +100,8 @@ internal sealed class ChatTurnRun : IDisposable
             }
 
             using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            using var cancelled = (run._cancellation?.Token ?? run._streamToken).Register(() => giveUp.CancelAfter(_maxWaitForStopped));
+            await using var limit = timeProvider.CreateTimer(_ => giveUp.Cancel(), state: null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            using var cancelled = (run._cancellation?.Token ?? run._streamToken).Register(() => limit.Change(_maxWaitForStopped, Timeout.InfiniteTimeSpan));
 
             try
             {
@@ -114,7 +118,12 @@ internal sealed class ChatTurnRun : IDisposable
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                // The cancelled turn takes too long to end.
+                // The cancelled turn takes too long to end. With a complete answer it still changes the conversation, and what
+                // the next turn loaded before that would be saved over it.
+                if (run._isAnswerComplete)
+                {
+                    await run._completion.Task.WaitAsync(cancellationToken);
+                }
             }
         }
     }
@@ -234,6 +243,15 @@ internal sealed class ChatTurnRun : IDisposable
             runs.Add(this);
             _conversationId = conversationId;
         }
+    }
+
+    /// <summary>
+    /// Says that the answer is complete, and only the work that follows an answer is left, such as the data extraction. A
+    /// stop does not end that work, and it changes the conversation, so the next turn waits until it is done.
+    /// </summary>
+    public void CompleteAnswer()
+    {
+        _isAnswerComplete = true;
     }
 
     /// <summary>

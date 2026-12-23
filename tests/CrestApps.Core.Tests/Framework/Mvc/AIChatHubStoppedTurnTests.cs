@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Chat.AGUI;
 using CrestApps.Core.AI.Chat.Hubs;
+using CrestApps.Core.AI.Handlers;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.Tests.Support;
@@ -417,6 +419,106 @@ public sealed class AIChatHubStoppedTurnTests
     }
 
     [Fact]
+    public async Task RunAgent_StartedAfterAStopThatCameTooLate_WaitsUntilTheCompletedTurnHasSavedEverything()
+    {
+        var isExtracting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The answer is complete, and the data extraction takes longer than a stopped turn is waited for.
+        await using var host = new ChatTurnTestHost(services => services.AddSingleton<IAIChatSessionHandler>(new TestSessionHandler(async context =>
+        {
+            isExtracting.TrySetResult();
+            await release.Task;
+            context.ChatSession.ExtractedData["email"] = new ExtractedFieldState { Values = ["jo@example.com"] };
+        })))
+        {
+            TimeProvider = new FastTimeProvider(),
+        };
+        using var stop = new CancellationTokenSource();
+
+        var stoppedEvents = host.Run("I am jo@example.com. Order a leash.", stop.Token);
+        var completeAnswer = await host.NextAnswerAsync(TestToken);
+
+        completeAnswer.Write("Ordered.");
+        completeAnswer.Complete();
+        await isExtracting.Task.WaitAsync(TimeSpan.FromSeconds(10), TestToken);
+
+        stop.Cancel();
+        host.Run("Make it two.", TestToken);
+
+        var nextAnswerTask = host.NextAnswerAsync(TestToken);
+        await Task.Delay(TimeSpan.FromMilliseconds(500), TestToken);
+        Assert.False(nextAnswerTask.IsCompleted);
+
+        release.SetResult();
+
+        var nextAnswer = await nextAnswerTask;
+
+        Assert.Equal(["jo@example.com"], nextAnswer.Context.ChatSession.ExtractedData["email"].Values);
+        Assert.Equal(
+            ["I am jo@example.com. Order a leash.", "Ordered.", "Make it two."],
+            nextAnswer.History.Select(message => message.Text));
+        Assert.False(host.SavedPrompts[1].IsStopped);
+    }
+
+    [Fact]
+    public async Task RunAgent_StartedAfterAStop_DoesNotWaitForeverForTheCheckOfTheStoppedAnswer()
+    {
+        await using var host = new ChatTurnTestHost(services => services.AddSingleton(ChatTurnTestHost.CreateOutputFilter(async (_, _) =>
+        {
+            await Task.Delay(Timeout.Infinite, TestToken);
+
+            return PromptSecurityResult.Safe;
+        })))
+        {
+            TimeProvider = new FastTimeProvider(),
+        };
+        using var stop = new CancellationTokenSource();
+
+        var stoppedEvents = host.Run("Tell me about foxes.", stop.Token);
+        var stoppedAnswer = await host.NextAnswerAsync(TestToken);
+
+        stoppedAnswer.Write("Foxes are small");
+        await WaitForTextAsync(stoppedEvents, "Foxes are small");
+
+        stop.Cancel();
+        host.Run("Now about wolves.", TestToken);
+
+        var nextAnswer = await host.NextAnswerAsync(TestToken);
+
+        Assert.Equal(["Tell me about foxes.", "Now about wolves."], nextAnswer.History.Select(message => message.Text));
+    }
+
+    [Fact]
+    public async Task RunAgent_WhenASessionHandlerWrites_ReleasesTheStoreBeforeTheNextHandlerWaitsForAModel()
+    {
+        bool? holdsConnection = null;
+
+        await using var host = new ChatTurnTestHost(services => services
+            .AddScoped<IAIChatSessionHandler>(provider => new TestSessionHandler(context =>
+            {
+                provider.GetRequiredService<TestStoreSession>().Stage("The analytics of the session.");
+
+                return Task.CompletedTask;
+            }))
+            .AddScoped<IAIChatSessionHandler>(provider => new TestSessionHandler(context =>
+            {
+                holdsConnection = provider.GetRequiredService<TestStoreSession>().HoldsConnection;
+
+                return Task.CompletedTask;
+            })));
+
+        var events = host.Run("Hi", TestToken);
+        var answer = await host.NextAnswerAsync(TestToken);
+
+        answer.Write("Hello there.");
+        answer.Complete();
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+
+        Assert.False(holdsConnection);
+    }
+
+    [Fact]
     public async Task RunAgent_WhileAnotherTurnGoesOn_DoesNotWaitForIt()
     {
         await using var host = new ChatTurnTestHost();
@@ -462,6 +564,48 @@ public sealed class AIChatHubStoppedTurnTests
 
         while (!isMatch(await events.ReadAsync(timeout.Token)))
         {
+        }
+    }
+
+    private sealed class TestSessionHandler(Func<ChatMessageCompletedContext, Task> onCompleted) : AIChatSessionHandlerBase
+    {
+        public override Task MessageCompletedAsync(ChatMessageCompletedContext context, CancellationToken cancellationToken = default)
+        {
+            return onCompleted(context);
+        }
+    }
+
+    /// <summary>
+    /// A clock whose timers are a thousand times as fast, so a limit of seconds is over after milliseconds.
+    /// </summary>
+    private sealed class FastTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        {
+            return new FastTimer(base.CreateTimer(callback, state, Shorten(dueTime), Shorten(period)));
+        }
+
+        private static TimeSpan Shorten(TimeSpan time)
+        {
+            return time == Timeout.InfiniteTimeSpan ? time : time / 1000;
+        }
+
+        private sealed class FastTimer(ITimer timer) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                return timer.Change(Shorten(dueTime), Shorten(period));
+            }
+
+            public void Dispose()
+            {
+                timer.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                return timer.DisposeAsync();
+            }
         }
     }
 }

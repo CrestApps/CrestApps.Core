@@ -109,6 +109,11 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
     public List<ChatMessageCompletedContext> CompletedTurns { get; } = [];
 
     /// <summary>
+    /// Gets or sets the clock of the hubs.
+    /// </summary>
+    public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// Gets or sets what streams an answer, instead of the parts the test writes.
     /// </summary>
     public Func<TestAnswer, IAsyncEnumerable<ChatResponseUpdate>> StreamAnswer { get; set; }
@@ -176,7 +181,7 @@ internal sealed class ChatTurnTestHost : IAsyncDisposable
 
         _scopes.Add(scope);
 
-        var hub = new ChatTurnTestHub(scope.ServiceProvider)
+        var hub = new ChatTurnTestHub(scope.ServiceProvider, TimeProvider)
         {
             Clients = clients.Object,
             Context = context.Object,
@@ -373,8 +378,8 @@ internal sealed class TestAnswer
 /// </summary>
 internal sealed class ChatTurnTestHub : AIChatHubCore<IAIChatHubClient>
 {
-    public ChatTurnTestHub(IServiceProvider services)
-        : base(services, TimeProvider.System, NullLogger.Instance)
+    public ChatTurnTestHub(IServiceProvider services, TimeProvider timeProvider)
+        : base(services, timeProvider, NullLogger.Instance)
     {
     }
 
