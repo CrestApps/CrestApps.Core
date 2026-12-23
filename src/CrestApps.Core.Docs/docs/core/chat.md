@@ -1166,7 +1166,7 @@ Nothing is sent from the queue during a voice conversation. The cards are kept i
 
 A message that was to join an answer is sent once, whatever happens. When the answer ends, asks for an approval or opens another page before its next step, the message is sent as the next turn, ahead of the other cards. When the user clicks Stop first, it goes back to the front of the queue. When the prompt security check or the rate limit refuses it, the answer goes on and the card shows why.
 
-**A stopped answer is kept.** What the AI had written when the user stopped it is checked like any other answer, saved with `IsStopped` set, and shown with "You stopped this answer." The model sees it, and the tool calls that were done, in the next turns. Nothing is saved when the answer had no text and no finished tool call yet, or when the check takes longer than 15 seconds. An answer whose connection dropped is not marked as stopped.
+**A stopped answer is kept.** What the AI had written when the user stopped it is checked like any other answer, saved with `IsStopped` set, and shown with "You stopped this answer." The model sees it, and the tool calls that were done, in the next turns. It is also told which calls were still running and may have run in part, so it checks before it makes one again. Nothing is saved when the answer had no text and no such tool call yet, or when the check takes longer than 15 seconds. An answer whose connection dropped is not marked as stopped.
 
 #### What a host does
 

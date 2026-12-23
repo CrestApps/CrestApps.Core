@@ -14,8 +14,13 @@ internal static class StoppedAnswer
     public static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// The result the model gets for a call that was running when the user stopped the answer.
+    /// </summary>
+    public const string InterruptedResult = "The user stopped the answer before this call returned. It may have run in part: check what it did before you make it again.";
+
+    /// <summary>
     /// Creates the tool activity of a stopped answer: the calls that have a result as they are, and the others marked as
-    /// stopped, so none is left waiting and the turn cannot be resumed.
+    /// stopped, so none is left waiting and the turn cannot be resumed. A call that may have run says so in its result.
     /// </summary>
     /// <param name="toolCalls">The tool calls of the turn, or <see langword="null"/>.</param>
     /// <returns>The tool activity, or <see langword="null"/> when the turn made no tool call.</returns>
@@ -34,9 +39,17 @@ internal static class StoppedAnswer
 
         foreach (var toolCall in activity.ToolCalls)
         {
-            if (toolCall.Status is not (ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected))
+            if (toolCall.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected)
             {
-                toolCall.Status = ChatTurnToolCallStatus.Stopped;
+                continue;
+            }
+
+            toolCall.Status = ChatTurnToolCallStatus.Stopped;
+
+            // A call that waited for a person, or for another call of its round that did, never ran.
+            if (toolCall.ApprovalRequestId is null && !toolCall.NeedsNoApproval)
+            {
+                toolCall.Result = InterruptedResult;
             }
         }
 
@@ -44,7 +57,7 @@ internal static class StoppedAnswer
     }
 
     /// <summary>
-    /// Checks whether a stopped answer has anything the next turn should know: text, or a call that ran.
+    /// Checks whether a stopped answer has anything the next turn should know: text, or a call that ran or may have.
     /// </summary>
     /// <param name="text">The text that streamed.</param>
     /// <param name="toolActivity">The tool activity, or <see langword="null"/>.</param>
@@ -52,6 +65,8 @@ internal static class StoppedAnswer
     public static bool IsWorthSaving(string text, ChatTurnToolActivity toolActivity)
     {
         return !string.IsNullOrEmpty(text) ||
-            toolActivity?.ToolCalls.Any(toolCall => toolCall.Status == ChatTurnToolCallStatus.Completed) == true;
+            toolActivity?.ToolCalls.Any(toolCall =>
+                toolCall.Status == ChatTurnToolCallStatus.Completed ||
+                (toolCall.Status == ChatTurnToolCallStatus.Stopped && toolCall.Result is not null)) == true;
     }
 }

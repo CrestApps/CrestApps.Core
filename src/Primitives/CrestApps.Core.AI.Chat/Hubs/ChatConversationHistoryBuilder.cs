@@ -263,8 +263,9 @@ internal static partial class ChatConversationHistoryBuilder
             return;
         }
 
+        // A stopped call has a result when it may have run.
         var completed = calls
-            .Where(call => call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected &&
+            .Where(call => call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected or ChatTurnToolCallStatus.Stopped &&
                 call.Result is not null &&
                 !string.IsNullOrEmpty(call.CallId))
             .ToList();

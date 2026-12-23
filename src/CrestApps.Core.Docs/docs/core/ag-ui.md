@@ -203,7 +203,7 @@ The chat UI does not use frontend tools: the page's tools reach the chat through
 
 While a run on the chat hub works through tool calls, the client can add a message of the user with `SteerRun(threadId, steerId, text)`. The model gets it at its next step, after the results of the tool calls it waits for. `crestapps.steer_applied` or `crestapps.steer_not_applied` says what became of it. The chat UI does this when the user clicks **Send now** on a queued message. See [Messages sent while the AI answers](chat.md#messages-sent-while-the-ai-answers) for the orchestrators that support it and what happens in the other cases. A run over HTTP (`MapAGUIChat`) takes no messages.
 
-When the user stops a run, the text so far is saved as the answer, with `IsStopped` set. Tool calls that were still running or waiting get the status `Stopped`.
+When the user stops a run, the text so far is saved as the answer, with `IsStopped` set. Tool calls that were still running or waiting get the status `Stopped`. The result of one that was running tells the model that it may have run in part.
 
 ## Runs that continue on the next page
 

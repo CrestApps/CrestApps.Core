@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Threading.Channels;
 using CrestApps.Core.AI.Chat.AGUI;
+using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.Tests.Support;
@@ -150,6 +151,9 @@ public sealed class AIChatHubStoppedTurnTests
         Assert.Equal(["c1", "c2"], activity.ToolCalls.Select(call => call.CallId));
         Assert.All(activity.ToolCalls, call => Assert.Equal(ChatTurnToolCallStatus.Stopped, call.Status));
 
+        // The call that waited for the person never ran.
+        Assert.Equal([StoppedAnswer.InterruptedResult, null], activity.ToolCalls.Select(call => call.Result));
+
         // The person answers the approval after all.
         var resumed = host.CreateHub().RunAgent(host.CreateInput(new
         {
@@ -159,6 +163,94 @@ public sealed class AIChatHubStoppedTurnTests
 
         var error = Assert.Single(resumedEvents, evt => GetEventType(evt) == "RUN_ERROR");
         Assert.Equal("There is nothing waiting for an answer in this chat.", error.GetProperty("message").GetString());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("I will send it.")]
+    public async Task RunAgent_WhenStoppedDuringAToolCall_TellsTheModelThatItMayHaveRun(string text)
+    {
+        await using var host = new ChatTurnTestHost();
+        using var stop = new CancellationTokenSource();
+
+        var events = host.Run("Send the email.", stop.Token);
+        var answer = await host.NextAnswerAsync(TestToken);
+
+        answer.Write(text);
+        answer.Write(ChatRole.Assistant, new FunctionCallContent("c1", "find_address"));
+        answer.Write(ChatRole.Tool, new FunctionResultContent("c1", "jo@example.com"));
+        answer.Write(ChatRole.Assistant, new FunctionCallContent("c2", "send_email"));
+        await WaitForAsync(events, evt => evt.GetRawText().Contains("c2", StringComparison.Ordinal));
+
+        stop.Cancel();
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+        Assert.True(host.SavedPrompts[^1].IsStopped);
+
+        var nextEvents = host.Run("Did you send it?", CancellationToken.None);
+        var next = await host.NextAnswerAsync(TestToken);
+
+        next.Write("Let me check.");
+        next.Complete();
+        await ChatTurnTestHost.ReadToEndAsync(nextEvents, TestToken);
+
+        Assert.Equal(
+            ["jo@example.com", StoppedAnswer.InterruptedResult],
+            next.History.SelectMany(message => message.Contents).OfType<FunctionResultContent>().Select(result => result.Result));
+        Assert.Equal(["c1", "c2"], next.History.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Select(call => call.CallId));
+    }
+
+    [Fact]
+    public async Task RunAgent_WhenStoppedDuringItsFirstToolCall_SavesTheCall()
+    {
+        await using var host = new ChatTurnTestHost();
+        using var stop = new CancellationTokenSource();
+
+        var events = host.Run("Send the email.", stop.Token);
+        var answer = await host.NextAnswerAsync(TestToken);
+
+        answer.Write(ChatRole.Assistant, new FunctionCallContent("c1", "send_email"));
+        await WaitForAsync(events, evt => evt.GetRawText().Contains("c1", StringComparison.Ordinal));
+
+        stop.Cancel();
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+
+        Assert.True(host.SavedPrompts[^1].IsStopped);
+        Assert.True(host.SavedPrompts[^1].TryGet<ChatTurnToolActivity>(out var activity));
+        Assert.Equal(StoppedAnswer.InterruptedResult, Assert.Single(activity.ToolCalls).Result);
+    }
+
+    [Fact]
+    public async Task RunAgent_WhenStoppedDuringAnApprovedCall_DoesNotAskForTheApprovalAgain()
+    {
+        await using var host = new ChatTurnTestHost();
+        using var stop = new CancellationTokenSource();
+        var approval = new { resume = new[] { new { interruptId = "a1", status = "resolved", payload = new { approved = true } } } };
+
+        var events = host.Run("Delete the order.", CancellationToken.None);
+        var answer = await host.NextAnswerAsync(TestToken);
+
+#pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
+        answer.Write(ChatRole.Assistant, new ToolApprovalRequestContent("a1", new FunctionCallContent("c1", "delete_order")));
+#pragma warning restore MEAI001
+        answer.Complete();
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+
+        var resumedEvents = host.CreateHub().RunAgent(host.CreateInput(approval), stop.Token);
+        var resumed = await host.NextAnswerAsync(TestToken);
+
+        // The tool-calling loop writes the approved call before it runs it.
+        resumed.Write(ChatRole.Assistant, new FunctionCallContent("c1", "delete_order"));
+        await WaitForAsync(resumedEvents, evt => evt.GetProperty("type").GetString() == "TOOL_CALL_START");
+
+        stop.Cancel();
+        await ChatTurnTestHost.ReadToEndAsync(resumedEvents, TestToken);
+
+        // Asking again could run it twice.
+        var again = await ChatTurnTestHost.ReadToEndAsync(host.CreateHub().RunAgent(host.CreateInput(approval), TestToken), TestToken);
+
+        Assert.Single(again, evt => GetEventType(evt) == "RUN_ERROR");
+        Assert.True(host.SavedPrompts[^1].TryGet<ChatTurnToolActivity>(out var activity));
+        Assert.Equal(StoppedAnswer.InterruptedResult, Assert.Single(activity.ToolCalls).Result);
     }
 
     [Fact]
