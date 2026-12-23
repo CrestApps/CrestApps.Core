@@ -464,6 +464,7 @@ Credentials (`ApiKey`, `BearerToken`, `Password`, `ClientSecret`) are data-prote
 Every request carries the instance's credential, so it goes to the address you configure and below it, and nowhere else:
 
 - A path the model gives must stay below `BaseUrl` and `PathTemplate`. A path that climbs out of them with `..`, however it is escaped, is refused before anything is sent. The value of a parameter bound to the path template cannot hold a `.` or `..` segment either: `../7` is refused, `7..` is not.
+- A query parameter you configure keeps its value. A query in the model's path counts as the free-form `query` argument, so it is refused when `AllowModelProvidedQuery` is off or a parameter is bound to `Query`. A parameter in the query of `BaseUrl` or `PathTemplate` cannot be given again by the model. The model's path goes before that query: `https://api.example.com/v1?tenant=1` with the path `orders` calls `/v1/orders?tenant=1`.
 - Redirects are not followed, for the API or for the token endpoint, not even on the same server. The model gets the status and is told that the redirect was not followed, and the log names the server it pointed to. Configure the final address.
 - Cookies are not kept, because every instance shares the client. A primary handler you set for the `HttpApiRequestToolConstants.HttpClientName` client is kept, with its redirects and cookies turned off.
 
