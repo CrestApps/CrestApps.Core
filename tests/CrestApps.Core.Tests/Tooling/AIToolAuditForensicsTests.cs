@@ -323,8 +323,11 @@ public sealed class AIToolAuditForensicsTests
         Assert.Equal(
             [("send_mail", AIToolApprovalDenial.Rejected), ("pay_invoice", AIToolApprovalDenial.NotAnswered)],
             denials.Select(denial => (denial.ToolName, denial.Reason)));
-        Assert.Equal(ChatTurnToolCallStatus.Rejected, activity.ToolCalls[3].Status);
-        Assert.Contains("c4", rejected);
+
+        // Nobody was asked about the refused call, so it failed: only what the person did not allow shows as denied.
+        Assert.Equal(ChatTurnToolCallStatus.Failed, activity.ToolCalls[3].Status);
+        Assert.Equal(["c2", "c3"], rejected.Order(StringComparer.Ordinal));
+
         var response = history.SelectMany(message => message.Contents).OfType<ToolApprovalResponseContent>().Single(answer => answer.ToolCall is FunctionCallContent { CallId: "c4" });
         Assert.False(response.Approved);
     }

@@ -2,6 +2,7 @@ using System.Text.Json;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.WebMcp;
 using CrestApps.Core.AI.WebMcp.Services;
 using Microsoft.Extensions.AI;
@@ -121,6 +122,26 @@ public sealed class WebMcpPageToolFunctionTests
         var result = await function.InvokeAsync(new AIFunctionArguments(), TestContext.Current.CancellationToken);
 
         Assert.Equal("The page tool failed: The page did not answer in time.", result);
+    }
+
+    [Theory]
+    [InlineData(WebMcpPageToolFunction.NavigateToolName)]
+    [InlineData(WebMcpPageToolFunction.SubmitFormToolName)]
+    [InlineData("page_set_form_field")]
+    public async Task InvokeAsync_ReportsAFailureOnlyWhenThePageToolFails(string toolName)
+    {
+        var failed = await InvokeAsync(CreatePageOpeningFunction(WebMcpPageToolResult.Failure("There is no such page."), toolName));
+        var worked = await InvokeAsync(CreatePageOpeningFunction(WebMcpPageToolResult.Success("Done."), toolName));
+
+        // The chat shows a call that reported a failure as failed, and does not take its page for one that opened.
+        Assert.True(failed.Failed);
+        Assert.Equal("The page tool failed: There is no such page.", failed.Result);
+        Assert.False(worked.Failed);
+
+        static ValueTask<AIToolInvocationOutcome> InvokeAsync(WebMcpPageToolFunction function)
+        {
+            return AIToolInvocation.InvokeWithOutcomeAsync(function, new AIFunctionArguments(), "webmcp", TestContext.Current.CancellationToken);
+        }
     }
 
     [Theory]

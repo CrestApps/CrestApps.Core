@@ -194,6 +194,12 @@ public sealed class DefaultOrchestrator : IOrchestrator
             {
                 yield return update;
             }
+
+            // An agent that continued has ended: the calls the person allowed that failed are shown as failed.
+            foreach (var failedCall in agentApprovals.TakeFailedCalls())
+            {
+                yield return failedCall;
+            }
         }
 
         if (agentApprovals is null)

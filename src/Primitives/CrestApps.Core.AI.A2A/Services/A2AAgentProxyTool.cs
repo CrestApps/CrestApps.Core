@@ -122,6 +122,8 @@ internal sealed class A2AAgentProxyTool : AIFunction, ICurrentAccessSubject
 
         if (!TryGetString(arguments, "message", out var message) || string.IsNullOrWhiteSpace(message))
         {
+            AIToolInvocation.ReportFailure();
+
             return "No message was provided to the agent.";
         }
 

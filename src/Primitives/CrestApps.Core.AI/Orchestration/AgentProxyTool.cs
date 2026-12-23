@@ -88,6 +88,8 @@ internal sealed class AgentProxyTool : AIFunction
 
         if (!arguments.TryGetFirstString("prompt", out var task) || string.IsNullOrWhiteSpace(task))
         {
+            AIToolInvocation.ReportFailure();
+
             return "No prompt was provided to the agent.";
         }
 
@@ -427,6 +429,12 @@ internal sealed class AgentProxyTool : AIFunction
         finally
         {
             invocationContext.AgentInvocationDepth--;
+
+            if (resumption is not null)
+            {
+                // The person sees the calls they allowed, so they are told which of them failed.
+                approvals.AddFailedCalls(resumption);
+            }
         }
     }
 

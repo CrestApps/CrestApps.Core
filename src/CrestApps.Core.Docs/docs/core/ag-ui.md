@@ -108,9 +108,9 @@ The chat shows a tick on a call that worked, and a warning icon with **Failed** 
 - the model asked for a tool this chat does not offer, or that does not exist
 - the tool threw an exception
 - the [access gate](tools.md#access-rules-who-may-call-a-tool) refused it
-- the tool said so with `AIToolInvocation.ReportFailure()`, as the MCP, A2A and agent tools do
+- the tool said so with `AIToolInvocation.ReportFailure()`, as the MCP, A2A, agent, page, HTTP API and image generation tools do
 
-Such a call is stored with `ChatTurnToolCallStatus.Failed`, and the `metadata` of its `TOOL_CALL_RESULT` event has `failed: true`. The text of a result is never read for it: a tool that answers "Nothing was changed" without reporting a failure keeps its tick. A call the person denied shows **Denied**.
+Such a call is stored with `ChatTurnToolCallStatus.Failed`, and the `metadata` of its `TOOL_CALL_RESULT` event has `failed: true`. The text of a result is never read for it: a tool that answers "Nothing was changed" without reporting a failure keeps its tick. A call the person denied shows **Denied**. A call they allowed that then failed shows **Failed** where they answered, also when an [agent](#tools-inside-an-agent) made the call.
 
 `ToolCallFailures.IsFailure(result)` tells whether a `FunctionResultContent` is the result of a failed call. The built-in clients mark these results. A completion client or orchestrator of your own does so when it calls `UseToolInvocation()` in place of `UseFunctionInvocation()`:
 

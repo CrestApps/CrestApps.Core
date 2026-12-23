@@ -648,6 +648,62 @@ test('the card of an agent stays where its own call asked, and a call that still
     assert.deepEqual(cards(), [['order: Allowed'], ['agent: Done'], ['other: Waiting for your answer']]);
 });
 
+test('a call of an agent that the user allowed and that then fails shows it where the user answered', () => {
+    const asked = { id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'agent', name: 'mailer', status: 'approved' }, askingCall('approved', { agentCallId: 'agent', agentName: 'mailer' })] };
+    const live = startChat();
+    const saved = startChat();
+    const run = { message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set() };
+
+    // The agent's answer comes first; the call that failed follows it.
+    live.app.addMessage(structuredClone(asked));
+    live.app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: 'agent', toolCallName: 'mailer', parentMessageId: 'm2' });
+    live.app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'agent', content: 'It did not work.' });
+    live.app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: 'order', toolCallName: 'store_place_order', parentMessageId: 'm2' });
+    live.app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'order', content: 'Error: Function failed.', metadata: { failed: true } });
+
+    saved.app.addMessage(structuredClone(asked));
+    saved.app.addMessage({ id: 'm2', role: 'assistant', content: '', toolCalls: [{ id: 'agent', name: 'mailer', status: 1, result: 'It did not work.' }, askingCall(6, { agentCallId: 'agent', agentName: 'mailer', result: 'Error: Function failed.' })] });
+
+    for (const { cards, html } of [live, saved]) {
+        assert.deepEqual(cards(), [['order: Failed'], ['agent: Done']]);
+        assert.ok(html(0).includes('Error: Function failed.'));
+    }
+});
+
+test('a failed call of an agent is not shown again when the user answers what the agent asks next', () => {
+    const asked = { id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'agent', name: 'mailer', status: 'approved' }, askingCall('approved', { agentCallId: 'agent', agentName: 'mailer' })] };
+    const { app, cards } = startChat();
+    const run = { message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set() };
+
+    app.addMessage(asked);
+    app.addMessage({
+        id: 'm2',
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+            { id: 'agent', name: 'mailer', status: 'awaitingApproval' },
+            askingCall('failed', { agentCallId: 'agent', agentName: 'mailer', result: 'Error: Function failed.' }),
+            askingCall('awaitingApproval', { id: 'order-2', interruptId: 'interrupt-2', agentCallId: 'agent', agentName: 'mailer' }),
+        ],
+    });
+    assert.deepEqual(cards(), [['order: Failed'], ['order-2: Waiting for your answer']]);
+
+    // The server sends the calls of the message again, with the answers.
+    app.handleAGUIEvent(run, {
+        type: 'CUSTOM',
+        name: 'crestapps.tool_calls_resolved',
+        value: {
+            messageId: 'm2',
+            toolCalls: [
+                { id: 'agent', name: 'mailer', status: 'approved' },
+                askingCall('failed', { agentCallId: 'agent', agentName: 'mailer', result: 'Error: Function failed.' }),
+                askingCall('approved', { id: 'order-2', interruptId: 'interrupt-2', agentCallId: 'agent', agentName: 'mailer' }),
+            ],
+        },
+    });
+    assert.deepEqual(cards(), [['order: Failed'], ['order-2: Allowed']]);
+});
+
 // 2. chat-interaction.js settings collectors.
 
 const settingsPage =

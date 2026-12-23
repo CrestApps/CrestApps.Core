@@ -1,4 +1,9 @@
+using CrestApps.Core.AI.A2A.Services;
+using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.AI.Tooling.Instances;
+using CrestApps.Core.AI.Tools;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -54,6 +59,35 @@ public sealed class ToolCallFailuresTests
         Assert.False(ToolCallFailures.IsFailure(new FunctionResultContent("c1", "Error: this is only text.")));
         Assert.True(ToolCallFailures.IsFailure(ToolCallFailures.Mark(new FunctionResultContent("c1", "Refused."))));
         Assert.True(ToolCallFailures.IsFailure(new FunctionResultContent("c1", "Error.") { Exception = new InvalidOperationException() }));
+    }
+
+    /// <summary>
+    /// Verifies the built-in tools that answer the model with an error of their own report the failure.
+    /// </summary>
+    /// <param name="toolName">The name of the tool.</param>
+    [Theory]
+    [InlineData("http_api")]
+    [InlineData("image")]
+    [InlineData("agent")]
+    [InlineData("remote_agent")]
+    public async Task BuiltInTools_ReportTheErrorsTheyAnswerWith(string toolName)
+    {
+        // Arrange
+        AIFunction tool = toolName switch
+        {
+            "http_api" => new HttpApiRequestToolFunction(toolName, "Calls an API.", new HttpApiRequestToolSettings()),
+            "image" => new GenerateImageTool(),
+            "agent" => new AgentProxyTool(toolName, "Answers."),
+            _ => new A2AAgentProxyTool(toolName, "Answers.", "https://agent.example", "connection", toolName),
+        };
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+
+        // Act: the call has no arguments, and the HTTP API tool has no address.
+        var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(tool, new AIFunctionArguments { Services = services }, "local", TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.True(outcome.Failed);
+        Assert.False(string.IsNullOrEmpty(outcome.Result?.ToString()));
     }
 
     private static string Refuse()

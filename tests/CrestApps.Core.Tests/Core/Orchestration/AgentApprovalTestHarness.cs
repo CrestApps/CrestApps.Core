@@ -503,6 +503,8 @@ internal sealed class AgentApprovalTestHarness : IDisposable
 
         public int CallCount => _callCount;
 
+        public bool Throws { get; set; }
+
         public override string Name => TheName;
 
         public override string Description => "Deletes an item.";
@@ -512,6 +514,11 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         protected override ValueTask<object> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _callCount);
+
+            if (Throws)
+            {
+                throw new InvalidOperationException("The item is locked.");
+            }
 
             arguments.TryGetValue("id", out var id);
 

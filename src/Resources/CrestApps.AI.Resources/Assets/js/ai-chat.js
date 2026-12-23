@@ -3551,6 +3551,8 @@ window.coreAIChatManager = function () {
 
                             if (message) {
                                 message.toolCalls = normalizeToolCalls(value.toolCalls);
+                                // A call answered in an earlier message still has its card there.
+                                this.joinAnsweredCalls(message);
                                 message.rawContent = message.rawContent ?? message.content ?? '';
                                 updateMessagePresentation(message, message.references);
                             }

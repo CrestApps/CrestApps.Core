@@ -198,6 +198,77 @@ public sealed class AgentToolApprovalTests
         Assert.IsType<RunFinishedSuccessOutcome>(Assert.IsType<RunFinishedEvent>(resumed.Events[^1]).Outcome);
     }
 
+    [Fact]
+    public async Task AnAllowedCallOfTheAgentThatFails_IsShownAsFailed_AndIsNotReplayedToTheAssistant()
+    {
+        using var harness = new AgentApprovalTestHarness();
+        harness.DeleteTool.Throws = true;
+
+        var paused = await RunFirstTurnAsync(harness);
+        var askedId = paused.Activity.ToolCalls[1].CallId;
+        var resumed = await ResumeAsync(harness, paused, approved: true);
+
+        // The call is shown again, under the id the person was asked about, with its result. The agent itself worked.
+        Assert.Equal(1, harness.DeleteTool.CallCount);
+        Assert.Equal(2, resumed.Activity.ToolCalls.Count);
+        Assert.Equal(ChatTurnToolCallStatus.Completed, resumed.Activity.ToolCalls.Single(call => call.CallId == AgentCallId).Status);
+
+        var failed = resumed.Activity.ToolCalls.Single(call => call.CallId == askedId);
+
+        Assert.Equal(ChatTurnToolCallStatus.Failed, failed.Status);
+        Assert.Equal(DeleteToolName, failed.Name);
+        Assert.Equal(AgentCallId, failed.AgentCallId);
+        Assert.Equal(AgentName, failed.AgentName);
+        Assert.NotEmpty(failed.Result);
+
+        var result = Assert.Single(resumed.Events.OfType<ToolCallResultEvent>(), evt => evt.ToolCallId == askedId);
+
+        Assert.True(result.Metadata.Value.GetProperty("failed").GetBoolean());
+
+        // The assistant's model made the call to the agent only, so a later turn replays that one alone.
+        var history = new List<ChatMessage>();
+
+        ChatConversationHistoryBuilder.AddToolCallMessages(history, resumed.Activity);
+
+        Assert.Equal([AgentCallId], history.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Select(call => call.CallId));
+    }
+
+    [Fact]
+    public async Task AnAllowedCallThatFails_IsShownAsFailedOnce_WhenTheAgentAsksAgain()
+    {
+        using var harness = new AgentApprovalTestHarness();
+        harness.Model.DeletesTwoItems = true;
+        harness.DeleteTool.Throws = true;
+
+        var paused = await RunFirstTurnAsync(harness);
+        var askedId = paused.Activity.ToolCalls[1].CallId;
+        var pausedAgain = await ResumeAsync(harness, paused, approved: true);
+
+        // The turn that pauses again shows the failure of the first call and asks about the second one.
+        var failed = pausedAgain.Activity.ToolCalls.Single(call => call.CallId == askedId);
+        var waiting = pausedAgain.Activity.ToolCalls.Single(call => call.AgentCallId == AgentCallId && call.CallId != askedId);
+
+        Assert.Equal(ChatTurnToolCallStatus.Failed, failed.Status);
+        Assert.Equal(ChatTurnToolCallStatus.AwaitingApproval, waiting.Status);
+        Assert.Single(pausedAgain.Events.OfType<ToolCallResultEvent>(), evt => evt.ToolCallId == askedId);
+        Assert.Single(pausedAgain.Writer.Interrupts);
+
+        harness.DeleteTool.Throws = false;
+
+        var finished = await ResumeAsync(harness, pausedAgain, approved: true, history: paused.History);
+
+        // The second call works, and the first one is neither run nor shown again.
+        Assert.Equal(2, harness.DeleteTool.CallCount);
+        Assert.Equal(ChatTurnToolCallStatus.Failed, failed.Status);
+        Assert.Equal(ChatTurnToolCallStatus.Approved, waiting.Status);
+        Assert.Equal(AgentCallId, Assert.Single(finished.Activity.ToolCalls).CallId);
+
+        // The assistant's model only ever sees its own call to the agent.
+        Assert.All(
+            harness.Model.AssistantRequests.SelectMany(messages => messages).SelectMany(message => message.Contents).OfType<FunctionCallContent>(),
+            call => Assert.Equal(AgentCallId, call.CallId));
+    }
+
     [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 0)]

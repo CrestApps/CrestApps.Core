@@ -528,7 +528,16 @@ public sealed class AGUIRunEventWriter
             ? ChatTurnToolCallStatus.AwaitingClient
             : ChatTurnToolCallStatus.Requested;
 
-        await StartToolCallAsync(call, messageId, status, approvalRequestId: null, cancellationToken);
+        var record = await StartToolCallAsync(call, messageId, status, approvalRequestId: null, cancellationToken);
+        var agentRun = GetAdditionalProperty<ChatTurnAgentRun>(call, AgentToolApprovalProperties.AgentRun);
+
+        if (agentRun is not null)
+        {
+            // A call an agent made, which the person allowed in an earlier message.
+            record.AgentCallId = agentRun.CallId;
+            record.AgentName = agentRun.AgentName;
+            record.AgentDisplayText = agentRun.AgentDisplayText;
+        }
     }
 
     private bool IsCallToClientTool(FunctionCallContent call)

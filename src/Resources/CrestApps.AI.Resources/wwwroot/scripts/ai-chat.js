@@ -2288,6 +2288,7 @@
 								for (const call of normalizeToolCalls(value.toolCalls)) if (call.status === "rejected") run.rejectedCallIds.add(call.id);
 								if (message) {
 									message.toolCalls = normalizeToolCalls(value.toolCalls);
+									this.joinAnsweredCalls(message);
 									message.rawContent = message.rawContent ?? message.content ?? "";
 									updateMessagePresentation(message, message.references);
 								}
