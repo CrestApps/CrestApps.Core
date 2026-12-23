@@ -3129,7 +3129,7 @@ window.chatInteractionManager = function () {
             beforeUnmount() {
                 // The page that takes over goes on with the queue, and nothing here may send from it anymore.
                 this.messageQueue?.leave();
-                this.messageQueue?.setConversation('');
+                this.messageQueue?.end();
                 this.messageQueue = null;
                 clearTimeout(this.pageStaysTimer);
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);

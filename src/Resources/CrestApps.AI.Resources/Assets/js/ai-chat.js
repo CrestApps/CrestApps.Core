@@ -3016,6 +3016,8 @@ window.coreAIChatManager = function () {
                         interrupt: () => this.stopAnswer(),
                         send: text => this.sendMessage(text),
                         queueInput: () => this.queueInput(),
+                        // The page and the widget on it can each have a new chat.
+                        newConversationKey: () => `new:${this.inputElement.id}:${this.getProfileId() || ''}`,
                         // The assistant takes a message between two steps of its tool work, not while it writes.
                         canSteer: () => !!this.stream && !!this.aguiRun && this.aguiRun.isInToolWork && !!this.getSessionId(),
                         steer: (id, text) => this.connection.invoke('SteerRun', this.getSessionId(), id, text),
@@ -5564,7 +5566,7 @@ window.coreAIChatManager = function () {
             beforeUnmount() {
                 // The page that takes over goes on with the queue, and nothing here may send from it anymore.
                 this.messageQueue?.leave();
-                this.messageQueue?.setConversation('');
+                this.messageQueue?.end();
                 this.messageQueue = null;
                 clearTimeout(this.pageStaysTimer);
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);

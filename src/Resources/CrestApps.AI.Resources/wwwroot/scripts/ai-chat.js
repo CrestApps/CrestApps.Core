@@ -1906,6 +1906,7 @@
 							interrupt: () => this.stopAnswer(),
 							send: (text) => this.sendMessage(text),
 							queueInput: () => this.queueInput(),
+							newConversationKey: () => `new:${this.inputElement.id}:${this.getProfileId() || ""}`,
 							canSteer: () => !!this.stream && !!this.aguiRun && this.aguiRun.isInToolWork && !!this.getSessionId(),
 							steer: (id, text) => this.connection.invoke("SteerRun", this.getSessionId(), id, text),
 							withdraw: (id) => this.withdrawSteer(id),
@@ -3593,7 +3594,7 @@
 				},
 				beforeUnmount() {
 					this.messageQueue?.leave();
-					this.messageQueue?.setConversation("");
+					this.messageQueue?.end();
 					this.messageQueue = null;
 					clearTimeout(this.pageStaysTimer);
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);

@@ -11,6 +11,7 @@
 		const watchAnswerMs = 1e4;
 		const leftAnswerRetryMs = 2e3;
 		const resumeWithinMs = 12e4;
+		const keepNewWithinMs = 3e4;
 		const noticeWithinMs = 3e4;
 		const states = {
 			queued: "queued",
@@ -93,7 +94,7 @@
 			const container = createElement("div", "ai-chat-queue");
 			const addButton = createButton("btn btn-outline-secondary ai-chat-queue-add", "", "fa-solid fa-list-ul", () => options.queueInput());
 			let cards = [];
-			let conversationId = "";
+			let conversationId = null;
 			let isPaused = false;
 			let isSteeringMissing = false;
 			let leftAt = 0;
@@ -117,11 +118,24 @@
 			function getStorageKey(id) {
 				return storageKeyPrefix + (options.scope || "session") + ":" + id;
 			}
+			function findStorageKey(id) {
+				const key = id || id === "" && options.newConversationKey?.();
+				return key ? getStorageKey(key) : null;
+			}
+			function clear() {
+				forgetLeftAnswer();
+				for (const card of cards) {
+					card.observer?.disconnect();
+					card.element.remove();
+				}
+				cards = [];
+			}
 			function isBusy() {
 				return options.isBusy() || !!leftAnswer;
 			}
 			function save() {
-				if (conversationId) writeStoredCards(getStorageKey(conversationId), cards.filter((card) => card.settledState !== states.removed).map((card) => {
+				const key = findStorageKey(conversationId);
+				if (key) writeStoredCards(key, cards.filter((card) => card.settledState !== states.removed).map((card) => {
 					const stored = {
 						id: card.id,
 						text: card.text
@@ -511,19 +525,21 @@
 					const newId = id || "";
 					if (newId === conversationId) return;
 					const kept = conversationId ? [] : cards;
-					forgetLeftAnswer();
-					if (conversationId) for (const card of cards) {
-						card.observer?.disconnect();
-						card.element.remove();
+					if (conversationId) clear();
+					else {
+						forgetLeftAnswer();
+						cards = [];
+						save();
 					}
-					const storedCards = newId ? readStoredCards(getStorageKey(newId)) : [];
+					const key = findStorageKey(newId);
+					const storedCards = (key ? readStoredCards(key) : []).filter((card) => newId || Date.now() - (Number(card.leftAt) || 0) <= keepNewWithinMs);
 					const stored = storedCards.map((card) => createCard(card.id, card.text));
 					conversationId = newId;
 					cards = stored.concat(kept);
 					list.prepend(...stored.map((card) => card.element));
 					const isResuming = stored.length > 0 && !!options.resumesOnLoad(newId);
-					isPaused = stored.length > 0 && !isResuming;
-					leftAt = isPaused && options.watchAnswer ? Math.max(...storedCards.map((card) => Number(card.leftAt) || 0)) : 0;
+					isPaused = stored.length > 0 ? !isResuming : isPaused && kept.length > 0;
+					leftAt = isPaused && stored.length > 0 && newId && options.watchAnswer ? Math.max(...storedCards.map((card) => Number(card.leftAt) || 0)) : 0;
 					leftMessage = storedCards.find((card) => card.leftMessage && typeof card.leftMessage.text === "string")?.leftMessage ?? null;
 					isConnectionLost = false;
 					stored.forEach((card, index) => {
@@ -544,7 +560,7 @@
 					checkLeftAnswer(true);
 				},
 				leave() {
-					if (options.watchAnswer && !isPaused && cards.length) {
+					if (cards.length && (conversationId === "" || options.watchAnswer && !isPaused)) {
 						markAsLeft(isBusy());
 						save();
 						leftAt = 0;
@@ -552,8 +568,12 @@
 				},
 				returned() {
 					const id = conversationId;
-					this.setConversation("");
+					this.end();
 					this.setConversation(id);
+				},
+				end() {
+					clear();
+					conversationId = null;
 				},
 				hasLeftAnswer: () => !!leftAnswer,
 				stopLeftAnswer,

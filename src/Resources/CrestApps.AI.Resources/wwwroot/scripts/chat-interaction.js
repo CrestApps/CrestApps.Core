@@ -1998,7 +1998,7 @@
 				},
 				beforeUnmount() {
 					this.messageQueue?.leave();
-					this.messageQueue?.setConversation("");
+					this.messageQueue?.end();
 					this.messageQueue = null;
 					clearTimeout(this.pageStaysTimer);
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);

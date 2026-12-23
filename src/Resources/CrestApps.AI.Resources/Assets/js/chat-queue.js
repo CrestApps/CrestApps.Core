@@ -30,6 +30,10 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
     // the user may not expect it, such as when the browser opens the tabs of the day before.
     const resumeWithinMs = 120000;
 
+    // How long the messages of a new conversation that never got its id are kept for the page that is loaded next. Nothing says
+    // whose they are, so it is just enough for a reload: somebody else can sign in on the same tab later.
+    const keepNewWithinMs = 30000;
+
     // How long the server can take to notice that a page is gone.
     const noticeWithinMs = 30000;
 
@@ -166,6 +170,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
      *   interrupt()     Stops the answer that is being written.
      *   send(text)      Sends a message as the next turn.
      *   queueInput()    Adds what is in the message box to the queue.
+     *   newConversationKey()  Under what the messages are kept while the conversation has no id yet, so a reload does not
+     *                         lose them. Only for a chat that gets its id from its first message.
      *
      * A chat whose answers can be steered also has:
      *   canSteer()            Whether the running answer may take a message now. The server has the last word.
@@ -194,7 +200,8 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
         const addButton = createButton('btn btn-outline-secondary ai-chat-queue-add', '', 'fa-solid fa-list-ul', () => options.queueInput());
 
         let cards = [];
-        let conversationId = '';
+        // Null until the chat says which conversation it shows, and empty for a new one that has no id yet.
+        let conversationId = null;
         let isPaused = false;
         let isSteeringMissing = false;
 
@@ -229,13 +236,34 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             return storageKeyPrefix + (options.scope || 'session') + ':' + id;
         }
 
+        // Where the messages of a conversation are kept, or null when they cannot be.
+        function findStorageKey(id) {
+            const key = id || (id === '' && options.newConversationKey?.());
+
+            return key ? getStorageKey(key) : null;
+        }
+
+        // Takes the messages off the page. They stay stored.
+        function clear() {
+            forgetLeftAnswer();
+
+            for (const card of cards) {
+                card.observer?.disconnect();
+                card.element.remove();
+            }
+
+            cards = [];
+        }
+
         function isBusy() {
             return options.isBusy() || !!leftAnswer;
         }
 
         function save() {
-            if (conversationId) {
-                writeStoredCards(getStorageKey(conversationId), cards.filter(card => card.settledState !== states.removed).map(card => {
+            const key = findStorageKey(conversationId);
+
+            if (key) {
+                writeStoredCards(key, cards.filter(card => card.settledState !== states.removed).map(card => {
                     const stored = { id: card.id, text: card.text };
 
                     // Another page has to find out what became of a message the server has.
@@ -870,16 +898,18 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
                 const kept = conversationId ? [] : cards;
 
-                forgetLeftAnswer();
-
                 if (conversationId) {
-                    for (const card of cards) {
-                        card.observer?.disconnect();
-                        card.element.remove();
-                    }
+                    clear();
+                } else {
+                    forgetLeftAnswer();
+                    // They are kept under the id from here on.
+                    cards = [];
+                    save();
                 }
 
-                const storedCards = newId ? readStoredCards(getStorageKey(newId)) : [];
+                const key = findStorageKey(newId);
+                const storedCards = (key ? readStoredCards(key) : [])
+                    .filter(card => newId || Date.now() - (Number(card.leftAt) || 0) <= keepNewWithinMs);
                 const stored = storedCards.map(card => createCard(card.id, card.text));
 
                 conversationId = newId;
@@ -889,8 +919,9 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
                 // Nothing tells whether the answer the messages waited for has ended, so the user says when they go on.
                 const isResuming = stored.length > 0 && !!options.resumesOnLoad(newId);
 
-                isPaused = stored.length > 0 && !isResuming;
-                leftAt = isPaused && options.watchAnswer ? Math.max(...storedCards.map(card => Number(card.leftAt) || 0)) : 0;
+                isPaused = stored.length > 0 ? !isResuming : isPaused && kept.length > 0;
+                // Nobody can tell what became of the answer of a conversation whose id the page never got.
+                leftAt = isPaused && stored.length > 0 && newId && options.watchAnswer ? Math.max(...storedCards.map(card => Number(card.leftAt) || 0)) : 0;
                 leftMessage = storedCards.find(card => card.leftMessage && typeof card.leftMessage.text === 'string')?.leftMessage ?? null;
                 isConnectionLost = false;
 
@@ -925,7 +956,7 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
 
             /* The page goes away. Its messages go on by themselves on the page that takes over, once the answer ended. */
             leave() {
-                if (options.watchAnswer && !isPaused && cards.length) {
+                if (cards.length && (conversationId === '' || (options.watchAnswer && !isPaused))) {
                     markAsLeft(isBusy());
                     save();
                     leftAt = 0;
@@ -936,8 +967,14 @@ window.CoreAIChatQueue = window.CoreAIChatQueue || (function () {
             returned() {
                 const id = conversationId;
 
-                this.setConversation('');
+                this.end();
                 this.setConversation(id);
+            },
+
+            /* The chat is gone, and the page that takes over has its messages. Nothing is sent or stored from here anymore. */
+            end() {
+                clear();
+                conversationId = null;
             },
 
             /* Whether an answer is being written whose page is gone. */

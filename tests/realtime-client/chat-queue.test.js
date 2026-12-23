@@ -24,7 +24,7 @@ function readAsset(name) {
 
 // Starts the chat with a Vue that only records the app it is given, and a hub whose streams the test writes.
 // `client` is the chat of a session, or 'interaction' for the Chat Interactions page.
-async function startChat({ client = 'chat', sessionId = SESSION, config = {}, stored = null, marker = null, withQueue = true, hub = {}, speed = 1 } = {}) {
+async function startChat({ client = 'chat', sessionId = SESSION, config = {}, stored = null, storage = {}, marker = null, withQueue = true, hub = {}, speed = 1 } = {}) {
     const isInteraction = client === 'interaction';
     const dom = new JSDOM(`<!doctype html><html><body>
         <div id="chat-container"><div id="placeholder"></div><div id="chat-app"></div></div>
@@ -125,6 +125,10 @@ async function startChat({ client = 'chat', sessionId = SESSION, config = {}, st
 
     if (stored) {
         window.sessionStorage.setItem(isInteraction ? STORAGE_KEY.replace('session:', 'interaction:') : STORAGE_KEY, JSON.stringify(stored.map((card, i) => ({ id: 'stored-' + i, ...(typeof card === 'string' ? { text: card } : card) }))));
+    }
+
+    for (const [key, value] of Object.entries(storage)) {
+        window.sessionStorage.setItem(key, value);
     }
 
     if (marker) {
@@ -1330,6 +1334,94 @@ test('Chat Interactions saves its settings once the answer that goes on has ende
     await server.end(answer);
     await wait(900);
     assert.strictEqual(chat.invoked('SaveSettings').length, 1);
+});
+
+test('messages that wait in a new chat without an id yet are still there after a reload, and wait for the user', async () => {
+    const chat = await startChat({ sessionId: '' });
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.app.handlePageHide();
+
+    const next = await startChat({ sessionId: '', storage: { ...chat.window.sessionStorage }, hub: { WatchAnswer: () => false } });
+
+    await settle();
+    assert.deepStrictEqual(next.texts(), ['second']);
+    assert.ok(!next.container.querySelector('.ai-chat-queue-status').hidden, 'the page says that the queue is paused');
+    assert.deepStrictEqual(next.sent(), []);
+
+    await next.send('third');
+    next.runs[0].write('RUN_STARTED', { threadId: SESSION });
+    assert.deepStrictEqual(next.stored(), ['second']);
+    assert.strictEqual(next.window.sessionStorage.length, 1, 'they are kept once');
+
+    next.runs[0].say('Answer three');
+    await next.runs[0].finish();
+    assert.deepStrictEqual(next.sent(), ['third', 'second']);
+    assert.strictEqual(next.window.sessionStorage.length, 0);
+});
+
+test('messages of a new chat that was left a while ago are not shown to whoever uses the tab next', async () => {
+    const chat = await startChat({ sessionId: '' });
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.app.handlePageHide();
+
+    // A paused queue is kept over a second reload too.
+    const again = await startChat({ sessionId: '', storage: { ...chat.window.sessionStorage } });
+
+    again.app.handlePageHide();
+
+    const storage = { ...again.window.sessionStorage };
+    const [key] = Object.keys(storage);
+    const cards = JSON.parse(storage[key]);
+
+    assert.ok(Date.now() - cards[0].leftAt < 5000);
+    storage[key] = JSON.stringify(cards.map(card => ({ ...card, leftAt: Date.now() - 31000 })));
+
+    const later = await startChat({ sessionId: '', storage });
+
+    assert.deepStrictEqual(later.texts(), []);
+    assert.strictEqual(later.window.sessionStorage.length, 0);
+});
+
+test('starting another new chat keeps the messages of one that never got its id', async () => {
+    const chat = await startChat({ sessionId: '' });
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.app.handlePageHide();
+
+    const next = await startChat({ storage: { ...chat.window.sessionStorage } });
+
+    assert.deepStrictEqual(next.texts(), []);
+
+    next.app.resetSession();
+    await settle();
+    assert.deepStrictEqual(next.texts(), ['second']);
+    assert.deepStrictEqual(next.sent(), []);
+});
+
+test('messages that wait in a new chat stay paused when the chat gets its id, and do not show in another new chat', async () => {
+    const chat = await startChat({ sessionId: '' });
+
+    await chat.send('first');
+    await chat.send('second');
+    chat.app.handlePageHide();
+
+    const next = await startChat({ sessionId: '', storage: { ...chat.window.sessionStorage } });
+
+    // A document the user adds creates the session.
+    next.handlers.LoadSession({ sessionId: SESSION, messages: [] });
+    await settle();
+    assert.deepStrictEqual(next.texts(), ['second']);
+    assert.deepStrictEqual(next.sent(), []);
+
+    next.app.resetSession();
+    await settle();
+    assert.deepStrictEqual(next.texts(), []);
+    assert.deepStrictEqual(next.stored(), ['second']);
 });
 
 for (const client of ['chat', 'interaction']) {
