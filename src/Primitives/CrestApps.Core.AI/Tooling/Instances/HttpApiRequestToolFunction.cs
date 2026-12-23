@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
@@ -25,9 +26,14 @@ public sealed class HttpApiRequestToolFunction : AIFunction
 {
     private const int _maxResponseLength = 16000;
 
+    // How many times a path is unescaped to look for one that climbs; a path escaped more often is refused.
+    private const int MaxPathEscapes = 4;
+
     // A token endpoint answers with a small JSON document; anything larger is not one.
     private const long MaxTokenResponseBytes = 1024 * 1024;
     private static readonly char[] _headerLineBreaks = ['\r', '\n'];
+    private static readonly char[] _pathSeparators = ['/', '\\'];
+    private static readonly char[] _pathEnds = ['?', '#'];
     private static readonly HashSet<string> _bodyMethods = new(StringComparer.OrdinalIgnoreCase)
     {
         "POST",
@@ -178,6 +184,23 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         {
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
 
+            if (IsRedirect(response.StatusCode))
+            {
+                var statusCode = (int)response.StatusCode;
+
+                logger?.LogWarning(
+                    "AI tool '{ToolName}' called {Uri}, which answered with a redirect ({StatusCode}) to {Location}. It was not followed, because the request carries the tool's credential.",
+                    _name, GetLoggedAddress(requestUri), statusCode, GetLoggedRedirect(requestUri, response.Headers.Location));
+
+                return JsonSerializer.Serialize(new
+                {
+                    success = false,
+                    statusCode,
+                    reasonPhrase = response.ReasonPhrase,
+                    error = $"The API answered with a redirect ({statusCode}), which this tool does not follow. Its administrator must set the final address as the tool's base URL.",
+                });
+            }
+
             // Only what the tool returns is read: a response of any size would otherwise be buffered to be cut. A UTF-8
             // character is at most four bytes, so this is never less than the characters that are kept.
             var (body, bodyTruncated) = response.Content is null
@@ -226,6 +249,26 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         return requestUri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
     }
 
+    /// <summary>
+    /// Gets what the log shows of where a redirect points: the server only, as <see cref="GetLoggedAddress"/> does.
+    /// </summary>
+    private static string GetLoggedRedirect(Uri requestUri, Uri location)
+    {
+        return location is not null && Uri.TryCreate(requestUri, location, out var target)
+            ? GetLoggedAddress(target)
+            : "an unknown address";
+    }
+
+    private static bool IsRedirect(HttpStatusCode statusCode)
+    {
+        return statusCode is
+            HttpStatusCode.MovedPermanently or
+            HttpStatusCode.Found or
+            HttpStatusCode.SeeOther or
+            HttpStatusCode.TemporaryRedirect or
+            HttpStatusCode.PermanentRedirect;
+    }
+
     private Uri BuildRequestUri(AIFunctionArguments arguments, AIToolParameterResolution resolution)
     {
         var baseUri = new Uri(_settings.BaseUrl.Trim(), UriKind.Absolute);
@@ -235,6 +278,9 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         {
             url = CombineUrl(url, ApplyPathTemplate(_settings.PathTemplate.Trim(), resolution));
         }
+
+        // The base URL and the path template are the administrator's: what the model adds stays below them.
+        var configuredUri = new Uri(url, UriKind.Absolute);
 
         if (_exposePath &&
             TryGetString(arguments, "path", out var path) &&
@@ -287,7 +333,62 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             throw new InvalidOperationException("The resolved request URL must stay on the configured base host.");
         }
 
+        // The credential is meant for the configured path too, not for everything else the host serves.
+        if (!IsAtOrBelow(configuredUri.AbsolutePath, requestUri.AbsolutePath))
+        {
+            throw new InvalidOperationException("The path must stay below the address configured for this tool.");
+        }
+
         return requestUri;
+    }
+
+    /// <summary>
+    /// Determines whether a request's path is the configured path or below it, segment by segment. <see cref="Uri"/> has
+    /// already resolved the dot segments it knows. A server or a proxy on the way may resolve others, such as
+    /// <c>..%2f</c>, <c>%252e%252e</c> or <c>..;</c>, and how far one climbs depends on what it does with empty segments
+    /// and path parameters, so the part below the configured path must not hold any.
+    /// </summary>
+    /// <param name="configuredPath">The path the administrator configured.</param>
+    /// <param name="requestPath">The path of the request.</param>
+    private static bool IsAtOrBelow(string configuredPath, string requestPath)
+    {
+        var root = configuredPath.TrimEnd('/');
+
+        if (!requestPath.StartsWith(root, StringComparison.Ordinal) ||
+            (requestPath.Length > root.Length && requestPath[root.Length] != '/'))
+        {
+            return false;
+        }
+
+        return CountDotSegments(requestPath[root.Length..]) == 0;
+    }
+
+    /// <summary>
+    /// Counts the <c>.</c> and <c>..</c> segments of a path once it is fully unescaped, as the servers and proxies on the
+    /// way may read it. A path that is still escaped after <see cref="MaxPathEscapes"/> rounds has the largest count.
+    /// </summary>
+    /// <param name="path">The path, which may be followed by a query or a fragment.</param>
+    private static int CountDotSegments(string path)
+    {
+        var end = path.IndexOfAny(_pathEnds);
+        var current = end < 0 ? path : path[..end];
+
+        for (var i = 0; i < MaxPathEscapes; i++)
+        {
+            var unescaped = Uri.UnescapeDataString(current);
+
+            if (string.Equals(unescaped, current, StringComparison.Ordinal))
+            {
+                // Some servers drop what follows a semicolon before they resolve the segment.
+                return current
+                    .Split(_pathSeparators)
+                    .Count(segment => segment.Split(';')[0] is "." or "..");
+            }
+
+            current = unescaped;
+        }
+
+        return int.MaxValue;
     }
 
     private HttpMethod ResolveMethod()
@@ -820,8 +921,8 @@ public sealed class HttpApiRequestToolFunction : AIFunction
                 continue;
             }
 
-            // Escaping the value as a single data segment stops it adding path segments or traversing
-            // upwards; the host check in BuildRequestUri is the second line of defense.
+            // Escaping the value as a single data segment stops it adding path segments on a server that keeps the
+            // escapes. One that unescapes them first would still climb, so a dot segment in a value is refused below.
             result = result.Replace(
                 "{" + resolved.Binding.Name + "}",
                 Uri.EscapeDataString(resolved.StringValue ?? string.Empty),
@@ -831,6 +932,11 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         if (result.Contains('{', StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The path template contains a token with no matching parameter value.");
+        }
+
+        if (CountDotSegments(result) > CountDotSegments(template))
+        {
+            throw new InvalidOperationException("The value of a path parameter cannot contain a '.' or '..' segment.");
         }
 
         return result;
@@ -881,9 +987,10 @@ public sealed class HttpApiRequestToolFunction : AIFunction
     {
         var factory = services?.GetService<IHttpClientFactory>();
 
+        // The factory's client neither follows redirects nor keeps cookies either (HttpApiRequestHttpClientOptionsSetup).
         return factory is not null
             ? factory.CreateClient(HttpApiRequestToolConstants.HttpClientName)
-            : new HttpClient();
+            : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
     }
 
     private IDisposable CreateTimeoutScope(CancellationToken cancellationToken, out CancellationToken effectiveToken)

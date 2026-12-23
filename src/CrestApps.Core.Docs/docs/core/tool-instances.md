@@ -306,7 +306,7 @@ The HTTP source accepts four placements:
 
 A model-controlled header is a request-smuggling vector and is almost never intended, so the `Header` placement accepts only `Fixed` and `Context` fills — enforced in validation and disabled in the editor.
 
-Path and query values are escaped before they reach the URL, so a model-supplied value can neither add path segments nor traverse upwards; the existing same-host check remains as the second line of defense. Header values containing a line break are dropped rather than allowed to split the request.
+Path and query values are escaped before they reach the URL, and a path value that holds a `.` or `..` segment is refused, so a model-supplied value can neither add path segments nor traverse upwards; the existing same-host check remains as the second line of defense. Header values containing a line break are dropped rather than allowed to split the request.
 
 Binding a parameter to a placement **closes the corresponding free-form argument** — bind anything to `Query` and the untyped `query` bag disappears from the schema. A typed, described parameter is strictly better than an untyped bag, and closing the open arguments is what makes strict mode reachable: when every argument is a required scalar parameter, the function turns on provider strict schema validation automatically.
 
@@ -460,6 +460,12 @@ Each instance captures:
 | `TimeoutSeconds` | Optional per-request timeout. |
 
 Credentials (`ApiKey`, `BearerToken`, `Password`, `ClientSecret`) are data-protected at rest with the `HttpApiRequestToolConstants.DataProtectionPurpose` purpose.
+
+Every request carries the instance's credential, so it goes to the address you configure and below it, and nowhere else:
+
+- A path the model gives must stay below `BaseUrl` and `PathTemplate`. A path that climbs out of them with `..`, however it is escaped, is refused before anything is sent. The value of a parameter bound to the path template cannot hold a `.` or `..` segment either: `../7` is refused, `7..` is not.
+- Redirects are not followed, for the API or for the token endpoint, not even on the same server. The model gets the status and is told that the redirect was not followed, and the log names the server it pointed to. Configure the final address.
+- Cookies are not kept, because every instance shares the client. A primary handler you set for the `HttpApiRequestToolConstants.HttpClientName` client is kept, with its redirects and cookies turned off.
 
 The tool exposes only the open arguments you enable (`path`, `query`, `body`) and returns a JSON envelope:
 

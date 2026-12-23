@@ -190,7 +190,8 @@ public static class McpServerCapabilityAccess
     }
 
     /// <summary>
-    /// Determines whether the server's settings expose a resource or resource template.
+    /// Determines whether the server's settings expose a resource or resource template. Without the ids of the catalog, a
+    /// name or URI that is the id of another resource counts as named; a server that has them passes them.
     /// </summary>
     /// <param name="options">The server's settings, or <see langword="null"/>, which exposes nothing.</param>
     /// <param name="name">The name of the resource.</param>
@@ -198,6 +199,20 @@ public static class McpServerCapabilityAccess
     /// <param name="itemId">The catalog id of the resource, or <see langword="null"/> for one registered in code.</param>
     /// <returns><see langword="true"/> when the resource is exposed.</returns>
     public static bool IsResourceExposed(McpServerOptions options, string name, string uri, string itemId = null)
+        => IsResourceExposed(options, name, uri, itemId, catalogIds: null);
+
+    /// <summary>
+    /// Determines whether the server's settings expose a resource or resource template. An entry of the settings that is
+    /// the id of a catalog resource names that resource only, so whoever may edit resources can't expose another one by
+    /// giving it that id as its name or URI.
+    /// </summary>
+    /// <param name="options">The server's settings, or <see langword="null"/>, which exposes nothing.</param>
+    /// <param name="name">The name of the resource.</param>
+    /// <param name="uri">The URI, or URI template, of the resource.</param>
+    /// <param name="itemId">The catalog id of the resource, or <see langword="null"/> for one registered in code.</param>
+    /// <param name="catalogIds">The ids of every catalog resource, compared without case, or <see langword="null"/> when they are not known.</param>
+    /// <returns><see langword="true"/> when the resource is exposed.</returns>
+    internal static bool IsResourceExposed(McpServerOptions options, string name, string uri, string itemId, IReadOnlySet<string> catalogIds)
     {
         if (options is null)
         {
@@ -209,7 +224,10 @@ public static class McpServerCapabilityAccess
             return true;
         }
 
-        return Contains(options.Resources, name) || Contains(options.Resources, uri) || Contains(options.Resources, itemId);
+        return Contains(options.Resources, itemId) || IsNamed(name) || IsNamed(uri);
+
+        bool IsNamed(string candidate)
+            => Contains(options.Resources, candidate) && catalogIds?.Contains(candidate) != true;
     }
 
     /// <summary>
@@ -220,9 +238,10 @@ public static class McpServerCapabilityAccess
     /// <param name="itemId">The catalog id of the resource, or <see langword="null"/> for one registered in code.</param>
     /// <returns><see langword="true"/> when the resource is exposed.</returns>
     public static bool IsResourceExposed(McpServerOptions options, Resource resource, string itemId = null)
-    {
-        return resource is not null && IsResourceExposed(options, resource.Name, resource.Uri, itemId);
-    }
+        => IsResourceExposed(options, resource, itemId, catalogIds: null);
+
+    internal static bool IsResourceExposed(McpServerOptions options, Resource resource, string itemId, IReadOnlySet<string> catalogIds)
+        => resource is not null && IsResourceExposed(options, resource.Name, resource.Uri, itemId, catalogIds);
 
     /// <summary>
     /// Determines whether the server's settings expose a resource or resource template registered in code.
@@ -231,6 +250,9 @@ public static class McpServerCapabilityAccess
     /// <param name="resource">The resource.</param>
     /// <returns><see langword="true"/> when the resource is exposed.</returns>
     public static bool IsResourceExposed(McpServerOptions options, McpServerResource resource)
+        => IsResourceExposed(options, resource, catalogIds: null);
+
+    internal static bool IsResourceExposed(McpServerOptions options, McpServerResource resource, IReadOnlySet<string> catalogIds)
     {
         if (resource is null)
         {
@@ -239,11 +261,11 @@ public static class McpServerCapabilityAccess
 
         if (resource.ProtocolResource is { } protocolResource)
         {
-            return IsResourceExposed(options, protocolResource);
+            return IsResourceExposed(options, protocolResource, itemId: null, catalogIds);
         }
 
         return resource.ProtocolResourceTemplate is { } template &&
-            IsResourceExposed(options, template.Name, template.UriTemplate);
+            IsResourceExposed(options, template.Name, template.UriTemplate, itemId: null, catalogIds);
     }
 
     private static bool Contains(IEnumerable<string> names, string candidate)

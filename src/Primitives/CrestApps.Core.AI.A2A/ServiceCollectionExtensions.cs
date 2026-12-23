@@ -10,6 +10,8 @@ using CrestApps.Core.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Options;
 
 namespace CrestApps.Core.AI.A2A;
 
@@ -30,6 +32,7 @@ public static class ServiceCollectionExtensions
         // memory with an agent card or a reply. Streamed replies are read event by event and are not buffered whole.
         services.AddHttpClient(A2AConstants.HttpClientName, client => client.MaxResponseContentBufferSize = A2AConstants.MaxResponseContentBytes)
             .AddStandardResilienceHandler();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<HttpClientFactoryOptions>, A2AHttpClientOptionsSetup>());
 
         services.AddMemoryCache();
         services.TryAddSingleton<IHttpContextAccessor, HttpContextAccessor>();
