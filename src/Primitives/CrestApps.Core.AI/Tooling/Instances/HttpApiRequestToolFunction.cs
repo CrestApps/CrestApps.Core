@@ -286,7 +286,7 @@ public sealed class HttpApiRequestToolFunction : AIFunction
             TryGetString(arguments, "path", out var path) &&
             !string.IsNullOrWhiteSpace(path))
         {
-            url = CombineUrl(url, path.Trim());
+            url = AppendModelPath(url, path.Trim(), configuredUri);
         }
 
         var pairs = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -302,10 +302,11 @@ public sealed class HttpApiRequestToolFunction : AIFunction
                     pairs[pair.Key] = pair.Value.ToString();
                 }
             }
+
+            EnsureNotConfigured(configuredUri, pairs.Keys);
         }
 
-        // Applied after the model's free-form query so a configured parameter always wins over a value
-        // the model invented for the same key.
+        // The model has no free-form query here, in its path either: a parameter bound to the query closes it.
         foreach (var resolved in resolution.ForTarget(HttpApiRequestParameterBindings.Query))
         {
             var value = resolved.StringValue;
@@ -340,6 +341,66 @@ public sealed class HttpApiRequestToolFunction : AIFunction
         }
 
         return requestUri;
+    }
+
+    /// <summary>
+    /// Adds the path the model gives to the path of the configured address, before the query of that address, and the
+    /// query the model's path may hold after it. That query is the model's free-form query in another place, so it is
+    /// refused when the free-form query is closed.
+    /// </summary>
+    /// <param name="url">The configured address.</param>
+    /// <param name="path">The path the model gives.</param>
+    /// <param name="configuredUri">The configured address, parsed.</param>
+    private string AppendModelPath(string url, string path, Uri configuredUri)
+    {
+        // A fragment is never sent.
+        var (address, configuredQuery) = SplitQuery(url.Split('#')[0]);
+        var (modelPath, modelQuery) = SplitQuery(path.Split('#')[0]);
+
+        if (modelQuery.Length > 0)
+        {
+            if (!_exposeQuery)
+            {
+                throw new InvalidOperationException("The path cannot contain a query string.");
+            }
+
+            // Some servers separate parameters at a semicolon too.
+            EnsureNotConfigured(configuredUri, QueryHelpers.ParseQuery(modelQuery.Replace(';', '&')).Keys);
+        }
+
+        var query = string.Join('&', new[] { configuredQuery, modelQuery }.Where(part => part.Length > 0));
+        var combined = CombineUrl(address, modelPath);
+
+        return query.Length > 0
+            ? $"{combined}?{query}"
+            : combined;
+    }
+
+    private static (string Path, string Query) SplitQuery(string address)
+    {
+        var start = address.IndexOf('?');
+
+        return start < 0
+            ? (address, string.Empty)
+            : (address[..start], address[(start + 1)..]);
+    }
+
+    /// <summary>
+    /// Refuses a query parameter of the model that the configured address already sets. Sent twice, the server may read
+    /// the model's value instead of the administrator's.
+    /// </summary>
+    /// <param name="configuredUri">The configured address.</param>
+    /// <param name="names">The names of the model's query parameters.</param>
+    private static void EnsureNotConfigured(Uri configuredUri, IEnumerable<string> names)
+    {
+        // The names are compared without case, as many servers do.
+        var configured = QueryHelpers.ParseQuery(configuredUri.Query);
+        var conflict = names.FirstOrDefault(name => configured.ContainsKey(name.Trim()));
+
+        if (conflict is not null)
+        {
+            throw new InvalidOperationException($"The query parameter '{conflict.Trim()}' is configured for this tool and cannot be given.");
+        }
     }
 
     /// <summary>

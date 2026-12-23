@@ -144,6 +144,7 @@ public sealed class HttpApiRequestToolBoundaryTests
     [InlineData("https://api.example.com/api", "%3bx/..%3b/admin")]
     [InlineData("https://api.example.com/api", "orders/..;/..;/admin")]
     [InlineData("https://api.example.com/api/orders.json", "../users.json")]
+    [InlineData("https://api.example.com/api?format=full", "../../admin")]
     public async Task APathThatLeavesTheBaseUrl_IsRefused(string baseUrl, string path)
     {
         var handler = new RecordingHandler();
@@ -168,7 +169,10 @@ public sealed class HttpApiRequestToolBoundaryTests
     [InlineData("https://api.example.com/api", "files/a%2Fb", "https://api.example.com/api/files/a%2Fb")]
     [InlineData("https://api.example.com/api", "discounts/100%25", "https://api.example.com/api/discounts/100%25")]
     [InlineData("https://api.example.com/api", "orders?next=../../x", "https://api.example.com/api/orders?next=../../x")]
-    [InlineData("https://api.example.com/api?format=full", "../../admin", "https://api.example.com/api?format=full/../../admin")]
+    [InlineData("https://api.example.com/api", "orders?id=1&id=2&flag#top", "https://api.example.com/api/orders?id=1&id=2&flag")]
+    [InlineData("https://api.example.com/api?format=full", "orders", "https://api.example.com/api/orders?format=full")]
+    [InlineData("https://api.example.com/api?format=full", "orders?page=2", "https://api.example.com/api/orders?format=full&page=2")]
+    [InlineData("https://api.example.com/api?format=full", "orders&format=brief", "https://api.example.com/api/orders&format=brief?format=full")]
     [InlineData("https://api.example.com/api", ".", "https://api.example.com/api/")]
     [InlineData("https://api.example.com", "orders", "https://api.example.com/orders")]
     [InlineData("https://api.example.com/", "../orders", "https://api.example.com/orders")]
@@ -247,6 +251,115 @@ public sealed class HttpApiRequestToolBoundaryTests
         Assert.Equal(
             sent ? [$"/v1/customers/{Uri.EscapeDataString(value)}/orders"] : [],
             handler.Addresses.Select(address => address.AbsolutePath));
+    }
+
+    /// <summary>
+    /// Verifies that a query in the model's path does not get past a query the administrator closed, by binding a
+    /// parameter to it or by not allowing the model's own: a second value may be the one the server reads.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "orders?customer=2", null)]
+    [InlineData(true, "orders?CUSTOMER=2", null)]
+    [InlineData(true, "orders?page=2", null)]
+    [InlineData(true, "orders#?customer=2", "https://api.example.com/v1/orders?customer=1")]
+    [InlineData(true, "orders?", "https://api.example.com/v1/orders?customer=1")]
+    [InlineData(true, "orders", "https://api.example.com/v1/orders?customer=1")]
+    [InlineData(false, "orders?customer=2", null)]
+    [InlineData(false, "orders", "https://api.example.com/v1/orders")]
+    public async Task AQueryInThePath_IsRefusedWhenTheQueryIsClosed(bool bound, string path, string expected)
+    {
+        var handler = new RecordingHandler();
+        await using var services = CreateServices(handler);
+        var instance = new AIToolInstance { ItemId = "tool", Source = HttpApiRequestToolConstants.SourceName };
+
+        if (bound)
+        {
+            instance.Put(new AIToolInstanceParametersMetadata
+            {
+                Parameters =
+                [
+                    new AIToolInstanceParameter
+                    {
+                        Name = "customer",
+                        Fill = AIToolParameterFill.Fixed,
+                        DefaultValue = "1",
+                        Binding = "Query:customer",
+                    },
+                ],
+            });
+        }
+
+        var result = await InvokeAsync(
+            services,
+            new HttpApiRequestToolSettings
+            {
+                BaseUrl = "https://api.example.com/v1",
+                AllowModelProvidedPath = true,
+                AllowModelProvidedQuery = bound,
+            },
+            instance,
+            ("path", path));
+
+        Assert.Equal(expected is null ? [] : [expected], handler.Addresses.Select(address => address.AbsoluteUri));
+        Assert.Equal(expected is not null, result.GetProperty("success").GetBoolean());
+    }
+
+    /// <summary>
+    /// Verifies that the model cannot give a second value to a query parameter that the base URL or the path template
+    /// sets, in its path or in its query, and that it is told which one.
+    /// </summary>
+    [Theory]
+    [InlineData("https://api.example.com/v1?tenant=1", null, "orders?tenant=2", null)]
+    [InlineData("https://api.example.com/v1?tenant=1", null, "orders?page=2&Tenant=2", null)]
+    [InlineData("https://api.example.com/v1?tenant=1", null, "orders?%74enant=2", null)]
+    [InlineData("https://api.example.com/v1?tenant=1", null, "orders?page=2;tenant=2", null)]
+    [InlineData("https://api.example.com/v1?tenant=1", null, null, "tenant")]
+    [InlineData("https://api.example.com/v1?tenant=1", null, null, " TENANT")]
+    [InlineData("https://api.example.com/v1", "orders?tenant=1", null, "tenant")]
+    [InlineData("https://api.example.com/v1", "orders?tenant=1", "7?tenant=2", null)]
+    public async Task AQueryParameterOfTheConfiguredAddress_CannotBeGivenAgain(string baseUrl, string template, string path, string queryName)
+    {
+        var handler = new RecordingHandler();
+        await using var services = CreateServices(handler);
+
+        var result = await InvokeAsync(
+            services,
+            new HttpApiRequestToolSettings
+            {
+                BaseUrl = baseUrl,
+                PathTemplate = template,
+                AllowModelProvidedPath = true,
+                AllowModelProvidedQuery = true,
+            },
+            ("path", path),
+            ("query", queryName is null ? null : new Dictionary<string, object> { [queryName] = "2" }));
+
+        Assert.Empty(handler.Addresses);
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Contains("tenant", result.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Verifies that the model's own query parameters are added to those of the configured address.
+    /// </summary>
+    [Fact]
+    public async Task TheModelsQuery_IsAddedToTheConfiguredOne()
+    {
+        var handler = new RecordingHandler();
+        await using var services = CreateServices(handler);
+
+        await InvokeAsync(
+            services,
+            new HttpApiRequestToolSettings
+            {
+                BaseUrl = "https://api.example.com/v1?tenant=1",
+                AllowModelProvidedPath = true,
+                AllowModelProvidedQuery = true,
+            },
+            ("path", "orders?page=2"),
+            ("query", new Dictionary<string, object> { ["size"] = 10 }));
+
+        Assert.Equal("https://api.example.com/v1/orders?tenant=1&page=2&size=10", Assert.Single(handler.Addresses).AbsoluteUri);
     }
 
     private static Task RedirectAsync(HttpContext context, int statusCode, string location)

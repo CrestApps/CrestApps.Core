@@ -88,12 +88,15 @@ public sealed class HttpApiRequestToolSettings
 
     /// <summary>
     /// Gets or sets whether the AI model may supply a relative path appended to <see cref="BaseUrl"/> and
-    /// <see cref="PathTemplate"/>. A path that leaves them, with <c>..</c> in any spelling, is refused.
+    /// <see cref="PathTemplate"/>. A path that leaves them, with <c>..</c> in any spelling, is refused. A query in the
+    /// path is the model's own query, so it is refused when <see cref="AllowModelProvidedQuery"/> is off or a parameter
+    /// is bound to the query.
     /// </summary>
     public bool AllowModelProvidedPath { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether the AI model may supply query string parameters.
+    /// Gets or sets whether the AI model may supply query string parameters, as an argument or in its path. It can't
+    /// give one that <see cref="BaseUrl"/> or <see cref="PathTemplate"/> sets.
     /// </summary>
     public bool AllowModelProvidedQuery { get; set; } = true;
 
