@@ -208,7 +208,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
                         data.Value.ToolCalls.Select(call => (Microsoft.Extensions.AI.AIContent)ToFunctionCallContent(call)).ToList()));
                     toolMessages.Add(new Microsoft.Extensions.AI.ChatMessage(
                         Microsoft.Extensions.AI.ChatRole.Tool,
-                        toolResults.Select(result => (Microsoft.Extensions.AI.AIContent)new Microsoft.Extensions.AI.FunctionResultContent(result.CallId, result.Result)).ToList()));
+                        toolResults));
 
                     return CreateToolTurnResponse(toolMessages, data.Value, usage);
                 }
@@ -463,7 +463,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
 
                     yield return new Microsoft.Extensions.AI.ChatResponseUpdate(
                         Microsoft.Extensions.AI.ChatRole.Tool,
-                        toolResults.Select(result => (Microsoft.Extensions.AI.AIContent)new Microsoft.Extensions.AI.FunctionResultContent(result.CallId, result.Result)).ToList())
+                        toolResults)
                     {
                         ResponseId = update.CompletionId,
                         ModelId = update.Model,
@@ -575,13 +575,13 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         return result;
     }
 
-    private async Task<List<(string CallId, string Result)>> ProcessToolCallsAsync(
+    private async Task<List<Microsoft.Extensions.AI.AIContent>> ProcessToolCallsAsync(
         List<ChatMessage> prompts,
         IEnumerable<ChatToolCall> toolCalls,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
         HashSet<string> refusedCalls = null)
     {
-        var results = new List<(string CallId, string Result)>();
+        var results = new List<Microsoft.Extensions.AI.AIContent>();
 
         if (toolCalls is null || !toolCalls.Any())
         {
@@ -590,6 +590,7 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
 
         prompts.Add(ChatMessage.CreateAssistantMessage(toolCalls));
         var toolMessageStart = prompts.Count;
+        var failedCallIds = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var toolCall in toolCalls)
         {
@@ -597,22 +598,45 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
             if (refusedCalls?.Contains(toolCall.Id) == true)
             {
                 prompts.Add(new ToolChatMessage(toolCall.Id, ToolApprovalRequests.RefusedReason));
+                failedCallIds.Add(toolCall.Id);
 
                 continue;
             }
 
-            await InvokeToolCallAsync(prompts, toolCall, functions);
+            if (!await InvokeToolCallAsync(prompts, toolCall, functions))
+            {
+                failedCallIds.Add(toolCall.Id);
+            }
         }
 
         for (var index = toolMessageStart; index < prompts.Count; index++)
         {
             if (prompts[index] is ToolChatMessage toolMessage)
             {
-                results.Add((toolMessage.ToolCallId, string.Concat(toolMessage.Content.Select(part => part.Text))));
+                results.Add(CreateToolResult(
+                    toolMessage.ToolCallId,
+                    string.Concat(toolMessage.Content.Select(part => part.Text)),
+                    failedCallIds.Contains(toolMessage.ToolCallId)));
             }
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Creates the result of a tool call, marked when the call failed, so the chat shows it as failed.
+    /// </summary>
+    /// <param name="callId">The id of the call.</param>
+    /// <param name="result">The text of the result.</param>
+    /// <param name="failed">Whether the call failed.</param>
+    /// <returns>The result.</returns>
+    private static Microsoft.Extensions.AI.FunctionResultContent CreateToolResult(string callId, string result, bool failed)
+    {
+        var content = new Microsoft.Extensions.AI.FunctionResultContent(callId, result);
+
+        return failed
+            ? ToolCallFailures.Mark(content)
+            : content;
     }
 
     /// <summary>
@@ -621,15 +645,15 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
     /// <param name="prompts">The prompts of the request.</param>
     /// <param name="toolCall">The tool call.</param>
     /// <param name="functions">The functions the request offers.</param>
-    /// <returns>A task that completes when the call ran.</returns>
-    private async Task InvokeToolCallAsync(List<ChatMessage> prompts, ChatToolCall toolCall, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
+    /// <returns><see langword="true"/> when the tool ran and reported no failure.</returns>
+    private async Task<bool> InvokeToolCallAsync(List<ChatMessage> prompts, ChatToolCall toolCall, IEnumerable<Microsoft.Extensions.AI.AIFunction> functions)
     {
         var function = functions.FirstOrDefault(x => x.Name == toolCall.FunctionName);
         if (function is null)
         {
             prompts.Add(new ToolChatMessage(toolCall.Id, JsonSerializer.Serialize(new { error = $"Function '{toolCall.FunctionName}' not found." })));
 
-            return;
+            return false;
         }
 
         Microsoft.Extensions.AI.AIFunctionArguments arguments;
@@ -649,7 +673,7 @@ omit optional fields, or split the operation into multiple smaller calls.
 """ : "Invalid JSON in function arguments. Please fix the JSON structure and try again.";
             prompts.Add(new ToolChatMessage(toolCall.Id, JsonSerializer.Serialize(new { error = errorMessage })));
 
-            return;
+            return false;
         }
 
         arguments.Services = _serviceProvider;
@@ -663,7 +687,8 @@ omit optional fields, or split the operation into multiple smaller calls.
 
         try
         {
-            var result = await AIToolInvocation.InvokeAsync(function, arguments);
+            var outcome = await AIToolInvocation.InvokeWithOutcomeAsync(function, arguments);
+            var result = outcome.Result;
             if (result is string str)
             {
                 prompts.Add(new ToolChatMessage(toolCall.Id, str));
@@ -677,11 +702,15 @@ omit optional fields, or split the operation into multiple smaller calls.
                 var resultJson = JsonSerializer.Serialize(result);
                 prompts.Add(new ToolChatMessage(toolCall.Id, resultJson));
             }
+
+            return !outcome.Failed;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error invoking function '{FunctionName}'.", toolCall.FunctionName);
             prompts.Add(new ToolChatMessage(toolCall.Id, JsonSerializer.Serialize(new { error = "Error invoking function." })));
+
+            return false;
         }
     }
 
@@ -748,20 +777,19 @@ omit optional fields, or split the operation into multiple smaller calls.
                     : responses[index].Reason;
 
                 prompts.Add(new ToolChatMessage(toolCall.Id, rejected));
-                results.Add(new Microsoft.Extensions.AI.FunctionResultContent(toolCall.Id, rejected));
+                results.Add(CreateToolResult(toolCall.Id, rejected, failed: true));
 
                 continue;
             }
 
             var before = prompts.Count;
-
-            await InvokeToolCallAsync(prompts, toolCall, functions);
+            var succeeded = await InvokeToolCallAsync(prompts, toolCall, functions);
 
             var result = prompts.Count > before && prompts[^1] is ToolChatMessage toolMessage
                 ? string.Concat(toolMessage.Content.Select(part => part.Text))
                 : string.Empty;
 
-            results.Add(new Microsoft.Extensions.AI.FunctionResultContent(toolCall.Id, result));
+            results.Add(CreateToolResult(toolCall.Id, result, failed: !succeeded));
         }
 
         updates.Add(new Microsoft.Extensions.AI.ChatResponseUpdate(

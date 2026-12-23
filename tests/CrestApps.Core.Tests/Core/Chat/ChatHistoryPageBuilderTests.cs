@@ -203,6 +203,17 @@ public sealed class ChatHistoryPageBuilderTests
     }
 
     [Fact]
+    public void Build_FailedCallWithoutDetails_IsStillFailed()
+    {
+        AIChatSessionPrompt[] prompts = [User("q1"), Assistant("a1", calls: Call("failed", ChatTurnToolCallStatus.Failed, "{}", _longText)), User("q2"), Assistant("a2")];
+
+        var message = Build(prompts, 10).Messages[1];
+
+        Assert.Equal(["failed"], message.ToolCallsWithoutDetails);
+        Assert.Equal(ChatTurnToolCallStatus.Failed, Assert.Single(message.ToolCalls).Status);
+    }
+
+    [Fact]
     public void Build_ShortDetails_AreSent()
     {
         AIChatSessionPrompt[] prompts = [User("q1"), Assistant("a1", calls: Call("short", ChatTurnToolCallStatus.Completed, "{}", "done")), User("q2"), Assistant("a2")];

@@ -825,6 +825,23 @@ public sealed class AgentToolApprovalTests
     }
 
     [Fact]
+    public void AFailedCallOfTheAgent_IsKeptAsFailed_AndIsNotMadeAgain()
+    {
+        var run = new ChatTurnAgentRun { CallId = AgentCallId, AgentName = AgentName };
+
+        AgentRunHistory.Record(run, new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("missing-1", "missing")]));
+        AgentRunHistory.Record(run, new ChatResponseUpdate(ChatRole.Tool, [ToolCallFailures.Mark(new FunctionResultContent("missing-1", "Not found."))]));
+
+        Assert.Equal(ChatTurnToolCallStatus.Failed, Assert.Single(run.ToolCalls).Status);
+
+        // The agent that continues reads the call and its result, as it reads the ones that worked.
+        var history = AgentRunHistory.BuildResumeHistory("Clean up", new AgentRunResumption(run, new Dictionary<string, bool>()));
+
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], history.Select(message => message.Role));
+        Assert.Equal("Not found.", Assert.IsType<FunctionResultContent>(Assert.Single(history[2].Contents)).Result?.ToString());
+    }
+
+    [Fact]
     public void TheAgentsRun_BecomesTheConversationTheAgentContinuesFrom()
     {
         var run = new ChatTurnAgentRun { CallId = AgentCallId, AgentName = AgentName };

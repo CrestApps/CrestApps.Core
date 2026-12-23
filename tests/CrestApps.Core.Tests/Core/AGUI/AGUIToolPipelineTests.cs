@@ -122,6 +122,7 @@ public sealed class AGUIToolPipelineTests
                 new ChatTurnToolCall { CallId = "c4", Name = "approved_before", Arguments = "{}", Status = ChatTurnToolCallStatus.Approved },
                 new ChatTurnToolCall { CallId = "c5", Name = "asks_now", Arguments = "{}", Result = $"Tool call invocation was rejected by the approver and must not be retried. {ToolApprovalRequests.NowRequiresApprovalReason}", Status = ChatTurnToolCallStatus.Rejected },
                 new ChatTurnToolCall { CallId = "c6", Name = "unanswered", Arguments = "{}", Result = $"Tool call invocation rejected. {ToolApprovalRequests.NotAnsweredReason}", Status = ChatTurnToolCallStatus.Rejected },
+                new ChatTurnToolCall { CallId = "c7", Name = "missing", Arguments = "{}", Result = "Error: Requested function \"missing\" not found.", Status = ChatTurnToolCallStatus.Failed },
             ],
         });
 
@@ -129,14 +130,14 @@ public sealed class AGUIToolPipelineTests
 
         var calls = history[0].Contents.OfType<FunctionCallContent>().ToList();
         Assert.Equal(ChatRole.Assistant, history[0].Role);
-        Assert.Equal(["c1", "c2", "c5", "c6"], calls.Select(call => call.CallId));
+        Assert.Equal(["c1", "c2", "c5", "c6", "c7"], calls.Select(call => call.CallId));
         Assert.Equal("A-1", calls[0].Arguments["id"]?.ToString());
 
         var results = history[1].Contents.OfType<FunctionResultContent>().ToList();
         Assert.Equal(ChatRole.Tool, history[1].Role);
         // A user who denied a call may ask for it later, so the model is not told never to make it again.
         Assert.Equal(
-            ["shipped", ToolApprovalRequests.NotAllowedReason, ToolApprovalRequests.NowRequiresApprovalReason, ToolApprovalRequests.NotAnsweredReason],
+            ["shipped", ToolApprovalRequests.NotAllowedReason, ToolApprovalRequests.NowRequiresApprovalReason, ToolApprovalRequests.NotAnsweredReason, "Error: Requested function \"missing\" not found."],
             results.Select(result => result.Result?.ToString()));
     }
 

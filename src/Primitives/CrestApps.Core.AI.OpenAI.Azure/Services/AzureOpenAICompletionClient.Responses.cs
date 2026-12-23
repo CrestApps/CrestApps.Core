@@ -130,14 +130,10 @@ public sealed partial class AzureOpenAICompletionClient
             // checked before a person is asked.
             builder.UseToolApprovalAccessCheck();
 
-            builder.Use((innerClient, services) =>
+            builder.UseToolInvocation(_loggerFactory, client =>
             {
-                var functionInvokingClient = new FunctionInvokingChatClient(innerClient, _loggerFactory, services)
-                {
-                    MaximumIterationsPerRequest = _defaultOptions.MaximumIterationsPerRequest,
-                };
-
-                return functionInvokingClient.UseTextToolResults();
+                client.MaximumIterationsPerRequest = _defaultOptions.MaximumIterationsPerRequest;
+                client.UseTextToolResults();
             });
 
             // Innermost, as in NamedAICompletionClient, so every round trip and the tool calls between them are traced.

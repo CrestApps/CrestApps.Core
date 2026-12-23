@@ -95,11 +95,28 @@ The chat UI uses `RunAgent` by default. Set `protocol: 'legacy'` in the chat con
 | `RUN_STARTED` / `RUN_FINISHED` / `RUN_ERROR` | Every run. `RUN_FINISHED` has a `success` outcome (with `pendingToolCallIds` when frontend tools wait for the client) or an `interrupt` outcome. Errors the hub reports to the caller (an unknown profile, a refused session, a rate limit) end the run with `RUN_ERROR`; a refused session start has the code `session_start_rejected`. |
 | `TEXT_MESSAGE_START` / `CONTENT` / `END` | The answer. Its message id is the id of the stored assistant message, so a client can rate or copy it. Text the model writes again after a tool call is a new text message whose id ends with `-1`, `-2`, and so on. |
 | `REASONING_START` … `REASONING_END` | The model's visible reasoning, when the model streams it. |
-| `TOOL_CALL_START` / `ARGS` / `END` / `RESULT` | Every tool call and its result: the profile's tools, MCP and agent tools, page tools, and the shared state tool. Results are cut to 4,000 characters. |
+| `TOOL_CALL_START` / `ARGS` / `END` / `RESULT` | Every tool call and its result: the profile's tools, MCP and agent tools, page tools, and the shared state tool. Results are cut to 4,000 characters. The `RESULT` of a call that failed has `"metadata": { "failed": true }`, see [Calls that failed](#calls-that-failed). |
 | `STATE_SNAPSHOT` / `STATE_DELTA` | The shared state, and each change the agent makes, as JSON Patch. |
 | `CUSTOM` | `crestapps.assistant_message` (the assistant message's title and appearance), `crestapps.references` (its citations and files), `crestapps.message_replaced` (the output checks replaced what streamed), `crestapps.tool_calls_resolved` (the approvals of a paused message, after a resume), `crestapps.tool_call_display` (the title of a tool call, such as the agent's title for a call to an agent, right after its `TOOL_CALL_END`; it is kept as `ChatTurnToolCall.DisplayText`). |
 
 The tool calls are stored with the assistant message (`ChatTurnToolActivity`), so the session history shows them again and the next turns of the conversation replay the calls and their results to the model.
+
+## Calls that failed
+
+The chat shows a tick on a call that worked, and a warning icon with **Failed** (`aguiFailedLabel` in the chat configuration) on one that did not. A call failed when:
+
+- the model asked for a tool this chat does not offer, or that does not exist
+- the tool threw an exception
+- the [access gate](tools.md#access-rules-who-may-call-a-tool) refused it
+- the tool said so with `AIToolInvocation.ReportFailure()`, as the MCP, A2A and agent tools do
+
+Such a call is stored with `ChatTurnToolCallStatus.Failed`, and the `metadata` of its `TOOL_CALL_RESULT` event has `failed: true`. The text of a result is never read for it: a tool that answers "Nothing was changed" without reporting a failure keeps its tick. A call the person denied shows **Denied**.
+
+`ToolCallFailures.IsFailure(result)` tells whether a `FunctionResultContent` is the result of a failed call. The built-in clients mark these results. A completion client or orchestrator of your own does so when it calls `UseToolInvocation()` in place of `UseFunctionInvocation()`:
+
+```csharp
+builder.UseToolInvocation(loggerFactory, client => client.UseTextToolResults());
+```
 
 ## Page context
 

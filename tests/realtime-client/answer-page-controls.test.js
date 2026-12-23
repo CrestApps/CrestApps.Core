@@ -330,6 +330,14 @@ test('pages the agent asked for at once count as the one that opened, and the ot
     assert.ok(!html(0).includes('fa-spin') && !html(0).includes('data-agui-keep-going'));
 });
 
+test('a page that failed to open does not count as opened, so the other calls are not shown as skipped', () => {
+    const { app, cards } = startChat();
+
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [{ id: 'page', name: 'page_navigate', status: 'failed' }, { id: 'search', name: 'store_search', status: 'requested' }] });
+
+    assert.deepEqual(cards(), [['page: Failed', 'search: Running']]);
+});
+
 test('after five pages in a row the chat asks whether to keep going, and goes on only when the user says so', async () => {
     const { app, page, html } = startChat();
     const container = page.document.querySelector('#chat-container');
@@ -561,6 +569,56 @@ for (const [answer, status, label] of [['allowed', 'approved', 'Allowed'], ['den
         assert.deepEqual(cards(), [[`order: ${label}`], ['next: Done']]);
     });
 }
+
+test('a call that failed shows a warning instead of the tick, while it streams and in a saved chat', () => {
+    const live = startChat();
+    const saved = startChat();
+    const run = { message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set(['denied']) };
+
+    for (const [id, metadata] of [['worked'], ['failed', { failed: true }], ['denied']]) {
+        live.app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: id, toolCallName: 'store_search', parentMessageId: 'm1' });
+        live.app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: id, content: 'Error: only the metadata counts.', metadata });
+    }
+
+    // The session has the numbers of ChatTurnToolCallStatus. A chat saved before "failed" existed has "completed".
+    saved.app.addMessage({
+        id: 'm1',
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+            { callId: 'worked', name: 'store_search', status: 1, result: 'Error: only the status counts.' },
+            { callId: 'failed', name: 'store_search', status: 6 },
+            { callId: 'denied', name: 'store_search', status: 4 }
+        ]
+    });
+
+    for (const { cards, html } of [live, saved]) {
+        assert.deepEqual(cards(), [['worked: Done', 'failed: Failed', 'denied: Denied']]);
+        assert.deepEqual(Array.from(html(0).matchAll(/fa-(check|triangle-exclamation|ban)"/g), match => match[1]), ['check', 'triangle-exclamation', 'ban']);
+    }
+});
+
+test('a call the user allowed that then fails shows it where the user answered', () => {
+    const { app, cards, html } = startChat();
+
+    app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [askingCall('approved')] });
+
+    const run = { message: null, toolCalls: {}, references: {}, content: '', rejectedCallIds: new Set() };
+
+    app.handleAGUIEvent(run, { type: 'TOOL_CALL_START', toolCallId: 'order', toolCallName: 'store_place_order', parentMessageId: 'm2' });
+    app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'order', content: 'Error: Function failed.', metadata: { failed: true } });
+
+    assert.deepEqual(cards(), [['order: Failed'], []]);
+    assert.ok(html(0).includes('fa-triangle-exclamation') && !html(0).includes('fa-check'));
+
+    // A saved chat, whose cards load their details when they are opened.
+    const saved = startChat();
+
+    saved.app.addMessage({ id: 'm1', role: 'assistant', content: '', toolCalls: [askingCall('approved')], toolCallsWithoutDetails: ['order'] });
+    saved.app.addMessage({ id: 'm2', role: 'assistant', content: 'It did not work.', toolCalls: [askingCall('failed', { interruptId: null })], toolCallsWithoutDetails: ['order'] });
+
+    assert.deepEqual(saved.cards(), [['order: Failed'], []]);
+});
 
 test('a run that stops before the result leaves no card running, and Clear highlight stays with the answer', () => {
     const { app, cards, html } = startChat();

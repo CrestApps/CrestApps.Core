@@ -102,6 +102,7 @@ internal sealed class AgentProxyTool : AIFunction
             if (agentProfile is null)
             {
                 logger.LogWarning("Agent profile '{AgentName}' not found.", _agentProfileName);
+                AIToolInvocation.ReportFailure();
 
                 return $"Agent '{_agentProfileName}' is not available.";
             }

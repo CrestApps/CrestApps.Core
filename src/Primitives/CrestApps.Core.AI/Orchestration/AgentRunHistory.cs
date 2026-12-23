@@ -48,7 +48,9 @@ internal static class AgentRunHistory
                         // A call a person rejected keeps that status; its result is the rejection the model reads.
                         if (answered.Status != ChatTurnToolCallStatus.Rejected)
                         {
-                            answered.Status = ChatTurnToolCallStatus.Completed;
+                            answered.Status = ToolCallFailures.IsFailure(result)
+                                ? ChatTurnToolCallStatus.Failed
+                                : ChatTurnToolCallStatus.Completed;
                         }
                     }
 
@@ -98,7 +100,7 @@ internal static class AgentRunHistory
         };
 
         var answered = run.ToolCalls
-            .Where(call => call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected &&
+            .Where(call => call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected or ChatTurnToolCallStatus.Failed &&
                 call.Result is not null &&
                 !string.IsNullOrEmpty(call.CallId))
             .ToList();

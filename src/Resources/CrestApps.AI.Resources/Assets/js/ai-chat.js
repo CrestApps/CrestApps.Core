@@ -99,6 +99,8 @@ window.coreAIChatManager = function () {
         aguiClearHighlightLabel: 'Clear highlight',
         aguiAllowedLabel: 'Allowed',
         aguiDeniedLabel: 'Denied',
+        // A call whose result says that it failed or was refused.
+        aguiFailedLabel: 'Failed',
         aguiWaitingLabel: 'Waiting for your answer',
         aguiRunningLabel: 'Running',
         // A call that never ran, because a call before it opened another page.
@@ -540,7 +542,7 @@ window.coreAIChatManager = function () {
     const aguiFieldTools = ['page_highlight_field', 'page_set_form_field', 'page_set_live_field'];
 
     // The order of ChatTurnToolCallStatus on the server, for tool calls loaded with a session.
-    const aguiToolCallStatuses = ['requested', 'completed', 'awaitingApproval', 'approved', 'rejected', 'awaitingClient'];
+    const aguiToolCallStatuses = ['requested', 'completed', 'awaitingApproval', 'approved', 'rejected', 'awaitingClient', 'failed'];
 
     function escapeHtmlText(text) {
         return String(text ?? '')
@@ -755,7 +757,7 @@ window.coreAIChatManager = function () {
                 continue;
             }
 
-            let status = call.isRunning ? 'requested' : call.status || 'requested';
+            let status = call.isRunning ? 'requested' : call.hasFailed ? 'failed' : call.status || 'requested';
 
             if (status === 'requested' && hasOpenedPage) {
                 status = 'skipped';
@@ -770,6 +772,9 @@ window.coreAIChatManager = function () {
             } else if (status === 'rejected') {
                 icon = 'fa-solid fa-ban';
                 state = defaultConfig.aguiDeniedLabel;
+            } else if (status === 'failed') {
+                icon = 'fa-solid fa-triangle-exclamation';
+                state = defaultConfig.aguiFailedLabel;
             } else if (status === 'skipped') {
                 icon = 'fa-solid fa-minus';
                 state = defaultConfig.aguiSkippedLabel;
@@ -2268,17 +2273,20 @@ window.coreAIChatManager = function () {
                         call.answeredEarlier = true;
 
                         const isRunning = asked.status === 'approved' && call.status === 'requested' && message.isStreaming === true;
+                        // The user allowed the call, and it failed when it ran.
+                        const hasFailed = asked.status === 'approved' && call.status === 'failed';
                         const result = asked.status === 'rejected' ? asked.result : call.result;
                         // The result is in the message that made the call again, so its details are loaded from there.
                         const detailsOmitted = asked.status === 'rejected' ? asked.detailsOmitted : call.detailsOmitted;
 
-                        if (asked.isRunning !== isRunning || asked.result !== result || asked.detailsOmitted !== detailsOmitted) {
+                        if (asked.isRunning !== isRunning || !!asked.hasFailed !== hasFailed || asked.result !== result || asked.detailsOmitted !== detailsOmitted) {
                             // The card's own input can have been left out while the call that was made again has it.
                             if (asked.detailsOmitted && !detailsOmitted) {
                                 asked.arguments = call.arguments || asked.arguments;
                             }
 
                             asked.isRunning = isRunning;
+                            asked.hasFailed = hasFailed;
                             asked.result = result;
                             asked.detailsOmitted = detailsOmitted;
                             asked.detailsMessageId = detailsOmitted && asked.status !== 'rejected' ? message.id : null;
@@ -3424,7 +3432,7 @@ window.coreAIChatManager = function () {
                             if (call) {
                                 call.result = typeof evt.content === 'string' ? evt.content : JSON.stringify(evt.content ?? '');
                                 // A call the user denied comes back with the rejection as its result.
-                                call.status = run.rejectedCallIds.has(evt.toolCallId) ? 'rejected' : 'completed';
+                                call.status = run.rejectedCallIds.has(evt.toolCallId) ? 'rejected' : evt.metadata?.failed === true ? 'failed' : 'completed';
                                 this.refreshAGUIMessage(run);
                             }
 

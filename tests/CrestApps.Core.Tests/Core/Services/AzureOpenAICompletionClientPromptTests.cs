@@ -886,6 +886,56 @@ public sealed class AzureOpenAICompletionClientPromptTests
 #pragma warning restore MEAI001
 
     /// <summary>
+    /// Verifies the Chat Completions tool-calling loop marks the result of a call that failed, as the function-invoking
+    /// chat client does, and leaves the result of one that worked alone.
+    /// </summary>
+    /// <param name="toolName">The name of the offered tool. The model always calls <c>content-agent</c>.</param>
+    /// <param name="behavior">What the tool does.</param>
+    /// <param name="expectedFailure">Whether the call fails.</param>
+    [Theory]
+    [InlineData("content-agent", "works", false)]
+    [InlineData("content-agent", "refuses", true)]
+    [InlineData("content-agent", "throws", true)]
+    [InlineData("another-tool", "works", true)]
+    public async Task Streaming_MarksTheResultOfACallThatFailed(string toolName, string behavior, bool expectedFailure)
+    {
+        var tool = Microsoft.Extensions.AI.AIFunctionFactory.Create(
+            () =>
+            {
+                if (behavior == "throws")
+                {
+                    throw new InvalidOperationException("Broken.");
+                }
+
+                if (behavior == "refuses")
+                {
+                    AIToolInvocation.ReportFailure();
+                }
+
+                return "done";
+            },
+            toolName);
+        using var clientContext = CreateCompletionClient(
+            streaming: true,
+            [new SingleToolHandler(tool)],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object,
+            streamingResponse: CreateStreamingToolCallResponse());
+        using var scope = AIInvocationScope.Begin();
+        var results = new List<Microsoft.Extensions.AI.FunctionResultContent>();
+
+        await foreach (var update in clientContext.Client.CompleteStreamingAsync(
+            [new AIChatMessage(AIChatRole.User, "Delete item 7.")],
+            new AICompletionContext { ChatDeploymentName = DeploymentName },
+            TestContext.Current.CancellationToken))
+        {
+            results.AddRange(update.Contents.OfType<Microsoft.Extensions.AI.FunctionResultContent>());
+        }
+
+        Assert.NotEmpty(results);
+        Assert.All(results, result => Assert.Equal(expectedFailure, ToolCallFailures.IsFailure(result)));
+    }
+
+    /// <summary>
     /// Verifies the Chat Completions tool-calling loop tells a tool the id of the call it answers, and ends the turn
     /// without asking the model again when the tool is an agent that paused for a person's approval. Without a pause
     /// the loop asks the model again after the tool call.

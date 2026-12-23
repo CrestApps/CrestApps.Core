@@ -277,7 +277,7 @@ internal static class ChatTurnResume
         return approvedCallIds.Count > 0 &&
             (resumedCalls ?? []).Any(call => call.CallId is not null &&
                 approvedCallIds.Contains(call.CallId) &&
-                (call.Status == ChatTurnToolCallStatus.Completed || call.Result is not null));
+                (call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Failed || call.Result is not null));
     }
 
     /// <summary>

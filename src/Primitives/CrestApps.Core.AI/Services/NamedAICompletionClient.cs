@@ -412,7 +412,7 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
             // On top of the function invocation: a call that waits for an approval is checked before a person is
             // asked, so nobody approves a call the access gate would refuse.
             builder.UseToolApprovalAccessCheck();
-            builder.UseFunctionInvocation(LoggerFactory, ConfigureFunctionInvocation);
+            builder.UseToolInvocation(LoggerFactory, ConfigureFunctionInvocation);
         }
 
         // Tool-enabled requests can carry non-serializable delegate metadata in the tool graph,
