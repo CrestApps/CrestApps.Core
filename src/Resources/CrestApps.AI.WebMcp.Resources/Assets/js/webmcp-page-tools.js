@@ -1617,7 +1617,18 @@
 
     function leave(action) {
       leavingUntil = Date.now() + navigateDelayMs + LEAVING_MS;
+      announceClosing(leavingUntil);
       setTimeout(action, navigateDelayMs);
+    }
+
+    // Tells the chat on the page until when another page may take the place of this one, so it starts nothing that would
+    // be cut off. Zero when no page opens after all.
+    function announceClosing(until) {
+      var win = doc.defaultView;
+
+      if (win && typeof win.CustomEvent === 'function') {
+        win.dispatchEvent(new win.CustomEvent('crestapps-webmcp-page-closing', { detail: { until: until } }));
+      }
     }
 
     return [
@@ -1715,6 +1726,7 @@
 
           // The site takes a moment to answer, and a call made in that moment is also one too many.
           askingForPage = true;
+          announceClosing(Date.now() + PAGE_CHECK_MS + navigateDelayMs + LEAVING_MS);
 
           var isMissing;
 
@@ -1725,6 +1737,8 @@
           }
 
           if (isMissing) {
+            announceClosing(0);
+
             throw new Error('The site has no page at "' + url.pathname + url.search + '" (404). Do not guess addresses: call page_list_links to find the page to open.');
           }
 

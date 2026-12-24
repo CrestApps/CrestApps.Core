@@ -6,7 +6,9 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using CrestApps.Core.AI.AGUI;
 using CrestApps.Core.AI.Capabilities;
+using CrestApps.Core.AI.Chat.AGUI;
 using CrestApps.Core.AI.Chat.Models;
 using CrestApps.Core.AI.Chat.Realtime;
 using CrestApps.Core.AI.Clients;
@@ -18,6 +20,7 @@ using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Profiles;
 using CrestApps.Core.AI.Realtime;
 using CrestApps.Core.AI.ResponseHandling;
+using CrestApps.Core.AI.Security;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
@@ -51,6 +54,12 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
     private SavedSelection _savedSelection;
 
+    // The turn this invocation streams, or null when it streams none that the user can stop (a voice turn). A hub
+    // instance serves one invocation.
+    private ChatTurnRun _turnRun;
+    private HubCallerContext _turnContext;
+    private IGroupManager _turnGroups;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatInteractionHubBase"/> class.
     /// </summary>
@@ -68,6 +77,25 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
     }
 
     protected ILogger Logger { get; }
+
+    /// <summary>
+    /// Gets the context of the caller. The context SignalR gives a hub cannot be read once the client is gone, and a turn
+    /// goes on after that, so a turn keeps its own.
+    /// </summary>
+    protected new HubCallerContext Context
+    {
+        get => _turnContext ?? base.Context;
+        set => base.Context = value;
+    }
+
+    /// <summary>
+    /// Gets the groups of the hub. Like <see cref="Context"/>, they stay available to a turn whose client is gone.
+    /// </summary>
+    protected new IGroupManager Groups
+    {
+        get => _turnGroups ?? base.Groups;
+        set => base.Groups = value;
+    }
 
     /// <summary>
     /// Executes an action within a service scope. Override in a host that needs a
@@ -120,6 +148,19 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
             await RunAsUserAsync(scope.ServiceProvider, user, action);
         });
+    }
+
+    /// <summary>
+    /// Executes the turn of a streaming invocation. The turn ends once its scope is gone, so what it saved is there for
+    /// the turn that waited for it.
+    /// </summary>
+    /// <param name="action">The action.</param>
+    private async Task RunTurnInScopeAsync(Func<IServiceProvider, Task> action)
+    {
+        using (_turnRun)
+        {
+            await RunStreamInScopeAsync(action);
+        }
     }
 
     private static async Task RunAsUserAsync(IServiceProvider services, ClaimsPrincipal user, Func<IServiceProvider, Task> action)
@@ -256,6 +297,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
         try
         {
+            if (await WasDeletedMeanwhileAsync(services, interaction.ItemId))
+            {
+                return;
+            }
+
             await SaveInteractionChangesAsync(interactionManager, interaction, invocationContext);
             await CommitChangesAsync(services);
         }
@@ -504,15 +550,19 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             interaction.Title,
             interaction.ConnectionName,
             DeploymentId = interaction.ChatDeploymentName,
-            Messages = prompts.Select(message => new AIChatResponseMessageDetailed
-            {
-                Id = message.ItemId,
-                Role = message.Role.Value,
-                IsGeneratedPrompt = message.IsGeneratedPrompt,
-                Title = message.Title,
-                Content = message.Text,
-                References = message.References,
-            }),
+            // The part of an answer before a message that joined it can have only called tools: it has nothing to show.
+            Messages = prompts
+                .Where(message => message.Role != ChatRole.Assistant || message.IsStopped || !string.IsNullOrEmpty(message.Text))
+                .Select(message => new AIChatResponseMessageDetailed
+                {
+                    Id = message.ItemId,
+                    Role = message.Role.Value,
+                    IsGeneratedPrompt = message.IsGeneratedPrompt,
+                    IsStopped = message.IsStopped,
+                    Title = message.Title,
+                    Content = message.Text,
+                    References = message.References,
+                }),
         };
     }
 
@@ -740,15 +790,208 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
     /// <summary>
     /// Streams a chat response for the given prompt.
     /// </summary>
+    /// <remarks>
+    /// The answer keeps going for a while when the connection drops, for example when the page is reloaded, so it is saved;
+    /// a stop the user asks for ends it at once. The page that takes over follows it with <see cref="WatchAnswer"/> and
+    /// stops it with <see cref="StopAnswer"/>.
+    /// </remarks>
     /// <param name="itemId">The item id.</param>
     /// <param name="prompt">The prompt.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     public virtual ChannelReader<CompletionPartialMessage> SendMessage(string itemId, string prompt, CancellationToken cancellationToken)
     {
         var channel = Channel.CreateUnbounded<CompletionPartialMessage>();
-        _ = RunStreamInScopeAsync(services => HandlePromptAsync(channel.Writer, services, itemId, prompt, cancellationToken));
+        var connectionAborted = Context?.ConnectionAborted ?? CancellationToken.None;
+        var options = _services.GetService<IOptions<AGUIChatOptions>>()?.Value ?? new AGUIChatOptions();
+        var turnCancellation = new AGUIRunCancellation(options.DisconnectedRunTimeout, cancellationToken, connectionAborted);
+
+        // The turn can outlive the client, and with it what SignalR gave this hub. Clients is kept once it was read.
+        _ = Clients;
+        _turnContext = Context;
+        _turnGroups = Groups;
+        _turnRun = new ChatTurnRun(itemId, Context?.ConnectionId, cancellationToken, connectionAborted, turnCancellation);
+        _ = RunTurnInScopeAsync(services => AnswerPromptAsync(channel.Writer, services, itemId, prompt, turnCancellation));
 
         return channel.Reader;
+    }
+
+    private async Task AnswerPromptAsync(
+        ChannelWriter<CompletionPartialMessage> writer,
+        IServiceProvider services,
+        string itemId,
+        string prompt,
+        AGUIRunCancellation turnCancellation)
+    {
+        using (turnCancellation)
+        {
+            await HandlePromptAsync(writer, services, itemId, prompt, turnCancellation.Token);
+
+            _turnRun.EndAnswer();
+
+            // The page that took over loaded the interaction before the answer was saved, and joined its group.
+            if (turnCancellation.ConnectionLost && !string.IsNullOrWhiteSpace(itemId))
+            {
+                await Clients.Group(GetInteractionGroupName(itemId)).AnswerEnded(itemId);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Follows an answer that goes on although its page is gone, for the page that took over. As long as a page asks, the
+    /// answer is not cut off after <see cref="AGUIChatOptions.DisconnectedRunTimeout"/>. The page is told with
+    /// <see cref="IChatInteractionHubClient.AnswerEnded"/> once the answer ended.
+    /// </summary>
+    /// <param name="itemId">The item id.</param>
+    /// <returns><see langword="true"/> while such an answer is being written; otherwise, <see langword="false"/>. An answer
+    /// that streams to an open page is not one.</returns>
+    public virtual async Task<bool> WatchAnswer(string itemId)
+    {
+        var isAnswering = false;
+
+        if (!ChatTurnRun.HasLeftAnswer(itemId))
+        {
+            return false;
+        }
+
+        await RunInScopeAsync(async services =>
+        {
+            // The page asks again and again, so an interaction that was deleted meanwhile is no error.
+            if (await services.GetRequiredService<ICatalogManager<ChatInteraction>>().FindByIdAsync(itemId) is null)
+            {
+                return;
+            }
+
+            var interaction = await FindAccessibleInteractionAsync(services, itemId);
+
+            isAnswering = interaction is not null && ChatTurnRun.KeepLeftAnswersGoing(interaction.ItemId);
+        });
+
+        return isAnswering;
+    }
+
+    /// <summary>
+    /// Stops an answer that goes on although its page is gone. What it had is saved, marked as stopped.
+    /// </summary>
+    /// <param name="itemId">The item id.</param>
+    public virtual Task StopAnswer(string itemId)
+    {
+        return RunInScopeAsync(async services =>
+        {
+            var interaction = await FindAccessibleInteractionAsync(services, itemId);
+
+            if (interaction is not null)
+            {
+                ChatTurnRun.StopLeftAnswers(interaction.ItemId);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Hands a message to the answer that is being written in a chat interaction, so the assistant takes it into account at
+    /// its next step without losing the work it has done. The turn has to run in this process, for this connection.
+    /// </summary>
+    /// <param name="itemId">The item id.</param>
+    /// <param name="steerId">The id the client gives the message. The turn's partial messages name the message by it.</param>
+    /// <param name="text">The message.</param>
+    /// <returns>Whether the turn took the message. A turn takes one while the assistant works through tool calls; the client
+    /// stops the turn and sends the message as the next one when it is not taken.</returns>
+    public virtual async Task<SteerRunResult> SteerRun(string itemId, string steerId, string text)
+    {
+        var result = new SteerRunResult();
+
+        if (string.IsNullOrWhiteSpace(text) || !SteeredTurn.IsValidId(steerId))
+        {
+            return result;
+        }
+
+        text = text.Trim();
+
+        await RunInScopeAsync(async services =>
+        {
+            var interaction = await FindAccessibleInteractionAsync(services, itemId);
+
+            if (interaction is null || ChatTurnRun.FindOpenSteering(interaction.ItemId, Context.ConnectionId) is not { } steering)
+            {
+                return;
+            }
+
+            var usesDelimiters = services.GetService<IOptions<PromptSecurityOptions>>()?.Value.EnableChatInteractionInputDelimiters == true;
+
+            result.IsAccepted = steering.TryAdd(new SteerMessage(steerId, text, usesDelimiters ? UserInputDelimiters.Wrap(text) : text));
+        });
+
+        return result;
+    }
+
+    /// <summary>
+    /// Takes back a message <see cref="SteerRun"/> accepted, when the client stops the turn or lost its answer.
+    /// </summary>
+    /// <param name="itemId">The item id.</param>
+    /// <param name="steerId">The id the client gave the message.</param>
+    /// <returns><see langword="true"/> when the message is part of the conversation already; <see langword="false"/> when it
+    /// is not and never will be, so the client can send it.</returns>
+    public virtual async Task<bool> WithdrawSteer(string itemId, string steerId)
+    {
+        var isApplied = false;
+
+        if (!SteeredTurn.IsValidId(steerId))
+        {
+            return isApplied;
+        }
+
+        await RunInScopeAsync(async services =>
+        {
+            var interaction = await FindAccessibleInteractionAsync(services, itemId);
+
+            if (interaction is null)
+            {
+                return;
+            }
+
+            var isWithdrawn = await ChatTurnRun.WithdrawSteerAsync(interaction.ItemId, steerId, Context.ConnectionAborted);
+
+            if (isWithdrawn is not null)
+            {
+                isApplied = !isWithdrawn.Value;
+
+                return;
+            }
+
+            // The turn is over: the message is in the conversation, or the turn ended without it.
+            var prompts = await services.GetRequiredService<IChatInteractionPromptStore>().GetPromptsAsync(interaction.ItemId);
+
+            isApplied = prompts.Any(prompt => prompt.TryGet<SteerMetadata>(out var metadata) && metadata.SteerId == steerId);
+        });
+
+        return isApplied;
+    }
+
+    private async Task<ChatInteraction> FindAccessibleInteractionAsync(IServiceProvider services, string itemId)
+    {
+        if (string.IsNullOrWhiteSpace(itemId))
+        {
+            await Clients.Caller.ReceiveError(GetRequiredFieldMessage(nameof(itemId)));
+
+            return null;
+        }
+
+        var interaction = await services.GetRequiredService<ICatalogManager<ChatInteraction>>().FindByIdAsync(itemId);
+
+        if (interaction is null)
+        {
+            await Clients.Caller.ReceiveError(GetInteractionNotFoundMessage());
+
+            return null;
+        }
+
+        if (!await AuthorizeAsync(services, interaction))
+        {
+            await Clients.Caller.ReceiveError(GetNotAuthorizedMessage());
+
+            return null;
+        }
+
+        return interaction;
     }
 
     /// <summary>
@@ -785,8 +1028,10 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 return;
             }
 
-            var prompts = await promptStore.GetPromptsAsync(itemId);
+            // Joined before the messages are read, so the end of an answer that is saved in between is not missed.
             await Groups.AddToGroupAsync(Context.ConnectionId, GetInteractionGroupName(interaction.ItemId));
+
+            var prompts = await promptStore.GetPromptsAsync(itemId);
             await Clients.Caller.LoadInteraction(CreateInteractionPayload(interaction, prompts));
         });
     }
@@ -907,6 +1152,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
                 return;
             }
+
+            // The page stops the answer that is being written before it clears the history. One that goes on without its
+            // page is stopped here. What they had is saved first, or it would come back in the cleared history.
+            ChatTurnRun.StopLeftAnswers(itemId);
+            await ChatTurnRun.WaitForEarlierAsync(itemId, next: null, _timeProvider, CancellationToken.None);
 
             var clearedPrompts = await promptStore.GetPromptsAsync(itemId);
 
@@ -1868,6 +2118,10 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                 return;
             }
 
+            // A message sent right after a Stop must find what the stopped answer had, so that turn saves first. An answer
+            // whose page is gone goes on, and is waited for as well: it is part of what this message follows.
+            await ChatTurnRun.WaitForEarlierAsync(itemId, _turnRun, _timeProvider, cancellationToken);
+
             var interactionManager = services.GetRequiredService<ICatalogManager<ChatInteraction>>();
             var interaction = await interactionManager.FindByIdAsync(itemId, cancellationToken);
             if (interaction == null)
@@ -1897,7 +2151,11 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
             prompt = prompt.Trim();
 
-            await Groups.AddToGroupAsync(Context.ConnectionId, GetInteractionGroupName(interaction.ItemId), cancellationToken);
+            // A connection that dropped while the turn waited for an earlier one cannot join anymore.
+            if (_turnRun?.HasLostPage != true)
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, GetInteractionGroupName(interaction.ItemId), cancellationToken);
+            }
 
             var promptStore = services.GetRequiredService<IChatInteractionPromptStore>();
             var handlerResolver = services.GetRequiredService<IChatResponseHandlerResolver>();
@@ -1970,18 +2228,7 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             // connection. It is released before the answer streams, so the time the model takes is not spent holding it.
             await CommitChangesAsync(services);
 
-            var assistantPrompt = new ChatInteractionPrompt
-            {
-                ItemId = GenerateId(),
-                ChatInteractionId = itemId,
-                Role = ChatRole.Assistant,
-                CreatedUtc = utcNow,
-            };
-
-            if (handlerContext.AssistantAppearance is not null)
-            {
-                assistantPrompt.Put(handlerContext.AssistantAppearance);
-            }
+            var assistantPrompt = CreateAssistantPrompt(itemId, handlerContext.AssistantAppearance, utcNow);
 
             using var builder = ZString.CreateStringBuilder();
             var contentItemIds = new HashSet<string>();
@@ -1991,28 +2238,74 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
 
             string lastResponseId = null;
 
-            await foreach (var chunk in handlerResult.ResponseStream.WithCancellation(cancellationToken))
+            // The tool calls of the turn that an earlier assistant message was saved with, and the pictures it shows. A
+            // message that joins the running turn ends the assistant message so far.
+            var savedToolCallCount = 0;
+            var shownReferences = new HashSet<string>();
+
+            // Keeps the tool calls of the turn, which are saved with an answer the user stops. The page gets no AG-UI
+            // events here, so none are written.
+            var toolCallRecorder = new AGUIRunEventWriter(itemId, runId: null, (_, _) => ValueTask.CompletedTask);
+            var steering = _turnRun is null
+                ? null
+                : new TurnSteering(ApplySteersAsync);
+
+            try
             {
-                if (string.IsNullOrEmpty(chunk.Text))
+                BeginSteering(steering);
+
+                try
                 {
-                    continue;
+                    await foreach (var chunk in handlerResult.ResponseStream.WithCancellation(cancellationToken))
+                    {
+                        steering?.Observe(chunk);
+
+                        if (chunk.Contents.Any(content => content is FunctionCallContent or FunctionResultContent))
+                        {
+                            await toolCallRecorder.WriteUpdateAsync(chunk, assistantPrompt.ItemId, CancellationToken.None);
+                        }
+
+                        if (string.IsNullOrEmpty(chunk.Text))
+                        {
+                            continue;
+                        }
+
+                        builder.Append(chunk.Text);
+                        lastResponseId = chunk.ResponseId;
+                        CollectStreamingReferences(services, handlerContext, references, contentItemIds);
+
+                        var partialMessage = new CompletionPartialMessage
+                        {
+                            SessionId = interaction.ItemId,
+                            MessageId = assistantPrompt.ItemId,
+                            ResponseId = chunk.ResponseId,
+                            Content = chunk.Text,
+                            References = references,
+                            Appearance = handlerContext.AssistantAppearance,
+                        };
+
+                        // Nobody reads the answer of a page that is gone, so its parts are not kept until it ends.
+                        if (_turnRun?.HasLostPage != true)
+                        {
+                            await writer.WriteAsync(partialMessage, cancellationToken);
+                        }
+                    }
                 }
-
-                builder.Append(chunk.Text);
-                lastResponseId = chunk.ResponseId;
-                CollectStreamingReferences(services, handlerContext, references, contentItemIds);
-
-                var partialMessage = new CompletionPartialMessage
+                finally
                 {
-                    SessionId = interaction.ItemId,
-                    MessageId = assistantPrompt.ItemId,
-                    ResponseId = chunk.ResponseId,
-                    Content = chunk.Text,
-                    References = references,
-                    Appearance = handlerContext.AssistantAppearance,
-                };
+                    await EndSteeringAsync(steering, writer, interaction.ItemId, cancellationToken);
+                }
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                await SaveStoppedAnswerAsync(services, assistantPrompt, GetToolCalls(), builder.ToString(), references, contentItemIds);
 
-                await writer.WriteAsync(partialMessage, cancellationToken);
+                throw;
+            }
+
+            if (await WasDeletedMeanwhileAsync(services, itemId))
+            {
+                return;
             }
 
             CollectStreamingReferences(services, handlerContext, references, contentItemIds);
@@ -2027,10 +2320,36 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             // is shown where its marker sits rather than listed underneath. Observed repeatedly: the answer
             // says "the previews are shown above" and writes no marker, so the reader is told about images
             // that were built, stored and served, and sees none of them.
-            var trailingImageMarkers = BuildUncitedImageMarkers(builder.AsSpan(), references);
+            await WriteUncitedImagesAsync();
 
-            if (!string.IsNullOrEmpty(trailingImageMarkers))
+            if (builder.Length > 0)
             {
+                assistantPrompt.Text = builder.ToString();
+                assistantPrompt.References = references;
+                await OnAssistantPromptCreatedAsync(services, assistantPrompt, contentItemIds);
+                await promptStore.CreateAsync(assistantPrompt, CancellationToken.None);
+            }
+
+            await SaveInteractionChangesAsync(interactionManager, interaction, invocationScope.Context);
+            await CommitChangesAsync(services);
+
+            List<ChatTurnToolCall> GetToolCalls()
+            {
+                return toolCallRecorder.ToolCalls.Skip(savedToolCallCount).ToList();
+            }
+
+            async Task WriteUncitedImagesAsync()
+            {
+                var newReferences = references
+                    .Where(reference => !shownReferences.Contains(reference.Key))
+                    .ToDictionary(reference => reference.Key, reference => reference.Value);
+                var trailingImageMarkers = BuildUncitedImageMarkers(builder.AsSpan(), newReferences);
+
+                if (string.IsNullOrEmpty(trailingImageMarkers))
+                {
+                    return;
+                }
+
                 // Streamed as one more chunk rather than only appended to the stored text, so the images
                 // appear in the answer being read now as well as after a reload.
                 builder.Append(trailingImageMarkers);
@@ -2048,16 +2367,91 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                     CancellationToken.None);
             }
 
-            if (builder.Length > 0)
+            // Runs right before a round of the tool-calling loop, while the loop above waits for it. What the model reads
+            // next is saved first: the answer so far, and then the messages that join the turn.
+            async Task<bool> ApplySteersAsync(IReadOnlyList<SteerMessage> steers)
             {
-                assistantPrompt.Text = builder.ToString();
-                assistantPrompt.References = references;
-                await OnAssistantPromptCreatedAsync(services, assistantPrompt, contentItemIds);
-                await promptStore.CreateAsync(assistantPrompt, CancellationToken.None);
-            }
+                // The user stopped the turn. The messages go back to them.
+                cancellationToken.ThrowIfCancellationRequested();
 
-            await SaveInteractionChangesAsync(interactionManager, interaction, invocationScope.Context);
-            await CommitChangesAsync(services);
+                if (await WasDeletedMeanwhileAsync(services, itemId))
+                {
+                    return false;
+                }
+
+                CollectStreamingReferences(services, handlerContext, references, contentItemIds);
+                await WriteUncitedImagesAsync();
+
+                var toolCalls = GetToolCalls();
+
+                if (builder.Length > 0 || toolCalls.Count > 0)
+                {
+                    if (toolCalls.Count > 0)
+                    {
+                        assistantPrompt.Put(new ChatTurnToolActivity
+                        {
+                            ToolCalls = toolCalls,
+                        });
+                    }
+
+                    assistantPrompt.Text = builder.ToString();
+                    assistantPrompt.References = new Dictionary<string, AICompletionReference>(references);
+                    await OnAssistantPromptCreatedAsync(services, assistantPrompt, contentItemIds);
+                    await promptStore.CreateAsync(assistantPrompt, CancellationToken.None);
+                }
+
+                var messageTime = assistantPrompt.CreatedUtc;
+                var appliedSteers = new List<AppliedSteerMessage>(steers.Count);
+
+                foreach (var steer in steers)
+                {
+                    messageTime = SteeredTurn.GetNextMessageTime(GetUtcNow(), messageTime);
+
+                    var steerPrompt = new ChatInteractionPrompt
+                    {
+                        ItemId = GenerateId(),
+                        ChatInteractionId = itemId,
+                        Role = ChatRole.User,
+                        Text = steer.Text,
+                        CreatedUtc = messageTime,
+                    };
+
+                    steerPrompt.Put(new SteerMetadata
+                    {
+                        SteerId = steer.Id,
+                    });
+
+                    await promptStore.CreateAsync(steerPrompt, CancellationToken.None);
+
+                    appliedSteers.Add(new AppliedSteerMessage
+                    {
+                        SteerId = steer.Id,
+                        MessageId = steerPrompt.ItemId,
+                        Content = steer.Text,
+                    });
+                }
+
+                // The commit also releases the store while the model works on the next round.
+                await CommitChangesAsync(services);
+
+                await writer.WriteAsync(
+                    new CompletionPartialMessage
+                    {
+                        SessionId = interaction.ItemId,
+                        MessageId = assistantPrompt.ItemId,
+                        AppliedSteers = appliedSteers,
+                    },
+                    CancellationToken.None);
+
+                // The rest of the answer is a message of its own, after the ones that joined.
+                assistantPrompt = CreateAssistantPrompt(itemId, handlerContext.AssistantAppearance, SteeredTurn.GetNextMessageTime(GetUtcNow(), messageTime));
+                savedToolCallCount = toolCallRecorder.ToolCalls.Count;
+                shownReferences.UnionWith(references.Keys);
+                lastResponseId = null;
+                builder.Clear();
+
+                return true;
+            }
         }
         catch (Exception ex)
         {
@@ -2085,6 +2479,7 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
                     SessionId = itemId,
                     MessageId = GenerateId(),
                     Content = GetFriendlyErrorMessage(ex),
+                    IsError = true,
                 };
                 await writer.WriteAsync(errorMessage, CancellationToken.None);
             }
@@ -2105,6 +2500,147 @@ public class ChatInteractionHubBase : Hub<IChatInteractionHubClient>
             {
                 AITelemetry.ChatMessages.Add(1, outcomeTag, new KeyValuePair<string, object>(AITelemetry.ResponseHandlerTag, responseHandler));
             }
+        }
+    }
+
+    /// <summary>
+    /// Creates the message an answer streams as. It is saved once the answer has streamed.
+    /// </summary>
+    /// <param name="itemId">The item id.</param>
+    /// <param name="appearance">How the assistant is shown, or <see langword="null"/>.</param>
+    /// <param name="createdUtc">The time of the message.</param>
+    /// <returns>The message.</returns>
+    private ChatInteractionPrompt CreateAssistantPrompt(string itemId, AssistantMessageAppearance appearance, DateTime createdUtc)
+    {
+        var assistantPrompt = new ChatInteractionPrompt
+        {
+            ItemId = GenerateId(),
+            ChatInteractionId = itemId,
+            Role = ChatRole.Assistant,
+            CreatedUtc = createdUtc,
+        };
+
+        if (appearance is not null)
+        {
+            assistantPrompt.Put(appearance);
+        }
+
+        return assistantPrompt;
+    }
+
+    /// <summary>
+    /// Lets the user steer the answer that is about to stream.
+    /// </summary>
+    /// <param name="steering">The steering of the turn, or <see langword="null"/> when it cannot be steered.</param>
+    private void BeginSteering(TurnSteering steering)
+    {
+        if (steering is null || AIInvocationScope.Current is not { } invocationContext)
+        {
+            return;
+        }
+
+        invocationContext.Items[AICompletionContextKeys.TurnSteering] = steering;
+        _turnRun.SetSteering(steering);
+    }
+
+    /// <summary>
+    /// Ends the steering of an answer that has streamed, and tells the client which of its messages the turn never used.
+    /// </summary>
+    /// <param name="steering">The steering of the turn, or <see langword="null"/> when it cannot be steered.</param>
+    /// <param name="writer">The channel of the turn.</param>
+    /// <param name="itemId">The item id.</param>
+    /// <param name="cancellationToken">The cancellation token of the turn.</param>
+    /// <returns>A task that completes when the client is told.</returns>
+    private static async Task EndSteeringAsync(
+        TurnSteering steering,
+        ChannelWriter<CompletionPartialMessage> writer,
+        string itemId,
+        CancellationToken cancellationToken)
+    {
+        if (steering is null)
+        {
+            return;
+        }
+
+        AIInvocationScope.Current?.Items.Remove(AICompletionContextKeys.TurnSteering);
+
+        var unused = steering.Close();
+
+        // The client of a stopped turn no longer reads its answer. It takes its messages back itself.
+        if (unused.Count > 0 && !cancellationToken.IsCancellationRequested)
+        {
+            await writer.WriteAsync(
+                new CompletionPartialMessage
+                {
+                    SessionId = itemId,
+                    NotAppliedSteerIds = unused.Select(steer => steer.Id).ToList(),
+                },
+                CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// Checks whether the interaction was deleted while its answer went on without a page, so the answer is not to be
+    /// saved.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="itemId">The item id.</param>
+    /// <returns><see langword="true"/> when the interaction is gone; otherwise, <see langword="false"/>.</returns>
+    private async Task<bool> WasDeletedMeanwhileAsync(IServiceProvider services, string itemId)
+    {
+        return _turnRun?.HasLostPage == true &&
+            await services.GetRequiredService<ICatalogManager<ChatInteraction>>().FindByIdAsync(itemId, CancellationToken.None) is null;
+    }
+
+    /// <summary>
+    /// Saves what an answer had when it was stopped, marked as stopped, so the next turn knows what was already done: when
+    /// the user stopped it, or when its page was gone for too long.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="assistantPrompt">The message the answer was streamed as.</param>
+    /// <param name="toolCalls">The tool calls of the turn.</param>
+    /// <param name="text">The text that streamed.</param>
+    /// <param name="references">The references collected so far.</param>
+    /// <param name="contentItemIds">The content items the references are to.</param>
+    /// <returns>A task that completes when the answer is saved.</returns>
+    private async Task SaveStoppedAnswerAsync(
+        IServiceProvider services,
+        ChatInteractionPrompt assistantPrompt,
+        IReadOnlyList<ChatTurnToolCall> toolCalls,
+        string text,
+        Dictionary<string, AICompletionReference> references,
+        HashSet<string> contentItemIds)
+    {
+        if (_turnRun?.WasStopped != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var toolActivity = StoppedAnswer.CreateToolActivity(toolCalls);
+
+            if (!StoppedAnswer.IsWorthSaving(text, toolActivity) || await WasDeletedMeanwhileAsync(services, assistantPrompt.ChatInteractionId))
+            {
+                return;
+            }
+
+            if (toolActivity is not null)
+            {
+                assistantPrompt.Put(toolActivity);
+            }
+
+            assistantPrompt.Text = text;
+            assistantPrompt.IsStopped = true;
+            assistantPrompt.References = references;
+
+            await OnAssistantPromptCreatedAsync(services, assistantPrompt, contentItemIds);
+            await services.GetRequiredService<IChatInteractionPromptStore>().CreateAsync(assistantPrompt, CancellationToken.None);
+            await CommitChangesAsync(services);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "The stopped answer of chat interaction {InteractionId} could not be saved.", assistantPrompt.ChatInteractionId);
         }
     }
 

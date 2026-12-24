@@ -36,6 +36,12 @@ public sealed class ChatInteractionPrompt : CatalogItem
     public bool IsGeneratedPrompt { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the answer was stopped before it was complete. The text and the tool
+    /// calls are what it had until then.
+    /// </summary>
+    public bool IsStopped { get; set; }
+
+    /// <summary>
     /// Gets or sets the references (citations) in this prompt.
     /// </summary>
     public Dictionary<string, AICompletionReference> References { get; set; }

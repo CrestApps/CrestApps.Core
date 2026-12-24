@@ -289,7 +289,9 @@ public sealed class ChatInteractionController : Controller
                 .ToList(),
             ExistingMessages = prompts
                 .Where(p => p.Role.Value is "user" or "assistant")
-                .Select(m => new { role = m.Role.Value, content = m.Text, id = m.ItemId, references = m.References })
+                // The part of an answer before a message that joined it can have only called tools.
+                .Where(p => p.Role.Value is "user" || p.IsStopped || !string.IsNullOrEmpty(p.Text))
+                .Select(m => new { role = m.Role.Value, content = m.Text, id = m.ItemId, references = m.References, isStopped = m.IsStopped })
                 .ToArray(),
             ChatMode = effectiveChatMode,
             // A realtime session captures the microphone itself, so the dictation button would be a second

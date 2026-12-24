@@ -22,6 +22,13 @@ public interface IChatInteractionHubClient
     Task LoadInteraction(object data);
 
     /// <summary>
+    /// Notifies the client that an answer ended whose page was gone before that. The client loads the interaction again to
+    /// show it.
+    /// </summary>
+    /// <param name="itemId">The identifier of the interaction.</param>
+    Task AnswerEnded(string itemId);
+
+    /// <summary>
     /// Notifies the client that interaction settings have been saved.
     /// </summary>
     /// <param name="itemId">The identifier of the content item associated with the interaction.</param>

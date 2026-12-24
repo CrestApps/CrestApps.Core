@@ -24,7 +24,7 @@ public sealed class DefaultAIChatSessionEventService : IAIChatSessionEventServic
     }
 
     /// <summary>
-    /// Records that a chat session has started.
+    /// Records that a chat session has started. Does nothing when that was recorded before.
     /// </summary>
     /// <param name="chatSession">The chat session.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -33,6 +33,11 @@ public sealed class DefaultAIChatSessionEventService : IAIChatSessionEventServic
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(chatSession);
+
+        if (await _store.FindBySessionIdAsync(chatSession.SessionId, cancellationToken) is not null)
+        {
+            return;
+        }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var isAuthenticated = !string.IsNullOrEmpty(chatSession.UserId);

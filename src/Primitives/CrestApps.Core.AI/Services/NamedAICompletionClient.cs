@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Exceptions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Resilience;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Extensions;
@@ -240,6 +241,8 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
         var startTimestamp = Stopwatch.GetTimestamp();
         var receivedText = false;
 
+        chatClient.ClaimTurnSteering(chatOptions);
+
         await foreach (var update in chatClient.GetStreamingResponseAsync(prompts, chatOptions, cancellationToken))
         {
             if (!receivedText && !string.IsNullOrEmpty(update.Text))
@@ -413,6 +416,7 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
             // asked, so nobody approves a call the access gate would refuse.
             builder.UseToolApprovalAccessCheck();
             builder.UseFunctionInvocation(LoggerFactory, ConfigureFunctionInvocation);
+            builder.UseTurnSteering();
         }
 
         // Tool-enabled requests can carry non-serializable delegate metadata in the tool graph,

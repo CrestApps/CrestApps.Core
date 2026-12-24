@@ -6,6 +6,7 @@ using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
+using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.AI;
 
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
@@ -22,6 +23,34 @@ public sealed class AgentToolApprovalTests
     private const string AgentName = AgentApprovalTestHarness.AgentName;
     private const string AgentCallId = AgentApprovalTestHarness.AgentCallId;
     private const string DeleteToolName = AgentApprovalTestHarness.DeleteItemTool.TheName;
+
+    [Fact]
+    public async Task AMessageTheUserSendsWhileAnAgentWorks_WaitsForTheAssistantsOwnNextRound()
+    {
+        using var harness = new AgentApprovalTestHarness { AssistantRunsToolsWithoutAsking = true };
+        using var scope = AIInvocationScope.Begin();
+        var probe = new TurnSteeringProbe(scope.Context);
+        var isAdded = false;
+
+        harness.AgentContexts.RunsToolsWithoutAsking = true;
+        harness.Model.OnAgentRequest = () => isAdded = isAdded || probe.Add("s1", "Keep item 8.");
+
+        await harness.RunAssistantAsync(
+            scope.Context,
+            [new ChatMessage(ChatRole.User, AgentApprovalTestHarness.Prompt)],
+            supportsApproval: true);
+
+        Assert.True(isAdded);
+        Assert.True(harness.Model.AgentRequests.Count > 1);
+        Assert.DoesNotContain(harness.Model.AgentRequests.SelectMany(request => request), message => message.Text.Contains("Keep item 8.", StringComparison.Ordinal));
+        Assert.Equal(2, harness.Model.AssistantRequests.Count);
+
+        var steer = harness.Model.AssistantRequests[1][^1];
+
+        Assert.Equal(ChatRole.User, steer.Role);
+        Assert.Equal("<Keep item 8.>", steer.Text);
+        Assert.Equal(["s1"], probe.Applied);
+    }
 
     [Fact]
     public async Task AToolThatRequiresApproval_InsideAnAgent_DoesNotRunBeforeAPersonApproves()

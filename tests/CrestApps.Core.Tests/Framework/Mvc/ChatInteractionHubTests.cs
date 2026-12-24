@@ -5,6 +5,7 @@ using System.Threading.Channels;
 using CrestApps.Core.AI.A2A.Models;
 using CrestApps.Core.AI.A2A.Services;
 using CrestApps.Core.AI.Chat;
+using CrestApps.Core.AI.Chat.AGUI;
 using CrestApps.Core.AI.Chat.Handlers;
 using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Chat.Models;
@@ -24,6 +25,7 @@ using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Mvc.Web.Areas.ChatInteractions.Hubs;
 using CrestApps.Core.Services;
 using CrestApps.Core.Startup.Shared.Services;
+using CrestApps.Core.Tests.Core.Orchestration;
 using CrestApps.Core.Tests.Support;
 using CrestApps.Core.Tests.Tooling;
 using Microsoft.AspNetCore.SignalR;
@@ -959,6 +961,172 @@ public sealed class ChatInteractionHubTests
     }
 
     /// <summary>
+    /// A message the user sends for the running answer joins it at the next step, and splits it where it did.
+    /// </summary>
+    [Fact]
+    public async Task SteerRun_DuringAToolCall_SavesTheAnswerSoFarThenTheMessageThenTheRest()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var interaction = new ChatInteraction
+        {
+            ItemId = "steered-interaction",
+            Title = "Existing title",
+        };
+        var work = new WorkTool();
+        var model = new RoundsChatClient(
+            [new TextContent("Let me look."), WorkTool.Call("c1")],
+            [WorkTool.Call("c2")],
+            [new TextContent("Went left.")]);
+
+        var handlerMock = new Mock<IChatResponseHandler>();
+        handlerMock
+            .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ChatResponseHandlerContext context, CancellationToken _) =>
+                ChatResponseHandlerResult.Streaming(work.StreamAsync(model, context.ConversationHistory, token)));
+        var handlerResolverMock = new Mock<IChatResponseHandlerResolver>();
+        handlerResolverMock
+            .Setup(resolver => resolver.Resolve(It.IsAny<string>(), It.IsAny<ChatMode>()))
+            .Returns(handlerMock.Object);
+
+        await using var rootServices = new ServiceCollection()
+            .AddSingleton(handlerResolverMock.Object)
+            .AddSingleton<TestStoreDatabase>()
+            .AddScoped<TestStoreSession>()
+            .AddScoped<IStoreCommitter>(services => services.GetRequiredService<TestStoreSession>())
+            .AddScoped(services => CreateStagingInteractionManager(services.GetRequiredService<TestStoreSession>(), interaction))
+            .AddScoped(services => CreateStagingPromptStore(services.GetRequiredService<TestStoreSession>()))
+            .BuildServiceProvider();
+
+        TestChatInteractionHub CreateHub(string connectionId = "connection")
+        {
+            var contextMock = new Mock<HubCallerContext>();
+            contextMock.SetupGet(context => context.ConnectionId).Returns(connectionId);
+
+            return new TestChatInteractionHub(rootServices)
+            {
+                Context = contextMock.Object,
+                Groups = new Mock<IGroupManager>().Object,
+            };
+        }
+
+        // No answer is being written.
+        Assert.False((await CreateHub().SteerRun(interaction.ItemId, "card-1", "Go left.")).IsAccepted);
+
+        var reader = CreateHub().SendMessage(interaction.ItemId, "Find the way.", token);
+
+        await work.WaitForCallAsync();
+        Assert.False((await CreateHub("other-tab").SteerRun(interaction.ItemId, "card-0", "Go right.")).IsAccepted);
+        Assert.True((await CreateHub().SteerRun(interaction.ItemId, "card-1", "Go left.")).IsAccepted);
+        work.Finish("A fork.");
+
+        // The message joined the answer. The next one is too late: the answer ends without another step.
+        await work.WaitForCallAsync();
+        work.Finish("A door.");
+
+        var chunks = await reader.ReadAllAsync(token).ToListAsync(token);
+
+        Assert.Equal(["user:Find the way.", "call:c1", "result:c1", "user:Go left."], TurnSteeringTests.Describe(model.Requests[1]));
+
+        var saved = rootServices.GetRequiredService<TestStoreDatabase>().Committed.OfType<ChatInteractionPrompt>().Distinct().OrderBy(prompt => prompt.CreatedUtc).ToList();
+
+        Assert.Equal(["user:Find the way.", "assistant:Let me look.", "user:Go left.", "assistant:Went left."], saved.Select(prompt => $"{prompt.Role}:{prompt.Text}"));
+
+        var applied = Assert.Single(Assert.Single(chunks, chunk => chunk.AppliedSteers is not null).AppliedSteers);
+
+        Assert.Equal(("card-1", saved[2].ItemId, "Go left."), (applied.SteerId, applied.MessageId, applied.Content));
+        Assert.Equal([saved[1].ItemId, saved[3].ItemId], chunks.Where(chunk => !string.IsNullOrEmpty(chunk.Content)).Select(chunk => chunk.MessageId));
+        Assert.DoesNotContain(chunks, chunk => chunk.NotAppliedSteerIds is not null);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenThePageIsGone_GoesOnAndTellsThePageThatTookOver()
+    {
+        await using var turn = new LeftTurn();
+
+        turn.Answer.Write("Hello");
+        Assert.Equal("Hello", (await turn.Reader.ReadAsync(TestContext.Current.CancellationToken)).Content);
+        Assert.False(await turn.CreateHub().WatchAnswer(turn.Interaction.ItemId));
+
+        turn.LeavePage();
+        Assert.True(await turn.CreateHub().WatchAnswer(turn.Interaction.ItemId));
+        Assert.False(await turn.CreateHub(mayUse: false).WatchAnswer(turn.Interaction.ItemId));
+
+        turn.Answer.Write(" there.");
+        turn.Answer.Complete();
+        await turn.WaitUntilPagesAreToldAsync();
+
+        Assert.Equal(["user:Hi", "assistant:Hello there."], turn.SavedPrompts.Select(prompt => $"{prompt.Role}:{prompt.Text}"));
+        Assert.False(turn.SavedPrompts[^1].IsStopped);
+        Assert.False(await turn.CreateHub().WatchAnswer(turn.Interaction.ItemId));
+
+        // Nobody reads the parts written after the page was gone.
+        Assert.Empty(await turn.Reader.ReadAllAsync(TestContext.Current.CancellationToken).ToListAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task StopAnswer_FromThePageThatTookOver_SavesWhatTheAnswerHad()
+    {
+        await using var turn = new LeftTurn();
+
+        turn.Answer.Write("Hello");
+        await turn.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        turn.LeavePage();
+
+        await turn.CreateHub(mayUse: false).StopAnswer(turn.Interaction.ItemId);
+        Assert.True(await turn.CreateHub().WatchAnswer(turn.Interaction.ItemId));
+
+        await turn.CreateHub().StopAnswer(turn.Interaction.ItemId);
+        await turn.WaitUntilPagesAreToldAsync();
+
+        Assert.Equal("Hello", turn.SavedPrompts[^1].Text);
+        Assert.True(turn.SavedPrompts[^1].IsStopped);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenNoPageTakesOver_EndsAndSavesWhatTheAnswerHad()
+    {
+        await using var turn = new LeftTurn(TimeSpan.FromMilliseconds(100));
+
+        turn.Answer.Write("Hello");
+        await turn.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        turn.LeavePage();
+        await turn.WaitUntilPagesAreToldAsync();
+
+        Assert.True(turn.SavedPrompts[^1].IsStopped);
+        Assert.False(await turn.CreateHub().WatchAnswer(turn.Interaction.ItemId));
+    }
+
+    [Fact]
+    public async Task ClearHistory_WhileAnAnswerGoesOnWithoutItsPage_StopsItAndWaitsUntilItIsSaved()
+    {
+        await using var turn = new LeftTurn();
+
+        turn.Answer.Write("Hello");
+        await turn.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        turn.LeavePage();
+
+        await turn.CreateHub().ClearHistory(turn.Interaction.ItemId);
+
+        Assert.Equal(2, turn.SavedWhenCleared);
+        Assert.Equal(2, turn.SavedPrompts.Count);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenTheInteractionIsDeletedAfterThePageWasGone_SavesNothing()
+    {
+        await using var turn = new LeftTurn();
+
+        turn.Answer.Write("Hello");
+        await turn.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        turn.LeavePage();
+        turn.IsDeleted = true;
+        turn.Answer.Complete();
+        await turn.WaitUntilPagesAreToldAsync();
+
+        Assert.Equal([ChatRole.User], turn.SavedPrompts.Select(prompt => prompt.Role));
+    }
+
+    /// <summary>
     /// A turn must not hold the store's connection or transaction while it waits on a model: the user's message and the
     /// new title are committed before the handler runs, and the reads the handler makes to build its context are
     /// released before the answer streams.
@@ -1112,6 +1280,113 @@ public sealed class ChatInteractionHubTests
         }
     }
 
+    /// <summary>
+    /// A turn of an interaction whose page can go away. The test writes the answer.
+    /// </summary>
+    private sealed class LeftTurn : IAsyncDisposable
+    {
+        private readonly ServiceProvider _services;
+        private readonly CancellationTokenSource _connection = new();
+        private readonly CancellationTokenSource _stream = new();
+        private readonly Channel<string> _endedAnswers = Channel.CreateUnbounded<string>();
+        private readonly TaskCompletionSource<TestAnswer> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public LeftTurn(TimeSpan? timeWithoutPage = null)
+        {
+            var handlerMock = new Mock<IChatResponseHandler>();
+            handlerMock
+                .Setup(handler => handler.HandleAsync(It.IsAny<ChatResponseHandlerContext>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((ChatResponseHandlerContext context, CancellationToken _) =>
+                {
+                    var answer = new TestAnswer(context);
+
+                    _answer.TrySetResult(answer);
+
+                    return ChatResponseHandlerResult.Streaming(answer.ReadAsync(CancellationToken.None));
+                });
+            var handlerResolverMock = new Mock<IChatResponseHandlerResolver>();
+            handlerResolverMock
+                .Setup(resolver => resolver.Resolve(It.IsAny<string>(), It.IsAny<ChatMode>()))
+                .Returns(handlerMock.Object);
+
+            _services = new ServiceCollection()
+                .AddSingleton(handlerResolverMock.Object)
+                .AddSingleton<TestStoreDatabase>()
+                .AddScoped<TestStoreSession>()
+                .AddScoped<IStoreCommitter>(services => services.GetRequiredService<TestStoreSession>())
+                .AddScoped(services => CreateStagingInteractionManager(services.GetRequiredService<TestStoreSession>(), Interaction, () => IsDeleted))
+                .AddScoped(services => CreateStagingPromptStore(services.GetRequiredService<TestStoreSession>(), () => SavedWhenCleared = SavedPrompts.Count))
+                .Configure<AGUIChatOptions>(options => options.DisconnectedRunTimeout = timeWithoutPage ?? options.DisconnectedRunTimeout)
+                .BuildServiceProvider();
+
+            Reader = CreateHub(connection: _connection).SendMessage(Interaction.ItemId, "Hi", _stream.Token);
+            Answer = _answer.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        }
+
+        public ChatInteraction Interaction { get; } = new() { ItemId = Guid.NewGuid().ToString("n"), Title = "Existing title" };
+
+        public ChannelReader<CompletionPartialMessage> Reader { get; }
+
+        public TestAnswer Answer { get; }
+
+        public bool IsDeleted { get; set; }
+
+        public int SavedWhenCleared { get; private set; }
+
+        public List<ChatInteractionPrompt> SavedPrompts => _services.GetRequiredService<TestStoreDatabase>().Committed
+            .OfType<ChatInteractionPrompt>()
+            .Distinct()
+            .ToList();
+
+        public TestChatInteractionHub CreateHub(bool mayUse = true, CancellationTokenSource connection = null)
+        {
+            var contextMock = new Mock<HubCallerContext>();
+            contextMock.SetupGet(context => context.ConnectionId).Returns(connection is null ? "new-page" : "page");
+            contextMock.SetupGet(context => context.ConnectionAborted).Returns(connection?.Token ?? CancellationToken.None);
+
+            var pages = new Mock<IChatInteractionHubClient>();
+            pages
+                .Setup(client => client.AnswerEnded(It.IsAny<string>()))
+                .Returns<string>(itemId => _endedAnswers.Writer.WriteAsync(itemId).AsTask());
+
+            var clientsMock = new Mock<IHubCallerClients<IChatInteractionHubClient>>();
+            clientsMock.SetupGet(clients => clients.Caller).Returns(new Mock<IChatInteractionHubClient>().Object);
+            clientsMock.Setup(clients => clients.Group(It.IsAny<string>())).Returns(pages.Object);
+
+            var hub = new TestChatInteractionHub(_services)
+            {
+                Clients = clientsMock.Object,
+                Context = contextMock.Object,
+                Groups = new Mock<IGroupManager>().Object,
+                MayUse = mayUse,
+            };
+
+            // As SignalR does as soon as the stream of a client that is gone was cancelled.
+            connection?.Token.Register(hub.Dispose);
+
+            return hub;
+        }
+
+        public void LeavePage()
+        {
+            _connection.Cancel();
+            _stream.Cancel();
+        }
+
+        public async Task WaitUntilPagesAreToldAsync()
+        {
+            Assert.Equal(Interaction.ItemId, await _endedAnswers.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Answer.Complete();
+            _connection.Dispose();
+            _stream.Dispose();
+            await _services.DisposeAsync();
+        }
+    }
+
     private static async IAsyncEnumerable<ChatResponseUpdate> StreamAnswerAsync(params string[] chunks)
     {
         foreach (var chunk in chunks)
@@ -1122,7 +1397,7 @@ public sealed class ChatInteractionHubTests
         }
     }
 
-    private static ICatalogManager<ChatInteraction> CreateStagingInteractionManager(TestStoreSession storeSession, ChatInteraction interaction)
+    private static ICatalogManager<ChatInteraction> CreateStagingInteractionManager(TestStoreSession storeSession, ChatInteraction interaction, Func<bool> isDeleted = null)
     {
         var interactionManagerMock = new Mock<ICatalogManager<ChatInteraction>>();
         interactionManagerMock
@@ -1131,7 +1406,7 @@ public sealed class ChatInteractionHubTests
             {
                 storeSession.MarkRead();
 
-                return new ValueTask<ChatInteraction>(interaction);
+                return new ValueTask<ChatInteraction>(isDeleted?.Invoke() == true ? null : interaction);
             });
         interactionManagerMock
             .Setup(manager => manager.UpdateAsync(It.IsAny<ChatInteraction>(), It.IsAny<JsonNode>(), It.IsAny<CancellationToken>()))
@@ -1146,9 +1421,13 @@ public sealed class ChatInteractionHubTests
         return interactionManagerMock.Object;
     }
 
-    private static IChatInteractionPromptStore CreateStagingPromptStore(TestStoreSession storeSession)
+    private static IChatInteractionPromptStore CreateStagingPromptStore(TestStoreSession storeSession, Action onDeleteAll = null)
     {
         var promptStoreMock = new Mock<IChatInteractionPromptStore>();
+        promptStoreMock
+            .Setup(store => store.DeleteAllPromptsAsync(It.IsAny<string>()))
+            .Callback(() => onDeleteAll?.Invoke())
+            .ReturnsAsync(0);
         promptStoreMock
             .Setup(store => store.CreateAsync(It.IsAny<ChatInteractionPrompt>(), It.IsAny<CancellationToken>()))
             .Returns<ChatInteractionPrompt, CancellationToken>((prompt, cancellationToken) =>

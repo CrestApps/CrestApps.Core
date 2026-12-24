@@ -24,13 +24,14 @@
         id = m.ItemId,
         title = m.Title,
         references = m.References,
+        isStopped = m.IsStopped,
     }).ToArray() ?? [];
 
     // When opening a new chat with no session and the profile has an initial
     // prompt, include it as the first assistant message so the UI renders it
     // immediately without committing anything to the database.
     object[] messages = promptMessages.Length == 0 && !string.IsNullOrWhiteSpace(initialPrompt)
-        ? [new { role = "assistant", content = initialPrompt, id = (string)null, title = Model.PromptSubject, references = (IDictionary<string, AICompletionReference>)null }]
+        ? [new { role = "assistant", content = initialPrompt, id = (string)null, title = Model.PromptSubject, references = (IDictionary<string, AICompletionReference>)null, isStopped = false }]
         : promptMessages;
     // The linked persona names the assistant and gives it an avatar.
     var assistantDisplay = await Context.RequestServices.ResolveChatAssistantDisplayAsync(Model);
@@ -317,5 +318,6 @@
     <script src="~/_content/CrestApps.AI.Resources/scripts/realtime-audio.js" asp-append-version="true"></script>
     <script src="~/_content/CrestApps.AI.Resources/scripts/chat-markers.js" asp-append-version="true"></script>
     <script src="~/_content/CrestApps.AI.Resources/scripts/chat-image-carousel.js" asp-append-version="true"></script>
+    <script src="~/_content/CrestApps.AI.Resources/scripts/chat-queue.js" asp-append-version="true"></script>
     <script src="~/_content/CrestApps.AI.Resources/scripts/ai-chat.js" asp-append-version="true"></script>
 }

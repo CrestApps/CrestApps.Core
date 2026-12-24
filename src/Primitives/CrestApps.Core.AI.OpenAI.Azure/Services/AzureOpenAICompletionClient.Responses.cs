@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.AI.OpenAI.Services;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
@@ -74,6 +75,8 @@ public sealed partial class AzureOpenAICompletionClient
         // A call that needed no approval when its round paused is not run unasked once its tool requires one.
         ToolApprovalRequests.RejectApprovalsThatNowNeedAPerson(prompts, chatOptions.Tools);
 
+        chatClient.ClaimTurnSteering(chatOptions);
+
         await using var updates = chatClient
             .GetStreamingResponseAsync(prompts, chatOptions, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
@@ -139,6 +142,7 @@ public sealed partial class AzureOpenAICompletionClient
 
                 return functionInvokingClient.UseTextToolResults();
             });
+            builder.UseTurnSteering();
 
             // Innermost, as in NamedAICompletionClient, so every round trip and the tool calls between them are traced.
             if (_defaultOptions.EnableOpenTelemetry)
