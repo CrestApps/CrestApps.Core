@@ -57,6 +57,7 @@
 			aguiClearHighlightLabel: "Clear highlight",
 			aguiAllowedLabel: "Allowed",
 			aguiDeniedLabel: "Denied",
+			aguiFailedLabel: "Failed",
 			aguiWaitingLabel: "Waiting for your answer",
 			aguiRunningLabel: "Running",
 			aguiSkippedLabel: "Skipped",
@@ -381,7 +382,8 @@
 			"approved",
 			"rejected",
 			"awaitingClient",
-			"stopped"
+			"stopped",
+			"failed"
 		];
 		function escapeHtmlText(text) {
 			return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -479,7 +481,7 @@
 			const hasOpenedPage = !message.isStreaming && toolCalls.some((call) => PAGE_OPENING_TOOLS.includes(call.name) && call.status === "completed");
 			for (const call of ownCalls) {
 				if (agentCallIds.has(call.id)) continue;
-				let status = call.isRunning ? "requested" : call.status || "requested";
+				let status = call.isRunning ? "requested" : call.hasFailed ? "failed" : call.status || "requested";
 				if (status === "requested" && hasOpenedPage) status = "skipped";
 				let icon = "fa-solid fa-circle-notch fa-spin";
 				let state = defaultConfig.aguiRunningLabel;
@@ -489,6 +491,9 @@
 				} else if (status === "rejected") {
 					icon = "fa-solid fa-ban";
 					state = defaultConfig.aguiDeniedLabel;
+				} else if (status === "failed") {
+					icon = "fa-solid fa-triangle-exclamation";
+					state = defaultConfig.aguiFailedLabel;
 				} else if (status === "skipped") {
 					icon = "fa-solid fa-minus";
 					state = defaultConfig.aguiSkippedLabel;
@@ -1488,11 +1493,13 @@
 							if (!asked || asked.status === "awaitingApproval" || asking.toolCalls.some((c) => c.agentCallId === asked.id)) continue;
 							call.answeredEarlier = true;
 							const isRunning = asked.status === "approved" && call.status === "requested" && message.isStreaming === true;
+							const hasFailed = asked.status === "approved" && call.status === "failed";
 							const result = asked.status === "rejected" ? asked.result : call.result;
 							const detailsOmitted = asked.status === "rejected" ? asked.detailsOmitted : call.detailsOmitted;
-							if (asked.isRunning !== isRunning || asked.result !== result || asked.detailsOmitted !== detailsOmitted) {
+							if (asked.isRunning !== isRunning || !!asked.hasFailed !== hasFailed || asked.result !== result || asked.detailsOmitted !== detailsOmitted) {
 								if (asked.detailsOmitted && !detailsOmitted) asked.arguments = call.arguments || asked.arguments;
 								asked.isRunning = isRunning;
+								asked.hasFailed = hasFailed;
 								asked.result = result;
 								asked.detailsOmitted = detailsOmitted;
 								asked.detailsMessageId = detailsOmitted && asked.status !== "rejected" ? message.id : null;
@@ -2035,7 +2042,7 @@
 						}
 						last.isStreaming = false;
 						last.isStopped = true;
-						for (const call of last.toolCalls || []) if (call.status !== "completed" && call.status !== "rejected") call.status = "stopped";
+						for (const call of last.toolCalls || []) if (call.status !== "completed" && call.status !== "rejected" && call.status !== "failed") call.status = "stopped";
 						this.joinAnsweredCalls(last);
 						last.rawContent = last.rawContent ?? last.content ?? "";
 						updateMessagePresentation(last, run ? run.references : last.references);
@@ -2422,7 +2429,7 @@
 								const call = run.toolCalls[evt.toolCallId];
 								if (call) {
 									call.result = typeof evt.content === "string" ? evt.content : JSON.stringify(evt.content ?? "");
-									call.status = run.rejectedCallIds.has(evt.toolCallId) ? "rejected" : "completed";
+									call.status = run.rejectedCallIds.has(evt.toolCallId) ? "rejected" : evt.metadata?.failed === true ? "failed" : "completed";
 									this.refreshAGUIMessage(run);
 								}
 								break;
@@ -2509,6 +2516,7 @@
 								for (const call of normalizeToolCalls(value.toolCalls)) if (call.status === "rejected") run.rejectedCallIds.add(call.id);
 								if (message) {
 									message.toolCalls = normalizeToolCalls(value.toolCalls);
+									this.joinAnsweredCalls(message);
 									message.rawContent = message.rawContent ?? message.content ?? "";
 									updateMessagePresentation(message, message.references);
 								}

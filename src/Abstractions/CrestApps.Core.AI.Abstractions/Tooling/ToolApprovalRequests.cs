@@ -109,7 +109,7 @@ public static class ToolApprovalRequests
     {
         ArgumentNullException.ThrowIfNull(call);
 
-        if (call.Status != ChatTurnToolCallStatus.Rejected)
+        if (call.Status is not (ChatTurnToolCallStatus.Rejected or ChatTurnToolCallStatus.Failed))
         {
             return call.Result ?? string.Empty;
         }
@@ -122,6 +122,12 @@ public static class ToolApprovalRequests
         if (HasReason(call, RefusedReason))
         {
             return RefusedReason;
+        }
+
+        // Any other call that failed was run, and its result says what went wrong.
+        if (call.Status == ChatTurnToolCallStatus.Failed)
+        {
+            return call.Result ?? string.Empty;
         }
 
         return HasReason(call, NotAnsweredReason)

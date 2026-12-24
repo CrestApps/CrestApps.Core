@@ -79,7 +79,7 @@ public sealed class GenerateImageTool : AIFunction
         {
             logger.LogWarning("AI tool '{ToolName}' missing required argument 'prompt'.", Name);
 
-            return "Unable to find a 'prompt' argument in the arguments parameter.";
+            return Fail("Unable to find a 'prompt' argument in the arguments parameter.");
         }
 
         try
@@ -90,7 +90,7 @@ public sealed class GenerateImageTool : AIFunction
             {
                 logger.LogWarning("AI tool '{ToolName}' failed: execution context is missing.", Name);
 
-                return $"Image generation is not available. The {nameof(AIToolExecutionContext)} is missing from the invocation context.";
+                return Fail($"Image generation is not available. The {nameof(AIToolExecutionContext)} is missing from the invocation context.");
             }
 
             var clientName = executionContext.ClientName;
@@ -105,7 +105,7 @@ public sealed class GenerateImageTool : AIFunction
             {
                 logger.LogWarning("AI tool '{ToolName}' failed: no image model deployment configured.", Name);
 
-                return "Image generation is not available. No image model deployment is configured.";
+                return Fail("Image generation is not available. No image model deployment is configured.");
             }
 
             var aIClientFactory = arguments.Services.GetRequiredService<IAIClientFactory>();
@@ -131,7 +131,7 @@ public sealed class GenerateImageTool : AIFunction
             {
                 logger.LogWarning("AI tool '{ToolName}' returned no images.", Name);
 
-                return "No images were generated.";
+                return Fail("No images were generated.");
             }
 
             using var builder = ZString.CreateStringBuilder();
@@ -153,7 +153,7 @@ public sealed class GenerateImageTool : AIFunction
             {
                 logger.LogWarning("AI tool '{ToolName}' generated no usable image URIs.", Name);
 
-                return "No images were generated.";
+                return Fail("No images were generated.");
             }
 
             if (logger.IsEnabled(LogLevel.Debug))
@@ -167,14 +167,26 @@ public sealed class GenerateImageTool : AIFunction
         {
             logger.LogWarning(ex, "Image generation is not supported by the configured provider.");
 
-            return "Image generation is not supported by the configured AI provider.";
+            return Fail("Image generation is not supported by the configured AI provider.");
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error during image generation.");
 
-            return "An error occurred while generating the image.";
+            return Fail("An error occurred while generating the image.");
         }
+    }
+
+    /// <summary>
+    /// Reports that no image was generated, so the call is shown and counted as failed.
+    /// </summary>
+    /// <param name="message">What the model reads.</param>
+    /// <returns>The message.</returns>
+    private static string Fail(string message)
+    {
+        AIToolInvocation.ReportFailure();
+
+        return message;
     }
 
     private static string ExtractImageUri(AIContent contentItem)

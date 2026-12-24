@@ -131,6 +131,21 @@ public static class AIToolInvocation
     }
 
     /// <summary>
+    /// Invokes a tool the same way as <see cref="InvokeAsync(AIFunction, AIFunctionArguments, CancellationToken)"/>, and
+    /// also says whether the tool reported a failure, so a tool-calling loop can mark the result it returns.
+    /// </summary>
+    /// <param name="function">The tool to invoke.</param>
+    /// <param name="arguments">The arguments the model passed to it.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The tool's result, unchanged, and whether the tool reported a failure.</returns>
+    internal static ValueTask<AIToolInvocationOutcome> InvokeWithOutcomeAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+
+        return InvokeWithOutcomeAsync(function, arguments, GetToolSource(function.Name), cancellationToken);
+    }
+
+    /// <summary>
     /// Runs a call with a failure mark of its own, so the caller learns whether this call reported a failure. A failure
     /// is also passed on to the mark of the invocation around it.
     /// </summary>

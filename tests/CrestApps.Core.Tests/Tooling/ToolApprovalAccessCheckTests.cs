@@ -43,6 +43,9 @@ public sealed class ToolApprovalAccessCheckTests
         Assert.Equal("call-1", result.CallId);
         Assert.Contains(ToolApprovalRequests.RefusedReason, result.Result?.ToString(), StringComparison.Ordinal);
 
+        // The chat is told that the call failed.
+        Assert.True(ToolCallFailures.IsFailure(Assert.Single(contents.OfType<FunctionResultContent>())));
+
         var record = Assert.Single(sink.Records);
         Assert.Equal(AIToolAuditOutcome.Denied, record.Outcome);
         Assert.Equal(ToolName, record.ToolName);
@@ -77,6 +80,7 @@ public sealed class ToolApprovalAccessCheckTests
         Assert.Contains(contents, content => content is FunctionCallContent { CallId: var id } && id == lastCall);
         var result = Assert.Single(contents.OfType<FunctionResultContent>(), result => result.CallId == lastCall);
         Assert.Contains(ToolApprovalRequests.RefusedReason, result.Result?.ToString(), StringComparison.Ordinal);
+        Assert.All(contents.OfType<FunctionResultContent>(), refused => Assert.True(ToolCallFailures.IsFailure(refused)));
 
         // Each refused call is audited once.
         Assert.Equal(provider.Histories.Count, sink.Records.Count);

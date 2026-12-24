@@ -42,7 +42,8 @@
     color: var(--bs-success, #198754);
 }
 
-.ai-chat-agui-tool-rejected .fa-ban {
+.ai-chat-agui-tool-rejected .fa-ban,
+.ai-chat-agui-tool-failed .fa-triangle-exclamation {
     color: var(--bs-danger, #dc3545);
 }
 

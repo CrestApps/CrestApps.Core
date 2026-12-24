@@ -63,6 +63,8 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
         for (var round = 0; ; round++)
         {
             var response = await base.GetResponseAsync(history, options, cancellationToken);
+            MarkResultsOfRejectedCalls(response.Messages.SelectMany(message => message.Contents), GetRejectedCallIds(history));
+
             var requests = GetApprovalRequests(response.Messages.SelectMany(message => message.Contents));
             var (answers, ending) = await AnswerRefusedRequestsAsync(requests, options, round, cancellationToken);
 
@@ -104,9 +106,11 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
         {
             var updates = new List<ChatResponseUpdate>();
             var held = new List<ChatResponseUpdate>();
+            var rejectedCallIds = GetRejectedCallIds(history);
 
             await foreach (var update in base.GetStreamingResponseAsync(history, options, cancellationToken))
             {
+                MarkResultsOfRejectedCalls(update.Contents, rejectedCallIds);
                 updates.Add(update);
 
                 // An update that asks for an approval is held until the round is over: whether a person is asked
@@ -256,7 +260,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
             var call = (FunctionCallContent)request.ToolCall;
 
             calls.Add(call);
-            results.Add(new FunctionResultContent(call.CallId, refused.Contains(request) ? ToolApprovalRequests.RefusedReason : NotRunReason));
+            results.Add(ToolCallFailures.Mark(new FunctionResultContent(call.CallId, refused.Contains(request) ? ToolApprovalRequests.RefusedReason : NotRunReason)));
         }
 
         return
@@ -264,6 +268,39 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
             new ChatMessage(ChatRole.Assistant, calls) { MessageId = Guid.NewGuid().ToString("N") },
             new ChatMessage(ChatRole.Tool, results) { MessageId = Guid.NewGuid().ToString("N") },
         ];
+    }
+
+    /// <summary>
+    /// Gets the ids of the calls the request rejects: the ones refused here, and the ones the request came with.
+    /// </summary>
+    private static HashSet<string> GetRejectedCallIds(List<ChatMessage> messages)
+    {
+        return messages
+            .SelectMany(message => message.Contents)
+            .OfType<ToolApprovalResponseContent>()
+            .Where(response => !response.Approved)
+            .Select(response => response.ToolCall.CallId)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Marks the results of rejected calls as failed: such a call never ran, and the function-invoking client gives it a
+    /// result that only its text tells from the result of a tool that worked.
+    /// </summary>
+    private static void MarkResultsOfRejectedCalls(IEnumerable<AIContent> contents, HashSet<string> rejectedCallIds)
+    {
+        if (rejectedCallIds.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var result in contents.OfType<FunctionResultContent>())
+        {
+            if (rejectedCallIds.Contains(result.CallId))
+            {
+                ToolCallFailures.Mark(result);
+            }
+        }
     }
 
     private Task<bool> IsRefusedAsync(ToolApprovalRequestContent request, IList<AITool> tools, CancellationToken cancellationToken)

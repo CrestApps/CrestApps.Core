@@ -41,6 +41,9 @@ public sealed class AGUIRunEventWriter
         }
         """);
 
+    // The protocol's TOOL_CALL_RESULT does not say whether the call worked, so its metadata does when it failed.
+    private static readonly JsonElement _failedResultMetadata = JsonElement.Parse("""{ "failed": true }""");
+
     // Tool arguments go on the wire as compact JSON; the shared Microsoft.Extensions.AI options indent it.
     private static readonly JsonSerializerOptions _compactJsonOptions = new(AIJsonUtilities.DefaultOptions)
     {
@@ -525,7 +528,16 @@ public sealed class AGUIRunEventWriter
             ? ChatTurnToolCallStatus.AwaitingClient
             : ChatTurnToolCallStatus.Requested;
 
-        await StartToolCallAsync(call, messageId, status, approvalRequestId: null, cancellationToken);
+        var record = await StartToolCallAsync(call, messageId, status, approvalRequestId: null, cancellationToken);
+        var agentRun = GetAdditionalProperty<ChatTurnAgentRun>(call, AgentToolApprovalProperties.AgentRun);
+
+        if (agentRun is not null)
+        {
+            // A call an agent made, which the person allowed in an earlier message.
+            record.AgentCallId = agentRun.CallId;
+            record.AgentName = agentRun.AgentName;
+            record.AgentDisplayText = agentRun.AgentDisplayText;
+        }
     }
 
     private bool IsCallToClientTool(FunctionCallContent call)
@@ -739,12 +751,17 @@ public sealed class AGUIRunEventWriter
 
         var text = Truncate(ResultToText(result));
 
+        // A call a person rejected is reported as that, whatever else its result says.
+        var failed = ToolCallFailures.IsFailure(result) && !RejectedCallIds.Contains(result.CallId);
+
         if (_toolCallsById.TryGetValue(result.CallId, out var record))
         {
             record.Result = text;
             record.Status = RejectedCallIds.Contains(result.CallId)
                 ? ChatTurnToolCallStatus.Rejected
-                : ChatTurnToolCallStatus.Completed;
+                : failed
+                    ? ChatTurnToolCallStatus.Failed
+                    : ChatTurnToolCallStatus.Completed;
         }
 
         await CloseReasoningAsync(cancellationToken);
@@ -754,6 +771,7 @@ public sealed class AGUIRunEventWriter
             ToolCallId = result.CallId,
             Content = new AGUIContent(text),
             Role = AGUIRoles.Tool,
+            Metadata = failed ? _failedResultMetadata : null,
         }, cancellationToken);
     }
 

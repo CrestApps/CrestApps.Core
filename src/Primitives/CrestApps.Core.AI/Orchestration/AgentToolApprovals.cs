@@ -1,5 +1,6 @@
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
 
 namespace CrestApps.Core.AI.Orchestration;
@@ -12,7 +13,8 @@ namespace CrestApps.Core.AI.Orchestration;
 /// (<see cref="Pause"/>), which the orchestrator turns into approval requests at the end of its stream
 /// (<see cref="TakeApprovalRequests"/>); and the caller that resumes the turn hands back each paused run with
 /// the person's answers (<see cref="AddResumption"/>), which the agent picks up when it is called again
-/// (<see cref="TryTakeResumption"/>).
+/// (<see cref="TryTakeResumption"/>). An allowed call that then failed goes back the same way
+/// (<see cref="AddFailedCalls"/> and <see cref="TakeFailedCalls"/>), so the person sees that it did.
 /// </summary>
 internal sealed class AgentToolApprovals
 {
@@ -22,6 +24,7 @@ internal sealed class AgentToolApprovals
     private readonly Dictionary<string, AgentRunResumption> _resumptions = new(StringComparer.Ordinal);
     private readonly List<(FunctionCallContent AgentCall, ChatTurnAgentRun Run)> _pauses = [];
     private readonly HashSet<string> _pausedCallIds = new(StringComparer.Ordinal);
+    private readonly List<(ChatTurnAgentRun Run, ChatTurnToolCall Call)> _failedCalls = [];
     private bool _tookResumption;
 
     /// <summary>
@@ -196,6 +199,74 @@ internal sealed class AgentToolApprovals
 
             return true;
         }
+    }
+
+    /// <summary>
+    /// Keeps the calls the person allowed that failed when the agent ran them, for the orchestrator to show
+    /// (<see cref="TakeFailedCalls"/>). The agent answers for its other calls itself: nobody was asked about them.
+    /// </summary>
+    /// <param name="resumption">The run the agent continued, and the answers.</param>
+    public void AddFailedCalls(AgentRunResumption resumption)
+    {
+        ArgumentNullException.ThrowIfNull(resumption);
+
+        var run = resumption.Run;
+
+        lock (_lock)
+        {
+            foreach (var call in run.ToolCalls)
+            {
+                if (call.Status == ChatTurnToolCallStatus.Failed &&
+                    resumption.Decisions.TryGetValue(ComposeId(run.CallId, call.ApprovalRequestId ?? call.CallId), out var approved) &&
+                    approved)
+                {
+                    _failedCalls.Add((run, call));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes the updates that show the allowed calls of agents that failed: for each, the call under the id it was
+    /// asked about with, and its result, marked as failed. The call carries the agent's run (see
+    /// <see cref="AgentToolApprovalProperties"/>), which tells it from a call of the assistant.
+    /// </summary>
+    /// <returns>The updates to add to the assistant's stream.</returns>
+    public IReadOnlyList<ChatResponseUpdate> TakeFailedCalls()
+    {
+        (ChatTurnAgentRun Run, ChatTurnToolCall Call)[] failedCalls;
+
+        lock (_lock)
+        {
+            if (_failedCalls.Count == 0)
+            {
+                return [];
+            }
+
+            failedCalls = [.. _failedCalls];
+            _failedCalls.Clear();
+        }
+
+        var updates = new List<ChatResponseUpdate>(failedCalls.Length * 2);
+
+        foreach (var (run, call) in failedCalls)
+        {
+            var callId = ComposeId(run.CallId, call.CallId);
+
+            updates.Add(new ChatResponseUpdate(ChatRole.Assistant,
+            [
+                new FunctionCallContent(callId, call.Name, AgentRunHistory.ParseArguments(call.Arguments))
+                {
+                    AdditionalProperties = new AdditionalPropertiesDictionary
+                    {
+                        [AgentToolApprovalProperties.AgentRun] = run,
+                    },
+                },
+            ]));
+            updates.Add(new ChatResponseUpdate(ChatRole.Tool, [ToolCallFailures.Mark(new FunctionResultContent(callId, call.Result))]));
+        }
+
+        return updates;
     }
 
     /// <summary>

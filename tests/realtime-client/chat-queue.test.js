@@ -359,6 +359,18 @@ test('Stop keeps an answer that only called tools so far, with the call marked a
     assert.match(chat.app.messages[1].htmlContent, /Stopped/);
 });
 
+test('Stop keeps a call that failed as failed', async () => {
+    const chat = await startChat();
+
+    await chat.send('first');
+    chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'find_order', parentMessageId: 'a1' });
+    chat.runs[0].write('TOOL_CALL_RESULT', { toolCallId: 'c1', content: 'No such order.', metadata: { failed: true } });
+    chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c2', toolCallName: 'ship_order', parentMessageId: 'a1' });
+    await chat.stop();
+
+    assert.deepStrictEqual(Array.from(chat.app.messages[1].toolCalls, call => call.status), ['failed', 'stopped']);
+});
+
 test('a card can be edited and removed', async () => {
     const chat = await startChat();
 

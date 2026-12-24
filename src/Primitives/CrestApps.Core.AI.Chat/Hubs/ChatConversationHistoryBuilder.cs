@@ -250,9 +250,10 @@ internal static partial class ChatConversationHistoryBuilder
     }
 
     /// <summary>
-    /// Adds the tool calls of an assistant message that have a result (completed, or rejected by a person), as the
+    /// Adds the tool calls of an assistant message that have a result (completed, failed, or rejected by a person), as the
     /// assistant tool call message and the tool message the model produced. Calls without a result (waiting for an
-    /// approval or for the client) are left out; a resumed run adds what it needs itself.
+    /// approval or for the client) are left out; a resumed run adds what it needs itself. So are the calls an agent made:
+    /// the assistant's model made the call to the agent, and reads the agent's answer.
     /// </summary>
     /// <param name="history">The history to add to.</param>
     /// <param name="activity">The tool calls the message made.</param>
@@ -265,8 +266,9 @@ internal static partial class ChatConversationHistoryBuilder
 
         // A stopped call has a result when it may have run.
         var completed = calls
-            .Where(call => call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected or ChatTurnToolCallStatus.Stopped &&
+            .Where(call => call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected or ChatTurnToolCallStatus.Stopped or ChatTurnToolCallStatus.Failed &&
                 call.Result is not null &&
+                string.IsNullOrEmpty(call.AgentCallId) &&
                 !string.IsNullOrEmpty(call.CallId))
             .ToList();
 

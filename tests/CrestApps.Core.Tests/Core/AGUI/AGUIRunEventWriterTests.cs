@@ -219,6 +219,39 @@ public sealed class AGUIRunEventWriterTests
     }
 
     [Fact]
+    public async Task WriteUpdateAsync_ReportsTheResultOfAFailedCallAsFailed()
+    {
+        var events = new List<BaseEvent>();
+        var writer = CreateWriter(events);
+        writer.RejectedCallIds.Add("denied");
+
+        foreach (var callId in new[] { "works", "marked", "threw", "denied" })
+        {
+            await writer.WriteUpdateAsync(new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent(callId, "place_order")]), "m1", TestContext.Current.CancellationToken);
+        }
+
+        await writer.WriteUpdateAsync(new ChatResponseUpdate(ChatRole.Tool,
+        [
+            new FunctionResultContent("works", "Error: only the text says so."),
+            ToolCallFailures.Mark(new FunctionResultContent("marked", "Error: Requested function \"place_order\" not found.")),
+            new FunctionResultContent("threw", "Error: Function failed.") { Exception = new InvalidOperationException() },
+            ToolCallFailures.Mark(new FunctionResultContent("denied", "rejected")),
+        ]), "m1", TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [ChatTurnToolCallStatus.Completed, ChatTurnToolCallStatus.Failed, ChatTurnToolCallStatus.Failed, ChatTurnToolCallStatus.Rejected],
+            writer.ToolCalls.Select(call => call.Status));
+
+        // The client learns it from the metadata of the result's event, which only a failed call has.
+        var results = events.OfType<ToolCallResultEvent>().Select(AGUIJson.SerializeEvent).ToList();
+
+        Assert.False(results[0].TryGetProperty("metadata", out _));
+        Assert.True(results[1].GetProperty("metadata").GetProperty("failed").GetBoolean());
+        Assert.True(results[2].GetProperty("metadata").GetProperty("failed").GetBoolean());
+        Assert.False(results[3].TryGetProperty("metadata", out _));
+    }
+
+    [Fact]
     public async Task WriteUpdateAsync_StreamsReasoningAsReasoningMessages()
     {
         var events = new List<BaseEvent>();

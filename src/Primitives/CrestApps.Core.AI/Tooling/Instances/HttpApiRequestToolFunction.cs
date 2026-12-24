@@ -1218,7 +1218,11 @@ public sealed class HttpApiRequestToolFunction : AIFunction
     }
 
     private static string Error(string message)
-        => JsonSerializer.Serialize(new { success = false, error = message });
+    {
+        AIToolInvocation.ReportFailure();
+
+        return JsonSerializer.Serialize(new { success = false, error = message });
+    }
 
     private static JsonObject BuildBaseSchema(bool exposePath, bool exposeQuery, bool exposeBody)
     {

@@ -39,7 +39,7 @@ internal static class StoppedAnswer
 
         foreach (var toolCall in activity.ToolCalls)
         {
-            if (toolCall.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected)
+            if (toolCall.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Rejected or ChatTurnToolCallStatus.Failed)
             {
                 continue;
             }
@@ -66,7 +66,7 @@ internal static class StoppedAnswer
     {
         return !string.IsNullOrEmpty(text) ||
             toolActivity?.ToolCalls.Any(toolCall =>
-                toolCall.Status == ChatTurnToolCallStatus.Completed ||
+                toolCall.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Failed ||
                 (toolCall.Status == ChatTurnToolCallStatus.Stopped && toolCall.Result is not null)) == true;
     }
 }

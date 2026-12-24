@@ -122,13 +122,9 @@ public sealed class ClaudeOrchestrator : IOrchestrator
 
         var builder = new ChatClientBuilder(chatClient);
         builder.UseLogging(_loggerFactory);
-        builder.UseFunctionInvocation(_loggerFactory, invocation =>
-        {
-            invocation.MaximumIterationsPerRequest = _defaultOptions.MaximumIterationsPerRequest;
 
-            // Through the shared invoker, so Claude's tool calls are traced and timed like every other client's.
-            invocation.FunctionInvoker = (functionContext, functionCancellationToken) => AIToolInvocation.InvokeAsync(functionContext.Function, functionContext.Arguments, functionCancellationToken);
-        });
+        // Through the shared invoker, so Claude's tool calls are traced, timed and marked like every other client's.
+        builder.UseToolInvocation(_loggerFactory, invocation => invocation.MaximumIterationsPerRequest = _defaultOptions.MaximumIterationsPerRequest);
         builder.UseTurnSteering();
 
         // Innermost, as in NamedAICompletionClient, so every round trip and the tool calls between them are traced.

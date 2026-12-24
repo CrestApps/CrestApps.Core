@@ -135,13 +135,13 @@ internal static class ChatTurnResume
             else if (call.Status == ChatTurnToolCallStatus.Requested && call.NeedsNoApproval && call.Refused)
             {
                 // A call the gate refused before anyone was asked stays refused: it is rejected with the refusal, not
-                // approved as a call that only waited for its round. The gate audited it when it refused it.
+                // approved as a call that only waited for its round. The gate audited it when it refused it. It is
+                // stored as failed and is not one of the rejected calls: nobody was asked, so nobody denied it.
                 var refusedRequest = ToolApprovalRequests.CreateRequestForCallThatNeedsNoApproval(call.CallId, functionCall);
 
                 refusedRequest.AdditionalProperties ??= [];
                 refusedRequest.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
-                call.Status = ChatTurnToolCallStatus.Rejected;
-                rejectedCallIds.Add(call.CallId);
+                call.Status = ChatTurnToolCallStatus.Failed;
                 approvalRequests.Add(refusedRequest);
                 approvalResponses.Add(refusedRequest.CreateResponse(approved: false, reason: ToolApprovalRequests.RefusedReason));
             }
@@ -277,7 +277,7 @@ internal static class ChatTurnResume
         return approvedCallIds.Count > 0 &&
             (resumedCalls ?? []).Any(call => call.CallId is not null &&
                 approvedCallIds.Contains(call.CallId) &&
-                (call.Status == ChatTurnToolCallStatus.Completed || call.Result is not null));
+                (call.Status is ChatTurnToolCallStatus.Completed or ChatTurnToolCallStatus.Failed || call.Result is not null));
     }
 
     /// <summary>

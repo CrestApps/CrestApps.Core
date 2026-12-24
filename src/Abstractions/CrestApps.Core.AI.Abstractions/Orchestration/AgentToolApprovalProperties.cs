@@ -5,7 +5,9 @@ namespace CrestApps.Core.AI.Orchestration;
 /// (<see cref="Microsoft.Extensions.AI.ToolApprovalRequestContent"/>) carries when the call that waits for the
 /// approval was made by an agent the assistant delegated to, not by the assistant itself. The orchestrator adds
 /// such a request to the assistant's stream, and whatever shows the stream to a person reads these properties to
-/// name the agent and to keep the agent's paused run for the resume.
+/// name the agent and to keep the agent's paused run for the resume. A call to a tool
+/// (<see cref="Microsoft.Extensions.AI.FunctionCallContent"/>) carries <see cref="AgentRun"/> when an agent made it: one
+/// the person allowed, which failed when the agent ran it.
 /// </summary>
 public static class AgentToolApprovalProperties
 {
@@ -16,7 +18,7 @@ public static class AgentToolApprovalProperties
     public const string AgentCall = "crestapps.agent_call";
 
     /// <summary>
-    /// The key of the agent's paused run (a <see cref="Models.ChatTurnAgentRun"/>).
+    /// The key of the agent's run (a <see cref="Models.ChatTurnAgentRun"/>).
     /// </summary>
     public const string AgentRun = "crestapps.agent_run";
 }

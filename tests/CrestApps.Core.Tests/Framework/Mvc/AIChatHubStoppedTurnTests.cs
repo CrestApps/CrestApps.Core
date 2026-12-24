@@ -5,6 +5,7 @@ using CrestApps.Core.AI.Chat.AGUI;
 using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Handlers;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.AI.Security;
 using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.AI;
@@ -199,6 +200,33 @@ public sealed class AIChatHubStoppedTurnTests
             ["jo@example.com", StoppedAnswer.InterruptedResult],
             next.History.SelectMany(message => message.Contents).OfType<FunctionResultContent>().Select(result => result.Result));
         Assert.Equal(["c1", "c2"], next.History.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Select(call => call.CallId));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("I will send it.")]
+    public async Task RunAgent_WhenStoppedAfterACallThatFailed_KeepsTheCallAsFailed(string text)
+    {
+        await using var host = new ChatTurnTestHost();
+        using var stop = new CancellationTokenSource();
+
+        var events = host.Run("Send the email.", stop.Token);
+        var answer = await host.NextAnswerAsync(TestToken);
+
+        answer.Write(text);
+        answer.Write(ChatRole.Assistant, new FunctionCallContent("c1", "send_email"));
+        answer.Write(ChatRole.Tool, ToolCallFailures.Mark(new FunctionResultContent("c1", "The address does not exist.")));
+        await WaitForAsync(events, evt => evt.GetRawText().Contains("The address does not exist.", StringComparison.Ordinal));
+
+        stop.Cancel();
+        await ChatTurnTestHost.ReadToEndAsync(events, TestToken);
+
+        Assert.True(host.SavedPrompts[^1].IsStopped);
+        Assert.True(host.SavedPrompts[^1].TryGet<ChatTurnToolActivity>(out var activity));
+
+        var call = Assert.Single(activity.ToolCalls);
+        Assert.Equal(ChatTurnToolCallStatus.Failed, call.Status);
+        Assert.Equal("The address does not exist.", call.Result);
     }
 
     [Fact]

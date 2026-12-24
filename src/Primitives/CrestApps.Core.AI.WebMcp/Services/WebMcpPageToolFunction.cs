@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Orchestration;
+using CrestApps.Core.AI.Tooling;
 using Microsoft.Extensions.AI;
 
 namespace CrestApps.Core.AI.WebMcp.Services;
@@ -82,6 +83,8 @@ public sealed class WebMcpPageToolFunction : AIFunction
 
         if (result.IsError)
         {
+            AIToolInvocation.ReportFailure();
+
             return $"The page tool failed: {result.Text}";
         }
 

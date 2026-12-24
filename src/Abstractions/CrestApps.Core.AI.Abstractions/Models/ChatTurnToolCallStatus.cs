@@ -1,3 +1,5 @@
+using CrestApps.Core.AI.Tooling;
+
 namespace CrestApps.Core.AI.Models;
 
 /// <summary>
@@ -42,4 +44,10 @@ public enum ChatTurnToolCallStatus
     /// <see cref="ChatTurnToolCall.Result"/> tells the model so; a call that waited for an approval has no result.
     /// </summary>
     Stopped,
+
+    /// <summary>
+    /// The call has a result, and the result says that it failed: its tool is not one the request offers, the access
+    /// gate refused the call, or the tool threw or reported a failure (see <see cref="ToolCallFailures"/>).
+    /// </summary>
+    Failed,
 }
