@@ -587,7 +587,7 @@ test('a call that failed shows a warning instead of the tick, while it streams a
         content: '',
         toolCalls: [
             { callId: 'worked', name: 'store_search', status: 1, result: 'Error: only the status counts.' },
-            { callId: 'failed', name: 'store_search', status: 6 },
+            { callId: 'failed', name: 'store_search', status: 7 },
             { callId: 'denied', name: 'store_search', status: 4 }
         ]
     });
@@ -662,7 +662,7 @@ test('a call of an agent that the user allowed and that then fails shows it wher
     live.app.handleAGUIEvent(run, { type: 'TOOL_CALL_RESULT', toolCallId: 'order', content: 'Error: Function failed.', metadata: { failed: true } });
 
     saved.app.addMessage(structuredClone(asked));
-    saved.app.addMessage({ id: 'm2', role: 'assistant', content: '', toolCalls: [{ id: 'agent', name: 'mailer', status: 1, result: 'It did not work.' }, askingCall(6, { agentCallId: 'agent', agentName: 'mailer', result: 'Error: Function failed.' })] });
+    saved.app.addMessage({ id: 'm2', role: 'assistant', content: '', toolCalls: [{ id: 'agent', name: 'mailer', status: 1, result: 'It did not work.' }, askingCall(7, { agentCallId: 'agent', agentName: 'mailer', result: 'Error: Function failed.' })] });
 
     for (const { cards, html } of [live, saved]) {
         assert.deepEqual(cards(), [['order: Failed'], ['agent: Done']]);

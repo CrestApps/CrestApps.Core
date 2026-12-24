@@ -79,11 +79,13 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
 
         // The catalog is asked first, as the list asks it first: a URI the list gives to a catalog resource is read from
         // that resource, under its rule, and never from a provider or SDK resource with the same URI, and the reverse.
-        var catalogEntry = await FindCatalogEntryAsync(uri, cancellationToken);
+        var entries = await _catalog.GetAllAsync(cancellationToken);
+        var catalogIds = GetIds(entries);
+        var catalogEntry = FindCatalogEntry(entries, uri);
 
         if (catalogEntry.Entry is not null && catalogEntry.Owns)
         {
-            return await ReadCatalogResourceAsync(services, options, catalogEntry.Entry, uri, cancellationToken);
+            return await ReadCatalogResourceAsync(services, options, catalogEntry.Entry, catalogIds, uri, cancellationToken);
         }
 
         // Then resources from registered providers. One the settings do not expose is not found.
@@ -94,7 +96,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
 
             if (skillResource is not null)
             {
-                return McpServerCapabilityAccess.IsResourceExposed(options, skillResource) &&
+                return McpServerCapabilityAccess.IsResourceExposed(options, skillResource, catalogIds) &&
                     await IsCodeResourceAvailableAsync(services, skillResource.ProtocolResource?.Uri ?? request.Params.Uri, use: true, cancellationToken)
                     ? await skillResource.ReadAsync(request, cancellationToken)
                     : throw new McpException($"Resource '{request.Params.Uri}' not found.");
@@ -105,7 +107,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         var sdkResource = _sdkResources.FirstOrDefault(resource => resource.IsMatch(request.Params.Uri));
         if (sdkResource is not null)
         {
-            return McpServerCapabilityAccess.IsResourceExposed(options, sdkResource) &&
+            return McpServerCapabilityAccess.IsResourceExposed(options, sdkResource, catalogIds) &&
                 await IsCodeResourceAvailableAsync(services, sdkResource.ProtocolResource?.Uri ?? request.Params.Uri, use: true, cancellationToken)
                 ? await sdkResource.ReadAsync(request, cancellationToken)
                 : throw new McpException($"Resource '{request.Params.Uri}' not found.");
@@ -117,7 +119,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
             throw new McpException($"Invalid resource URI format: '{uri}'. Expected format: scheme://itemId/path");
         }
 
-        return await ReadCatalogResourceAsync(services, options, catalogEntry.Entry, uri, cancellationToken);
+        return await ReadCatalogResourceAsync(services, options, catalogEntry.Entry, catalogIds, uri, cancellationToken);
     }
 
     /// <summary>
@@ -125,10 +127,8 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
     /// template matches it, whatever the URI's host. Only when none owns it, the catalog resource the URI names by its item
     /// id (<c>scheme://itemId/path</c>) is returned, as not owning it.
     /// </summary>
-    private async Task<(McpResource Entry, bool Owns, bool InvalidFormat)> FindCatalogEntryAsync(string uri, CancellationToken cancellationToken)
+    private static (McpResource Entry, bool Owns, bool InvalidFormat) FindCatalogEntry(IReadOnlyCollection<McpResource> entries, string uri)
     {
-        var entries = await _catalog.GetAllAsync(cancellationToken);
-
         if (!string.IsNullOrEmpty(uri))
         {
             var owner = entries.FirstOrDefault(resource => resource.Resource?.Uri is { } own &&
@@ -168,10 +168,10 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         return (entry, owns, false);
     }
 
-    private static async Task<ReadResourceResult> ReadCatalogResourceAsync(IServiceProvider services, McpServerOptions options, McpResource entry, string uri, CancellationToken cancellationToken)
+    private static async Task<ReadResourceResult> ReadCatalogResourceAsync(IServiceProvider services, McpServerOptions options, McpResource entry, HashSet<string> catalogIds, string uri, CancellationToken cancellationToken)
     {
         // A resource the settings do not expose, or that the client may not read, is not found.
-        if (entry?.Resource?.Uri is null || !await IsCatalogResourceAvailableAsync(services, options, entry, use: true, cancellationToken))
+        if (entry?.Resource?.Uri is null || !await IsCatalogResourceAvailableAsync(services, options, entry, catalogIds, use: true, cancellationToken))
         {
             throw new McpException($"Resource '{uri}' not found.");
         }
@@ -202,6 +202,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         var resourceUris = new HashSet<string>(StringComparer.Ordinal);
         var denied = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var options = GetServerOptions(_services);
+        var catalogIds = GetIds(catalogEntries);
 
         foreach (var entry in catalogEntries)
         {
@@ -210,7 +211,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
                 continue;
             }
 
-            if (resourceUris.Add(entry.Resource.Uri) && await IsCatalogResourceAvailableAsync(_services, options, entry, use: false, CancellationToken.None, denied))
+            if (resourceUris.Add(entry.Resource.Uri) && await IsCatalogResourceAvailableAsync(_services, options, entry, catalogIds, use: false, CancellationToken.None, denied))
             {
                 resources.Add(entry.Resource);
             }
@@ -223,7 +224,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
             {
                 if (skillResource.ProtocolResource is not null &&
                     resourceUris.Add(skillResource.ProtocolResource.Uri) &&
-                    McpServerCapabilityAccess.IsResourceExposed(options, skillResource.ProtocolResource) &&
+                    McpServerCapabilityAccess.IsResourceExposed(options, skillResource.ProtocolResource, itemId: null, catalogIds) &&
                     await IsCodeResourceAvailableAsync(_services, skillResource.ProtocolResource.Uri, use: false, CancellationToken.None, denied))
                 {
                     resources.Add(skillResource.ProtocolResource);
@@ -236,7 +237,7 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         {
             if (sdkResource.ProtocolResource is not null &&
                 resourceUris.Add(sdkResource.ProtocolResource.Uri) &&
-                McpServerCapabilityAccess.IsResourceExposed(options, sdkResource.ProtocolResource) &&
+                McpServerCapabilityAccess.IsResourceExposed(options, sdkResource.ProtocolResource, itemId: null, catalogIds) &&
                 await IsCodeResourceAvailableAsync(_services, sdkResource.ProtocolResource.Uri, use: false, CancellationToken.None, denied))
             {
                 resources.Add(sdkResource.ProtocolResource);
@@ -253,9 +254,18 @@ public sealed class DefaultMcpServerResourceService : IMcpServerResourceService
         return services?.GetService<IOptionsMonitor<McpServerOptions>>()?.CurrentValue;
     }
 
-    private static async ValueTask<bool> IsCatalogResourceAvailableAsync(IServiceProvider services, McpServerOptions options, McpResource entry, bool use, CancellationToken cancellationToken, IDictionary<string, string> denied = null)
+    // An id in the settings names the catalog resource that has it, whatever another resource is called.
+    private static HashSet<string> GetIds(IEnumerable<McpResource> entries)
     {
-        return McpServerCapabilityAccess.IsResourceExposed(options, entry.Resource, entry.ItemId) &&
+        return entries
+            .Select(entry => entry.ItemId)
+            .Where(itemId => !string.IsNullOrEmpty(itemId))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static async ValueTask<bool> IsCatalogResourceAvailableAsync(IServiceProvider services, McpServerOptions options, McpResource entry, HashSet<string> catalogIds, bool use, CancellationToken cancellationToken, IDictionary<string, string> denied = null)
+    {
+        return McpServerCapabilityAccess.IsResourceExposed(options, entry.Resource, entry.ItemId, catalogIds) &&
             await McpServerCapabilityAccess.IsAllowedAsync(services, entry.CreateAccessSubject(), use, cancellationToken, denied);
     }
 

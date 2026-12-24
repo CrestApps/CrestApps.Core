@@ -6,8 +6,8 @@ Category: Extraction
 Parameters:
   - fields: array of field objects with Name, Description, AllowMultipleValues, IsUpdatable, FieldType, and AllowedValues
   - currentState: array of extracted field objects with Name and Values
-  - lastAssistantMessage: the last assistant message before the latest user message
-  - lastUserMessage: the latest user message to extract from
+  - lastAssistantMessage: what the assistant wrote before that, usually its last answer
+  - lastUserMessage: what the user wrote since the last complete answer, usually one message
 ---
 
 Extract the following fields from the user's latest message.

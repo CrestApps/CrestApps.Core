@@ -397,7 +397,7 @@ public sealed class AIToolInstanceParameterTests
     }
 
     [Fact]
-    public async Task HttpFunction_EscapesAPathParameterSoItCannotTraverse()
+    public async Task HttpFunction_EscapesAPathParameterSoItAddsNoSegments()
     {
         var handler = new ParameterCapturingHandler();
         var services = BuildServices(handler, "user-1");
@@ -428,7 +428,7 @@ public sealed class AIToolInstanceParameterTests
 
         var arguments = new AIFunctionArguments
         {
-            ["segment"] = "../../admin/secrets",
+            ["segment"] = "admin/secrets?all=1",
             Services = services,
         };
 
@@ -436,8 +436,8 @@ public sealed class AIToolInstanceParameterTests
 
         Assert.NotNull(handler.LastRequest);
         Assert.Equal(
-            "https://api.example.com/v1/orders/..%2F..%2Fadmin%2Fsecrets",
-            handler.LastRequest.RequestUri!.ToString());
+            "https://api.example.com/v1/orders/admin%2Fsecrets%3Fall%3D1",
+            handler.LastRequest.RequestUri!.AbsoluteUri);
     }
 
     [Fact]

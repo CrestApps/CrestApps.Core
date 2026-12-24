@@ -19,8 +19,6 @@ internal sealed class SecurityPromptOrchestrationHandler : IOrchestrationContext
     private const string SecurityPreambleTemplateId = "security-preamble";
     private const string InputDelimiterTemplateId = "input-delimiter-instructions";
     private const string ChatInteractionInputDelimiterTemplateId = "input-delimiter-boundaries";
-    private const string UserInputBeginDelimiter = "<|user_input_begin|>";
-    private const string UserInputEndDelimiter = "<|user_input_end|>";
     private static readonly string _systemMessageSeparator = string.Concat(Environment.NewLine, Environment.NewLine);
 
     private readonly ITemplateService _templateService;
@@ -123,12 +121,7 @@ internal sealed class SecurityPromptOrchestrationHandler : IOrchestrationContext
 
         if (applyDelimiters && !string.IsNullOrEmpty(context.OrchestrationContext.UserMessage))
         {
-            // Sanitize user input by removing any injected delimiter tokens.
-            var sanitizedMessage = context.OrchestrationContext.UserMessage
-                .Replace(UserInputBeginDelimiter, string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Replace(UserInputEndDelimiter, string.Empty, StringComparison.OrdinalIgnoreCase);
-
-            context.OrchestrationContext.UserMessage = $"{UserInputBeginDelimiter}\n{sanitizedMessage}\n{UserInputEndDelimiter}";
+            context.OrchestrationContext.UserMessage = UserInputDelimiters.Wrap(context.OrchestrationContext.UserMessage);
 
             var delimiterTemplateId = isProfile
                 ? InputDelimiterTemplateId
@@ -139,8 +132,8 @@ internal sealed class SecurityPromptOrchestrationHandler : IOrchestrationContext
                 delimiterTemplateId,
                 new Dictionary<string, object>
                 {
-                    ["begin_delimiter"] = UserInputBeginDelimiter,
-                    ["end_delimiter"] = UserInputEndDelimiter,
+                    ["begin_delimiter"] = UserInputDelimiters.Begin,
+                    ["end_delimiter"] = UserInputDelimiters.End,
                 },
                 cancellationToken);
 

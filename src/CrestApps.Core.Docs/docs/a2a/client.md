@@ -120,6 +120,8 @@ public sealed class A2AConnection : CatalogItem, IDisplayTextAwareModel
 
 `A2AConnection` extends `CatalogItem`, which means it supports the `Properties` dictionary for extensible metadata. Authentication details are stored as an `A2AConnectionMetadata` object in this dictionary.
 
+Every request to the host carries the connection's credentials, so redirects are not followed and cookies are not kept. Set the final address as the `Endpoint` of a host that redirects, for example from HTTP to HTTPS. A primary handler you set for the `A2AConstants.HttpClientName` client is kept, with both turned off.
+
 ### Registering A2A Connection Stores
 
 The framework defines the `A2AConnection` model and ships built-in store implementations for both YesSql and Entity Framework Core. Register stores directly on the A2A client builder:

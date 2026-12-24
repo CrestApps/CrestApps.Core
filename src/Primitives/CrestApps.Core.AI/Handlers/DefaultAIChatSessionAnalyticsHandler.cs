@@ -1,6 +1,5 @@
 using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Models;
-using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 
 namespace CrestApps.Core.AI.Handlers;
@@ -45,12 +44,8 @@ public sealed class DefaultAIChatSessionAnalyticsHandler : AIChatSessionHandlerB
 
         try
         {
-            var userMessageCount = context.Prompts.Count(prompt => prompt.Role == ChatRole.User);
-
-            if (userMessageCount == 1)
-            {
-                await _eventService.RecordSessionStartedAsync(context.ChatSession, cancellationToken);
-            }
+            // Not only after the first message: the first turn can have more of them, or can have been stopped.
+            await _eventService.RecordSessionStartedAsync(context.ChatSession, cancellationToken);
 
             if (context.ResponseLatencyMs > 0)
             {

@@ -6,8 +6,10 @@ using CrestApps.Core.AI.Claude.Models;
 using CrestApps.Core.AI.Claude.Services;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Security;
+using CrestApps.Core.Tests.Support;
 using CrestApps.Core.Tests.Tooling;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -45,6 +47,55 @@ public sealed class ClaudeOrchestratorToolTests
 
 
         """;
+
+    private const string ToolCallResponse = """
+        event: message_start
+        data: {"type":"message_start","message":{"id":"msg_tool","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}
+
+        event: content_block_start
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"first_tool","input":{}}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}
+
+        event: content_block_stop
+        data: {"type":"content_block_stop","index":0}
+
+        event: message_delta
+        data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":1}}
+
+        event: message_stop
+        data: {"type":"message_stop"}
+
+
+        """;
+
+    /// <summary>
+    /// Verifies a message the user sends during a tool call reaches Claude with the next request, after the result.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteStreamingAsync_WithAMessageSentDuringAToolCall_SendsItAfterTheResult()
+    {
+        using var scope = AIInvocationScope.Begin();
+        var probe = new TurnSteeringProbe(scope.Context);
+        var harness = new Harness(["first_tool"], responses: [ToolCallResponse, StreamingResponse])
+        {
+            OnToolCall = () => Assert.True(probe.Add("s1", "Go left.")),
+        };
+
+        await harness.RunAsync(new AICompletionContext());
+
+        Assert.Equal(2, harness.Bodies.Count);
+
+        var contents = Assert.IsType<JsonArray>(harness.Body["messages"])
+            .Skip(1)
+            .SelectMany(message => message["content"].AsArray())
+            .ToList();
+
+        Assert.Equal(["tool_use", "tool_result", "text"], contents.Select(content => (string)content["type"]));
+        Assert.Equal("<Go left.>", (string)contents[^1]["text"]);
+        Assert.Equal(["s1"], probe.Applied);
+    }
 
     /// <summary>
     /// Verifies the request body carries every scoped tool, with the cache breakpoint on the last one.
@@ -136,10 +187,11 @@ public sealed class ClaudeOrchestratorToolTests
         private readonly string[] _toolNames;
         private readonly string[] _guardedToolNames;
         private readonly bool _enablePromptCaching;
-        private readonly CapturingHandler _handler = new();
+        private readonly CapturingHandler _handler;
 
-        public Harness(string[] toolNames, bool enablePromptCaching = true, string[] guardedToolNames = null, string role = "Admin")
+        public Harness(string[] toolNames, bool enablePromptCaching = true, string[] guardedToolNames = null, string role = "Admin", string[] responses = null)
         {
+            _handler = new CapturingHandler(responses ?? [StreamingResponse]);
             _toolNames = toolNames;
             _guardedToolNames = guardedToolNames ?? [];
             _enablePromptCaching = enablePromptCaching;
@@ -150,7 +202,20 @@ public sealed class ClaudeOrchestratorToolTests
 
         public ClaimsPrincipal User { get; }
 
+        /// <summary>
+        /// Gets the body of the last request.
+        /// </summary>
         public JsonNode Body { get; private set; }
+
+        /// <summary>
+        /// Gets the body of every request.
+        /// </summary>
+        public List<string> Bodies => _handler.Bodies;
+
+        /// <summary>
+        /// Gets or sets what happens when the model calls a tool.
+        /// </summary>
+        public Action OnToolCall { get; set; }
 
         public async Task RunAsync(AICompletionContext completionContext, bool disableToolsOnOrchestration = false)
         {
@@ -162,7 +227,12 @@ public sealed class ClaudeOrchestratorToolTests
                     Description = $"{name} description",
                     Source = ToolRegistryEntrySource.Local,
                     AccessSubject = _guardedToolNames.Contains(name) ? TestAccessSubjects.ForRole(name, "Admin") : TestAccessSubjects.Open(name),
-                    CreateAsync = _ => ValueTask.FromResult<AITool>(AIFunctionFactory.Create(() => "result", name, $"{name} description")),
+                    CreateAsync = _ => ValueTask.FromResult<AITool>(AIFunctionFactory.Create(() =>
+                    {
+                        OnToolCall?.Invoke();
+
+                        return "result";
+                    }, name, $"{name} description")),
                 })
                 .ToArray();
 
@@ -226,12 +296,22 @@ public sealed class ClaudeOrchestratorToolTests
             {
             }
 
-            Body = JsonNode.Parse(Assert.Single(_handler.Bodies));
+            Assert.Equal(_handler.ResponseCount, _handler.Bodies.Count);
+            Body = JsonNode.Parse(_handler.Bodies[^1]);
         }
     }
 
     private sealed class CapturingHandler : HttpMessageHandler
     {
+        private readonly string[] _responses;
+
+        public CapturingHandler(string[] responses)
+        {
+            _responses = responses;
+        }
+
+        public int ResponseCount => _responses.Length;
+
         public List<string> Bodies { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -240,7 +320,7 @@ public sealed class ClaudeOrchestratorToolTests
 
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(StreamingResponse, Encoding.UTF8, "text/event-stream"),
+                Content = new StringContent(_responses[Bodies.Count - 1], Encoding.UTF8, "text/event-stream"),
             };
         }
     }

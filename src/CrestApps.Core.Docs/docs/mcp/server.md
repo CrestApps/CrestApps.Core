@@ -178,7 +178,7 @@ Prompts and resources are **opt-in**, like tools. Nothing is listed, gotten or r
 | `ExposeAllPrompts` | Every prompt is exposed. |
 | `Prompts` | The names of the prompts exposed when `ExposeAllPrompts` is off. |
 | `ExposeAllResources` | Every resource and resource template is exposed. |
-| `Resources` | The names, URIs or catalog ids of the resources exposed when `ExposeAllResources` is off. |
+| `Resources` | The names, URIs or catalog ids of the resources exposed when `ExposeAllResources` is off. An entry that is the id of a catalog resource exposes that resource only, whatever name or URI another one has. |
 
 A prompt or resource stored in the catalog also says who may use it, in `McpCapabilityAccessMetadata` (in `Properties`; the same `Callers` and `Permissions` fields as tools). An entry saved without it needs its **default permission**: the application's `IAIToolPermissionResolver.ResolveDefaultAsync` for an `McpPrompt` or `McpResource` resource. The access gate checks the rule when the entry is listed, and again (offer and call) when it is gotten or read; a prompt or resource the client may not use is not found, and no prompt or resource of the same name from a provider stands in for it. Prompts and resources registered in code (providers and the SDK) carry no rule of their own: the settings must expose them, and the gate offers them only to an authenticated client: a signed-in person, or a service identity such as an API-key client the host maps to one. A visitor, including an API-key client mapped to no identity, neither lists them nor gets or reads them by name.
 

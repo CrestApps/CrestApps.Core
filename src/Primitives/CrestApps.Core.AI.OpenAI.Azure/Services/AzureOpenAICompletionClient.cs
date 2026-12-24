@@ -341,10 +341,19 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         var systemFunctions = await ConfigureOptionsAsync(chatOptions, context, prompts);
         var allFunctions = systemFunctions.Count > 0 ? functions.Concat(systemFunctions) : functions;
 
+        // This loop takes the messages the user sends while it works, the way TurnSteeringChatClient does for the
+        // function-invoking chat client. The prompts are its own from round to round, so a message is added once.
+        var steering = allFunctions.Any() || requestOptions.Declarations.Count > 0
+            ? TurnSteering.TryClaim(chatOptions)
+            : null;
+        var hasToolResults = false;
+
         // A run that resumes after a person answered tool approvals runs the approved calls (and records the
         // rejected ones) first, the way the function-invoking chat client does.
         foreach (var resumedUpdate in await ProcessApprovalResponsesAsync(previousMessage, lastMessage, prompts, allFunctions))
         {
+            hasToolResults = true;
+
             yield return resumedUpdate;
         }
 
@@ -367,6 +376,18 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
         while (iterations <= _defaultOptions.MaximumIterationsPerRequest)
         {
             var hasToolCalls = false;
+
+            if (steering is not null && hasToolResults)
+            {
+                var round = await steering.StartRoundAsync();
+
+                if (round.EndsTurn)
+                {
+                    yield break;
+                }
+
+                prompts.AddRange(round.Messages.Select(message => new UserChatMessage(message.ModelText)));
+            }
 
             // Enumerated by hand rather than with `await foreach` so the call into the provider sits in a
             // try block: a yield cannot appear inside one, and without it a failed request leaves no record
@@ -460,6 +481,8 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
                     }
 
                     var toolResults = await ProcessToolCallsAsync(prompts, toolCalls, allFunctions, refusedCalls);
+
+                    hasToolResults = true;
 
                     yield return new Microsoft.Extensions.AI.ChatResponseUpdate(
                         Microsoft.Extensions.AI.ChatRole.Tool,

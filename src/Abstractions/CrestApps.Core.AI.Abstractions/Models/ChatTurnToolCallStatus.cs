@@ -40,6 +40,12 @@ public enum ChatTurnToolCallStatus
     AwaitingClient,
 
     /// <summary>
+    /// The user stopped the turn before the call had a result, and it is not resumed. When the call can have run in part,
+    /// <see cref="ChatTurnToolCall.Result"/> tells the model so; a call that waited for an approval has no result.
+    /// </summary>
+    Stopped,
+
+    /// <summary>
     /// The call has a result, and the result says that it failed: its tool is not one the request offers, the access
     /// gate refused the call, or the tool threw or reported a failure (see <see cref="ToolCallFailures"/>).
     /// </summary>

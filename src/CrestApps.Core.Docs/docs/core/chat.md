@@ -1036,6 +1036,7 @@ Pin a specific version in production by appending `@<version>` after the package
 |------|-------------|
 | `ai-chat.js` / `.min.js` | AI Chat widget — sessions, uploads, streaming, full chat UI |
 | `chat-interaction.js` / `.min.js` | Chat Interaction widget — lighter standalone chat experience |
+| `chat-queue.js` / `.min.js` | [Queues the messages](#messages-sent-while-the-ai-answers) the user sends while the AI answers (optional) |
 | `chat-image-carousel.js` / `.min.js` | Stacks a run of images in one response into a swipeable carousel (optional) |
 | `document-drop-zone.js` / `.min.js` | Drag-and-drop file upload component |
 | `technical-name-generator.js` / `.min.js` | Auto-generates URL-safe technical names from display names |
@@ -1134,6 +1135,99 @@ The panel is `420px` wide by default; set the `--ai-widget-offcanvas-width` CSS 
 
 The MVC and Blazor sample hosts expose this as **Settings > Admin widget > Display style**.
 
+### Messages sent while the AI answers
+
+Load `chat-queue.js` before `ai-chat.js` or `chat-interaction.js`, and the user can go on typing while the AI answers. The styles are part of `ai-chat.css` and `chat-widget.css`.
+
+```html
+<script src="~/_content/CrestApps.AI.Resources/scripts/chat-queue.js"></script>
+<script src="~/_content/CrestApps.AI.Resources/scripts/ai-chat.js"></script>
+```
+
+**The queue.** Enter, or the **Add to the queue** button that shows while there is text, puts the message on a card between the conversation and the message box. The send button stays the Stop button. When an answer is complete, the oldest card is sent as a normal message, and so on until the queue is empty. The user can edit or remove a card.
+
+The queue waits when the answer:
+
+- asks for a tool approval, or for the result of a client tool. It goes on once the user has answered and the turn is complete.
+- goes on on another page. The cards move there with the user, and are sent after that answer.
+- was stopped by the user, failed, or was refused. The queue is then paused until the user sends a message or clicks **Send now**.
+
+Nothing is sent from the queue during a voice conversation.
+
+**After a reload.** The answer goes on on the server, and the page shows that it is being written. The same goes for a page that changes in place, such as a Blazor page: the chat ends when its element leaves the page, and the next one goes on with the answer and the cards. Stop and **Send now** work on it as before. The cards are kept in `sessionStorage`, and are sent once that answer is complete. They are paused instead when the queue was paused before the reload, when the answer failed or was cut off, when the message before them never reached the server, and when the page was left more than two minutes ago and the answer has ended. A new chat gets its id with its first answer. When the page is reloaded before that, the cards wait, paused, in the new chat that opens, for up to 30 seconds after the page was left. A copy of the tab gets the cards too, but only the tab they were written in sends them by itself. See [Runs whose page is gone](ag-ui.md#runs-whose-page-is-gone) for how long an answer goes on.
+
+What the user was typing when the page went away, such as when the assistant opened another page, is back in the message box once the server has loaded the chat, and a card they were changing is still open. The text is kept in `sessionStorage` under the rules of the cards: it stays with its chat, and the text of a new chat without an id is kept for up to 30 seconds.
+
+**Send now** on a card delivers that message at once, and the other cards keep their order:
+
+| What the AI does | What Send now does |
+| --- | --- |
+| Works through tool calls | The message joins the running answer at the next step (it *steers* the answer). The AI keeps the work it has done and takes the new direction. The card says **Sending at the next step** until then. |
+| Writes its answer | The answer stops, and the message starts a new turn. |
+| Works through tool calls, but cannot be steered (see below) | The answer stops, and the message starts a new turn. |
+| Nothing, because the queue is paused | The message is sent. |
+| Talks in a voice conversation | The voice conversation ends, and the message is sent. |
+| Is opening another page | The answer stops when it is still being written, and the message is sent from the page that opens. When no page opens after all, it is sent from this one: after about two seconds, or after 30 when the browser had started to leave the page. |
+
+A message that was to join an answer is sent once, whatever happens. When the answer ends, asks for an approval or opens another page before its next step, the message is sent as the next turn, ahead of the other cards. When the user clicks Stop first, it goes back to the front of the queue. When the prompt security check or the rate limit refuses it, the answer goes on and the card shows why.
+
+**A stopped answer is kept.** What the AI had written when the user stopped it, or when no page showed the chat for too long, is checked like any other answer, saved with `IsStopped` set, and shown with "This answer was stopped before it was finished." The model sees it, and the tool calls that were done, in the next turns. It is also told which calls were still running and may have run in part, so it checks before it makes one again. Nothing is saved when the answer had no text and no such tool call yet, or when the check takes longer than 15 seconds.
+
+#### What a host does
+
+- Load `chat-queue.js`. Without it the chat takes one message at a time, as before. A chat in `singleResponseMode` has no queue either.
+- Set `data-stop-icon` and `data-start-icon` on the send button, so it looks like a Stop button while the AI answers.
+- Send `isStopped` with the messages the page renders, and with a message template of your own, show it:
+
+  ```html
+  <div v-if="message.isStopped" class="ai-chat-message-stopped">{{ stoppedLabel }}</div>
+  ```
+
+- To translate the texts, set `stoppedLabel` and `queueLabels` in the chat's config. `queueLabels` takes any of `list`, `queued`, `waiting`, `steering`, `settling`, `next`, `refused`, `sendNow`, `sendNowDescription`, `edit`, `remove`, `save`, `cancel`, `showMore`, `showLess`, `add` and `paused`.
+
+#### Which answers can be steered
+
+| The answer comes from | Send now during tool calls |
+| --- | --- |
+| The default orchestrator, with any provider built on `NamedAICompletionClient` (OpenAI, Azure AI Inference, Ollama) | Steers |
+| The default orchestrator with Azure OpenAI, on Chat Completions and on the Responses API | Steers |
+| The Claude orchestrator | Steers |
+| The Copilot orchestrator | Stops and sends. The Copilot SDK runs the tools itself, and its answer reaches the chat in one piece. |
+| The text-only stream of the AI chat (`protocol: 'legacy'`, `SendMessage`) | Stops and sends |
+| A run over HTTP (`MapAGUIChat`), or a custom response handler with a loop of its own | Not supported |
+
+Only the assistant's own steps take a message. When the assistant works with an agent, the message waits until that agent is done.
+
+:::warning
+A message that steers must reach the server that runs the answer, on the connection that started it. The messages wait in the memory of that server. SignalR keeps a connection on one server, so this works with several servers too, but another server or another connection cannot steer the answer. Then **Send now** stops the answer and sends the message.
+:::
+
+A client of your own can call the same methods of `AIChatHubCore` and `ChatInteractionHubBase`:
+
+| Method | Returns |
+| --- | --- |
+| `SteerRun(sessionId, steerId, text)` | A `SteerRunResult`. `isAccepted` says whether the answer took the message. `errorMessage` says why it is refused. With neither, send the message as a new turn. `steerId` is an id your client chooses. |
+| `WithdrawSteer(sessionId, steerId)` | Takes back an accepted message, for when the user stops the answer. `true` means it is already part of the conversation, `false` means it never will be, and you can send it. |
+
+`SteerRun` checks the caller, the prompt and the rate limit as a normal message does. In an AG-UI run, the [events](ag-ui.md#the-events) `crestapps.steer_applied` and `crestapps.steer_not_applied` say what became of each accepted message. In Chat Interactions, `AppliedSteers` and `NotAppliedSteerIds` of `CompletionPartialMessage` do.
+
+The answer is saved in the order the model saw it: the first part of the answer with its tool calls, the user's message, and the rest of the answer as a new message. Each part passes the output checks.
+
+#### Steer a chat client of your own
+
+A completion client or an orchestrator that builds its own pipeline adds `UseTurnSteering()` right after the function-invoking client, and calls `ClaimTurnSteering` before each streaming request:
+
+```csharp
+var client = new ChatClientBuilder(innerClient)
+    .UseFunctionInvocation()
+    .UseTurnSteering()
+    .Build(services);
+
+client.ClaimTurnSteering(chatOptions);
+```
+
+Without these, **Send now** stops the answer and sends the message.
+
 ### Loading a long history in pages
 
 A widget starts again on every page. By default it loads the whole session each time, with the input and the result of every tool call, so each page gets slower as the conversation gets longer. Set `data-coreai-chat-message-count` (or `messageCount` in a JSON config) to load that many messages at a time, the newest ones first:
@@ -1170,6 +1264,8 @@ A client of your own can call the same methods of `AIChatHubCore`:
 | `LoadEarlierMessages(sessionId, beforeMessageId, messageCount)` | The page before a message the client has. |
 | `GetToolCallDetails(sessionId, messageId, callId)` | The input and the result of a tool call that is listed in the message's `toolCallsWithoutDetails`. |
 | `JoinSession(sessionId)` | `true` when the caller joined the session, without loading any message. |
+| `WatchAnswer(sessionId)` | `true` while an answer is being written whose page is gone. Asking keeps it going. |
+| `StopAnswer(sessionId)` | Nothing. Stops such an answer, and saves what it had. |
 
 `LoadSession(sessionId)` still sends the whole session. All of them check the caller in `FindAccessibleSessionAsync` and make what they send of a message in `CreateSessionMessage`. A hub can override both, for example to send no tool calls to visitors.
 

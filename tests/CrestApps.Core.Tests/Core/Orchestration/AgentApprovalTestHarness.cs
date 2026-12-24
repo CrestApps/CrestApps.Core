@@ -303,6 +303,11 @@ internal sealed class AgentApprovalTestHarness : IDisposable
         public List<List<ChatMessage>> AgentRequests { get; } = [];
 
         /// <summary>
+        /// Gets or sets what happens when the agent's model is asked.
+        /// </summary>
+        public Action OnAgentRequest { get; set; }
+
+        /// <summary>
         /// Gets the names of the tools each request to the model offered, the assistant's and the agent's.
         /// </summary>
         public List<string[]> OfferedToolNames { get; } = [];
@@ -358,6 +363,11 @@ internal sealed class AgentApprovalTestHarness : IDisposable
 
             (isAssistant ? AssistantRequests : AgentRequests).Add(messages);
             OfferedToolNames.Add(options?.Tools?.Select(tool => tool.Name).ToArray() ?? []);
+
+            if (!isAssistant)
+            {
+                OnAgentRequest?.Invoke();
+            }
 
             return new ChatMessage(ChatRole.Assistant, contents)
             {

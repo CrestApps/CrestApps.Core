@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace CrestApps.Core.AI.Security;
 
 /// <summary>
@@ -97,8 +99,10 @@ public sealed class PromptSecurityOptions
     /// Gets or sets the multi-tier sliding-window message limits applied to <em>anonymous</em>
     /// callers. A message is throttled when it would exceed any tier. When empty, anonymous callers
     /// fall back to the single <see cref="MaxMessagesPerWindow"/> / <see cref="RateLimitWindow"/>
-    /// window. Authenticated callers are never governed by these tiers.
+    /// window. Authenticated callers are never governed by these tiers. Tiers read from stored settings
+    /// replace the defaults.
     /// </summary>
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Replace)]
     public List<ChatRateLimitTier> AnonymousMessageRateLimitTiers { get; set; } =
     [
         new() { Limit = 5, Window = TimeSpan.FromSeconds(30) },
@@ -126,8 +130,9 @@ public sealed class PromptSecurityOptions
     /// starts. A session start is throttled when it would exceed any tier. When empty, anonymous
     /// session starts fall back to the single <see cref="MaxAnonymousSessionsPerWindow"/> /
     /// <see cref="AnonymousSessionRateLimitWindow"/> window. Authenticated callers never start
-    /// rate-limited sessions.
+    /// rate-limited sessions. Tiers read from stored settings replace the defaults.
     /// </summary>
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Replace)]
     public List<ChatRateLimitTier> AnonymousSessionStartRateLimitTiers { get; set; } =
     [
         new() { Limit = 5, Window = TimeSpan.FromSeconds(30) },

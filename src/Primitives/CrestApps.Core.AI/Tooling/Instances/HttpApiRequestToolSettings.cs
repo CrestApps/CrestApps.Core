@@ -15,8 +15,8 @@ public sealed class HttpApiRequestToolSettings
     /// <summary>
     /// Gets or sets an optional path appended to <see cref="BaseUrl"/>, which may contain
     /// <c>{parameterName}</c> tokens substituted from parameters bound to the path placement. Each
-    /// substituted value is escaped as a single path segment, so a value can neither add segments nor
-    /// traverse upwards.
+    /// substituted value is escaped as a single path segment, and a value that holds a <c>.</c> or <c>..</c>
+    /// segment is refused, so a value can neither add segments nor traverse upwards.
     /// </summary>
     public string PathTemplate { get; set; }
 
@@ -87,12 +87,16 @@ public sealed class HttpApiRequestToolSettings
     public Dictionary<string, string> DefaultHeaders { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the AI model may supply a relative path appended to <see cref="BaseUrl"/>.
+    /// Gets or sets whether the AI model may supply a relative path appended to <see cref="BaseUrl"/> and
+    /// <see cref="PathTemplate"/>. A path that leaves them, with <c>..</c> in any spelling, is refused. A query in the
+    /// path is the model's own query, so it is refused when <see cref="AllowModelProvidedQuery"/> is off or a parameter
+    /// is bound to the query.
     /// </summary>
     public bool AllowModelProvidedPath { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether the AI model may supply query string parameters.
+    /// Gets or sets whether the AI model may supply query string parameters, as an argument or in its path. It can't
+    /// give one that <see cref="BaseUrl"/> or <see cref="PathTemplate"/> sets.
     /// </summary>
     public bool AllowModelProvidedQuery { get; set; } = true;
 

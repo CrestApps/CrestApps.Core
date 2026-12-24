@@ -30,6 +30,24 @@ public sealed class AGUIChatTurn : ChannelWriter<CompletionPartialMessage>
     public const string MessageReplacedEventName = "crestapps.message_replaced";
 
     /// <summary>
+    /// The name of the application event that tells the client the turn failed, when the failure is written as the text
+    /// of a message instead of ending the run with an error.
+    /// </summary>
+    public const string TurnFailedEventName = "crestapps.turn_failed";
+
+    /// <summary>
+    /// The name of the application event that carries the messages the user sent for the running turn that are now part of
+    /// the conversation. The assistant message so far ends here, and the rest of the answer is a new one after them.
+    /// </summary>
+    public const string SteerAppliedEventName = "crestapps.steer_applied";
+
+    /// <summary>
+    /// The name of the application event that carries the ids of the messages the user sent for the running turn that it
+    /// ended without, so the client sends them as the next turn.
+    /// </summary>
+    public const string SteerNotAppliedEventName = "crestapps.steer_not_applied";
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="AGUIChatTurn"/> class.
     /// </summary>
     /// <param name="request">What the run input asks for.</param>
@@ -68,6 +86,11 @@ public sealed class AGUIChatTurn : ChannelWriter<CompletionPartialMessage>
     public ChatSharedState SharedState { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the user stopped the run and what its answer had was saved.
+    /// </summary>
+    internal bool IsStoppedAnswerSaved { get; set; }
+
+    /// <summary>
     /// Writes a partial message of a processor that does not write AG-UI events itself, as AG-UI text. A message
     /// whose text streamed already is replaced instead.
     /// </summary>
@@ -100,6 +123,14 @@ public sealed class AGUIChatTurn : ChannelWriter<CompletionPartialMessage>
         }
 
         var messageId = item.MessageId ?? Events.RunId;
+
+        if (item.IsError)
+        {
+            await Events.WriteCustomAsync(TurnFailedEventName, new Dictionary<string, object>
+            {
+                ["messageId"] = messageId,
+            }, CancellationToken.None);
+        }
 
         if (Events.HasText(messageId))
         {
@@ -171,6 +202,34 @@ public sealed class AGUIChatTurn : ChannelWriter<CompletionPartialMessage>
         {
             ["messageId"] = messageId,
             ["references"] = references,
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes the messages that joined the running turn.
+    /// </summary>
+    /// <param name="messages">The messages, as they are saved.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the event is written.</returns>
+    public ValueTask WriteSteerAppliedAsync(IReadOnlyList<AppliedSteerMessage> messages, CancellationToken cancellationToken = default)
+    {
+        return Events.WriteCustomAsync(SteerAppliedEventName, new Dictionary<string, object>
+        {
+            ["messages"] = messages,
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes the messages the turn took and ended without.
+    /// </summary>
+    /// <param name="steerIds">The ids the client gave the messages.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the event is written.</returns>
+    public ValueTask WriteSteerNotAppliedAsync(IReadOnlyList<string> steerIds, CancellationToken cancellationToken = default)
+    {
+        return Events.WriteCustomAsync(SteerNotAppliedEventName, new Dictionary<string, object>
+        {
+            ["steerIds"] = steerIds,
         }, cancellationToken);
     }
 

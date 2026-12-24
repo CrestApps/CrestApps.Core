@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using CrestApps.Core.AI;
+using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Chat.Services;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Deployments;
@@ -564,6 +565,7 @@ public sealed class DataExtractionServiceTests
             new AIChatSession(),
             [
                 new AIChatSessionPrompt { Role = ChatRole.User, Content = "older usable message" },
+                new AIChatSessionPrompt { Role = ChatRole.Assistant, Content = "answer" },
                 new AIChatSessionPrompt { Role = ChatRole.User, Content = content },
             ],
             TestContext.Current.CancellationToken);
@@ -1299,6 +1301,85 @@ public sealed class DataExtractionServiceTests
                 It.IsAny<Exception>(),
                 It.IsAny<Func<It.IsAnyType, Exception, string>>()),
             Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies the fields are extracted from every message since the last complete answer. Each prompt is its role and
+    /// content: <c>steer</c> is a user message that joined the turn, and <c>stopped</c> an answer the user stopped.
+    /// </summary>
+    /// <param name="prompts">The prompts of the session.</param>
+    /// <param name="expectedUserMessage">The text the fields are extracted from.</param>
+    /// <param name="expectedAssistantMessage">What the assistant wrote before it.</param>
+    [Theory]
+    [InlineData(new[] { "user:Hi", "assistant:Your email?", "user:I am Jo, jo@example.com.", "assistant:Let me look.", "steer:Go left.", "assistant:Done." }, "I am Jo, jo@example.com.\n\nGo left.", "Your email?\n\nLet me look.")]
+    [InlineData(new[] { "user:I am Jo.", "assistant:", "steer:Go left.", "assistant:Half.", "steer:Stop there.", "assistant:Done." }, "I am Jo.\n\nGo left.\n\nStop there.", "Half.")]
+    [InlineData(new[] { "user:Hi", "assistant:Your email?", "user:jo@example.com", "stopped:Tha", "user:And I am Jo.", "assistant:Done." }, "jo@example.com\n\nAnd I am Jo.", "Your email?\n\nTha")]
+    [InlineData(new[] { "user:I am Jo.", "assistant:Let me look.", "steer:Go left.", "stopped:Going", "user:Go right.", "assistant:Done." }, "I am Jo.\n\nGo left.\n\nGo right.", "Let me look.\n\nGoing")]
+    [InlineData(new[] { "user:I am Jo.", "assistant:Let me look.", "steer:Go left.", "assistant:Done.", "user:Thanks.", "assistant:Bye." }, "Thanks.", "Done.")]
+    public async Task BuildExtractionPromptAsync_UsesEveryMessageSinceTheLastCompleteAnswer(string[] prompts, string expectedUserMessage, string expectedAssistantMessage)
+    {
+        IDictionary<string, object> arguments = null;
+        var templateService = new Mock<ITemplateService>();
+        templateService
+            .Setup(service => service.RenderAsync(AITemplateIds.DataExtractionPrompt, It.IsAny<IDictionary<string, object>>(), It.IsAny<CancellationToken>()))
+            .Callback<string, IDictionary<string, object>, CancellationToken>((_, value, _) => arguments = value)
+            .ReturnsAsync("prompt");
+        var service = CreateService(new Mock<IAIClientFactory>(), templateService, new Mock<IAIDeploymentManager>());
+
+        await InvokeBuildExtractionPromptAsync(service, [], new AIChatSession(), CreateConversation(prompts), TestContext.Current.CancellationToken);
+
+        Assert.Equal(expectedUserMessage, arguments["lastUserMessage"]);
+        Assert.Equal(expectedAssistantMessage, arguments["lastAssistantMessage"]);
+    }
+
+    /// <summary>
+    /// Verifies a check that is due at a message in the middle of a turn, or of a stopped one, is not skipped.
+    /// </summary>
+    /// <param name="interval">After how many user messages the fields are extracted.</param>
+    /// <param name="prompts">The prompts of the session.</param>
+    /// <param name="isDue">Whether the fields are extracted.</param>
+    [Theory]
+    [InlineData(2, new[] { "user:1", "assistant:a", "user:2", "assistant:a", "steer:3", "assistant:a" }, true)]
+    [InlineData(2, new[] { "user:1", "assistant:a", "user:2", "stopped:a", "user:3", "assistant:a" }, true)]
+    [InlineData(2, new[] { "user:1", "assistant:a", "user:2", "assistant:a", "user:3", "assistant:a" }, false)]
+    [InlineData(4, new[] { "user:1", "assistant:a", "user:2", "assistant:a", "steer:3", "assistant:a" }, false)]
+    [InlineData(4, new[] { "user:1", "assistant:a", "user:2", "assistant:a", "steer:3", "assistant:a", "user:4", "assistant:a" }, true)]
+    public async Task ProcessAsync_ChecksWhenAnyNewMessageReachesTheInterval(int interval, string[] prompts, bool isDue)
+    {
+        var templateService = new Mock<ITemplateService>();
+        var service = CreateService(new Mock<IAIClientFactory>(), templateService, new Mock<IAIDeploymentManager>());
+        var profile = CreateProfile(settings =>
+        {
+            settings.EnableDataExtraction = true;
+            settings.ExtractionCheckInterval = interval;
+            settings.DataExtractionEntries = [new DataExtractionEntry { Name = "email" }];
+        });
+
+        await service.ProcessAsync(profile, new AIChatSession(), CreateConversation(prompts), TestContext.Current.CancellationToken);
+
+        Assert.Equal(isDue, templateService.Invocations.Count > 0);
+    }
+
+    private static AIChatSessionPrompt[] CreateConversation(string[] prompts)
+    {
+        return prompts.Select(value =>
+        {
+            var separator = value.IndexOf(':');
+            var kind = value[..separator];
+            var prompt = new AIChatSessionPrompt
+            {
+                Role = kind is "user" or "steer" ? ChatRole.User : ChatRole.Assistant,
+                Content = value[(separator + 1)..],
+                IsStopped = kind == "stopped",
+            };
+
+            if (kind == "steer")
+            {
+                prompt.Put(new SteerMetadata { SteerId = value });
+            }
+
+            return prompt;
+        }).ToArray();
     }
 
     private static DataExtractionService CreateService()

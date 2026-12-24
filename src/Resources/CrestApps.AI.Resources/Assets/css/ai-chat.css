@@ -1,5 +1,6 @@
 ﻿@import "./agui-activity.css";
 @import "./chat-history.css";
+@import "./chat-queue.css";
 @import "./code-block.css";
 
 .ai-chat-message-heading {
@@ -52,6 +53,13 @@
 
 .ai-chat-messages .ai-chat-message-item p:last-child {
     margin-bottom: 0;
+}
+
+/* Under an answer the user stopped before it was complete. */
+.ai-chat-messages .ai-chat-message-stopped {
+    margin-top: 0.35rem;
+    color: var(--bs-secondary-color, #6c757d);
+    font-size: 0.8rem;
 }
 
 .ai-chat-messages .ai-chat-message-body {

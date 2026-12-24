@@ -774,7 +774,11 @@
                 @* Send sits with the message box it belongs to. The voice controls follow on the right, and
                    the realtime module inserts its settings popover after the realtime button, which puts the
                    gear on the far right of the row. *@
-                <button type="button" id="send-btn" class="btn btn-primary">
+                <button type="button"
+                        id="send-btn"
+                        class="btn btn-primary"
+                        data-start-html="<i class='fa-solid fa-paper-plane'></i> Send"
+                        data-stop-html="<i class='fa-solid fa-stop'></i> Stop">
                     <i class="fa-solid fa-paper-plane"></i> Send
                 </button>
                 @if (Model.SpeechToTextEnabled)
@@ -821,6 +825,7 @@
 @section Scripts {
     <script src="~/_content/CrestApps.AI.Resources/scripts/chat-markers.js" asp-append-version="true"></script>
     <script src="~/_content/CrestApps.AI.Resources/scripts/chat-image-carousel.js" asp-append-version="true"></script>
+    <script src="~/_content/CrestApps.AI.Resources/scripts/chat-queue.js" asp-append-version="true"></script>
     <script src="~/_content/CrestApps.AI.Resources/scripts/document-drop-zone.js" asp-append-version="true"></script>
     <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@@10.0.11/dist/browser/signalr.min.js"
             integrity="sha384-N+pL/4qXZHZcvsa6hVMd5/7cdF3lC59ZMNHeQyRo5q9jmC7yw0hcJILPjUDSU7ZS"
@@ -1612,6 +1617,15 @@
                 });
             }
 
+            // A message of the conversation as the server has it. One that is only shown, such as an error, has no id.
+            function createSavedMessage(saved) {
+                var message = createChatMessage(saved.role, saved.content, false, false, saved.references || saved.References);
+                message.id = saved.id;
+                message.isStopped = saved.isStopped === true;
+
+                return message;
+            }
+
             function formatFileSize(bytes) {
                 if (!bytes && bytes !== 0) {
                     return '';
@@ -2148,6 +2162,53 @@
                             });
                         }
                     },
+                    // Ends the answer the user stopped. One that had no text yet is not shown.
+                    stopStreaming: function () {
+                        var last = this.messages[this.messages.length - 1];
+                        if (!last || last.role !== 'assistant') {
+                            return;
+                        }
+
+                        if (last.content) {
+                            last.isStopped = true;
+                            this.finishStreaming();
+                        } else {
+                            this.messages.pop();
+                        }
+                    },
+                    showSavedMessages: function (savedMessages) {
+                        this.messages = savedMessages.map(createSavedMessage);
+                        var self = this;
+                        this.$nextTick(function () {
+                            self.scrollToBottom();
+                            renderPendingCharts();
+                        });
+                    },
+                    // Shows that an answer is being written which has no stream on this page. Its text comes once it ended.
+                    showLeftAnswer: function (isShown) {
+                        this.messages = this.messages.filter(function (message) { return !message.isLeftAnswer; });
+
+                        if (isShown) {
+                            this.addMessage('assistant', '', true);
+                            this.messages[this.messages.length - 1].isLeftAnswer = true;
+                        }
+                    },
+                    // Shows the messages that joined the answer where they did. The rest of the answer is a new message.
+                    showAppliedSteers: function (steers) {
+                        var last = this.messages[this.messages.length - 1];
+
+                        if (last && last.role === 'assistant' && !last.content) {
+                            this.messages.pop();
+                        } else {
+                            this.finishStreaming();
+                        }
+
+                        for (var i = 0; i < steers.length; i++) {
+                            this.addMessage('user', steers[i].content);
+                        }
+
+                        this.addMessage('assistant', '', true);
+                    },
                     finishStreaming: function () {
                         var last = this.messages[this.messages.length - 1];
                         if (last) {
@@ -2243,9 +2304,7 @@
                 },
                 data: function () {
                     return {
-                        messages: existingMessages.map(function (m) {
-                            return createChatMessage(m.role, m.content, false, false, m.references || m.References);
-                        }),
+                        messages: existingMessages.map(createSavedMessage),
                         ttsPlayingMessageIndex: -1,
                         activeCopyButton: null,
                         copyResetTimeoutId: null
@@ -2271,6 +2330,7 @@
                                             '<span v-else>{{ citation.label }}</span>' +
                                         '</li>' +
                                     '</ol>' +
+                                    '<div v-if="message.isStopped" class="ai-chat-message-stopped"><i class="fa-solid fa-circle-stop" aria-hidden="true"></i> This answer was stopped before it was finished.</div>' +
                                     '<span class="message-buttons-container" v-if="message.role === \'assistant\' && !message.isStreaming">' +
                                         (textToSpeechEnabled
                                             ? '<button class="btn btn-sm btn-link text-secondary p-0 me-1" :class="{ \'tts-playing\': ttsPlayingMessageIndex === index }" v-on:click="toggleMessageTts(message, index)" :title="ttsPlayingMessageIndex === index ? \'Pause audio\' : \'Read aloud\'">' +
@@ -2300,7 +2360,11 @@
                 .withAutomaticReconnect()
                 .build();
 
-            var isSending = false;
+            // The answer that is being written: its stream, and whether it failed. Null when there is none.
+            var currentAnswer = null;
+            var messageQueue = null;
+            // An answer that ended whose page was gone, and that could not be shown yet.
+            var hasMissedAnswer = false;
             var connectionStartPromise = null;
             var mediaRecorder = null;
             var isRecording = false;
@@ -2360,9 +2424,54 @@
                 return connectionStartPromise;
             }
 
-            ensureConnectionStarted().catch(function () {
+            // The page has the messages already. Loading them joins the group that is told when an answer ends which goes on
+            // although its page is gone, such as when this page was reloaded.
+            ensureConnectionStarted().then(loadInteraction).catch(function () {
                 showSaveIndicator('Connection failed', 'text-danger');
             });
+
+            connection.onreconnected(loadInteraction);
+
+            connection.on('LoadInteraction', function (data) {
+                if (!data || data.itemId !== itemId) return;
+
+                // A message the user sent since the page asked is streaming, and must not be wiped.
+                hasMissedAnswer = !!currentAnswer || isVoiceSessionLive();
+
+                if (hasMissedAnswer) return;
+
+                vm.showSavedMessages((data.messages || []).filter(function (message) { return message.role === 'user' || message.role === 'assistant'; }));
+
+                if (messageQueue) { messageQueue.loaded(); }
+            });
+
+            connection.on('AnswerEnded', function (endedItemId) {
+                if (endedItemId === itemId) { loadMissedAnswer(); }
+            });
+
+            function loadInteraction() {
+                return connection.invoke('LoadInteraction', itemId).catch(function (err) {
+                    console.error('Failed to load the messages:', err);
+                });
+            }
+
+            function isVoiceSessionLive() {
+                return isConversationMode || !!(realtimeController && realtimeController.isActive());
+            }
+
+            // Loads the messages again for an answer that ended without its page, unless that would cut off an answer of this
+            // page or mix with a voice session. They are loaded after them then.
+            function loadMissedAnswer() {
+                hasMissedAnswer = !!currentAnswer || isVoiceSessionLive();
+
+                if (!hasMissedAnswer) { loadInteraction(); }
+
+                return !hasMissedAnswer;
+            }
+
+            function showMissedAnswer() {
+                if (hasMissedAnswer) { loadMissedAnswer(); }
+            }
 
             function updateMicButton() {
                 var micBtn = document.getElementById('mic-btn');
@@ -2508,6 +2617,9 @@
             }
 
             connection.on('ReceiveError', function (error) {
+                // The stream ends without an error of its own after this.
+                if (currentAnswer) { currentAnswer.hasFailed = true; }
+
                 vm.addMessage('assistant', '\u26a0\ufe0f ' + error);
             });
 
@@ -2715,52 +2827,176 @@
                 var realtimeBtn = document.getElementById('realtime-btn');
                 var audioSettings = realtimeBtn && realtimeBtn.nextElementSibling;
                 if (audioSettings && audioSettings.id === 'realtime-audio-settings') { audioSettings.hidden = !live; }
+
+                // The queue waited for the voice session.
+                if (!live && messageQueue) { messageQueue.sendNextSoon(); }
+                if (!live) { showMissedAnswer(); }
+            }
+
+            // Messages the user sends while the AI is still answering wait as cards above the message box (chat-queue.js).
+            if (window.CoreAIChatQueue) {
+                messageQueue = window.CoreAIChatQueue.attach({
+                    inputElement: inputEl,
+                    buttonElement: sendBtn,
+                    scope: 'interaction',
+                    isBusy: function () { return !!currentAnswer; },
+                    canInterrupt: function () { return !!currentAnswer; },
+                    canSendNext: function () { return !isVoiceSessionLive(); },
+                    resumesOnLoad: function () { return false; },
+                    interrupt: stopAnswer,
+                    send: sendPrompt,
+                    queueInput: queueInput,
+                    // The answer does not show its tool work here, so the server says whether it takes a message.
+                    canSteer: function () { return !!currentAnswer; },
+                    steer: function (id, text) { return connection.invoke('SteerRun', itemId, id, text); },
+                    // The page asks as it loads, before it is connected.
+                    withdraw: function (id) {
+                        return ensureConnectionStarted().then(function () { return connection.invoke('WithdrawSteer', itemId, id); });
+                    },
+                    showApplied: function (text) { vm.addMessage('user', text); },
+                    // An answer goes on on the server when its page is gone, such as when it was reloaded.
+                    watchAnswer: function (id) { return connection.invoke('WatchAnswer', id); },
+                    stopLeftAnswer: function (id) { return connection.invoke('StopAnswer', id); },
+                    showLeftAnswer: function (isShown) {
+                        vm.showLeftAnswer(isShown);
+                        updateSendButton();
+                    },
+                    getLastMessage: function () { return vm.messages.filter(function (message) { return !!message.id; }).pop() || null; },
+                    getMessages: function () { return vm.messages; },
+                    reload: loadMissedAnswer
+                });
+                messageQueue.setConversation(itemId);
+
+                window.addEventListener('pagehide', function () { messageQueue.leave(); });
+                window.addEventListener('pageshow', function (event) {
+                    if (event.persisted) { messageQueue.returned(); }
+                });
+            }
+
+            function takeInput() {
+                var prompt = inputEl.value.trim();
+
+                if (prompt) {
+                    // Text that is still being dictated must not come back into the message box.
+                    audioInputSent = true;
+                    inputEl.value = '';
+                    inputEl.dispatchEvent(new Event('input'));
+                }
+
+                return prompt;
+            }
+
+            function queueInput() {
+                var prompt = takeInput();
+
+                if (prompt) { messageQueue.add(prompt); }
+            }
+
+            function setAnswer(answer) {
+                currentAnswer = answer;
+                updateSendButton();
+
+                if (answer && messageQueue) { messageQueue.runChanged(); }
+            }
+
+            // Whether an answer is being written whose page is gone. It has no stream here.
+            function hasLeftAnswer() {
+                return !!messageQueue && messageQueue.hasLeftAnswer();
+            }
+
+            function updateSendButton() {
+                sendBtn.innerHTML = currentAnswer || hasLeftAnswer() ? sendBtn.dataset.stopHtml : sendBtn.dataset.startHtml;
+            }
+
+            // Stops the answer that is being written. The server saves what it had, marked as stopped.
+            function stopAnswer() {
+                if (currentAnswer.stream) { currentAnswer.stream.dispose(); }
+
+                setAnswer(null);
+                vm.stopStreaming();
             }
 
             function sendMessage() {
-                var prompt = inputEl.value.trim();
-                if (!prompt || isSending) return;
+                if (currentAnswer || hasLeftAnswer()) {
+                    if (messageQueue) { queueInput(); }
 
+                    return;
+                }
+
+                var prompt = takeInput();
+
+                if (!prompt) return;
+
+                if (messageQueue) { messageQueue.resume(); }
+
+                sendPrompt(prompt);
+            }
+
+            function sendPrompt(prompt) {
                 endActiveVoiceSession();
-
-                audioInputSent = true;
-                isSending = true;
-                sendBtn.disabled = true;
-                inputEl.value = '';
 
                 if (placeholder) placeholder.style.display = 'none';
 
                 vm.addMessage('user', prompt);
                 vm.addMessage('assistant', '', true);
 
+                var answer = { stream: null, hasFailed: false };
+
+                function finish(isConnectionLost) {
+                    if (currentAnswer !== answer) return;
+
+                    setAnswer(null);
+
+                    if (messageQueue) { messageQueue.runEnded(answer.hasFailed, isConnectionLost); }
+
+                    showMissedAnswer();
+                }
+
+                setAnswer(answer);
+
                 try {
-                    var stream = connection.stream('SendMessage', itemId, prompt);
-                    stream.subscribe({
+                    answer.stream = connection.stream('SendMessage', itemId, prompt).subscribe({
                         next: function (chunk) {
+                            if (currentAnswer !== answer) return;
+
+                            if (chunk && chunk.isError) { answer.hasFailed = true; }
+
+                            if (chunk && messageQueue) {
+                                (chunk.appliedSteers || []).forEach(function (steer) { messageQueue.steerApplied(steer.steerId); });
+                                (chunk.notAppliedSteerIds || []).forEach(messageQueue.steerNotApplied);
+                            }
+
+                            if (chunk && chunk.appliedSteers && chunk.appliedSteers.length) { vm.showAppliedSteers(chunk.appliedSteers); }
+
                             if (chunk && (chunk.content || (chunk.references && Object.keys(chunk.references).length))) {
                                 vm.appendToLast(chunk.content || '', chunk.references);
                             }
                         },
                         complete: function () {
+                            if (currentAnswer !== answer) return;
+
                             vm.finishStreaming();
-                            isSending = false;
-                            sendBtn.disabled = false;
-                            inputEl.focus();
+                            finish();
+
+                            // The user can be busy elsewhere while the AI answers, such as in a queued message.
+                            if ([null, document.body, sendBtn].indexOf(document.activeElement) >= 0) { inputEl.focus(); }
                         },
                         error: function (err) {
+                            if (currentAnswer !== answer) return;
+
                             console.error('Stream error:', err);
                             vm.finishStreaming();
                             vm.addMessage('assistant', '\u26a0\ufe0f An error occurred while streaming the response.');
-                            isSending = false;
-                            sendBtn.disabled = false;
+                            answer.hasFailed = true;
+                            finish(true);
                         }
                     });
                 } catch (err) {
                     console.error('SendMessage error:', err);
                     vm.finishStreaming();
                     vm.addMessage('assistant', '\u26a0\ufe0f Failed to send message.');
-                    isSending = false;
-                    sendBtn.disabled = false;
+                    answer.hasFailed = true;
+                    finish();
                 }
             }
 
@@ -2974,7 +3210,24 @@
 
             // Realtime (speech-to-speech) is handled by the shared CoreAIRealtime module (realtime-audio.js).
 
-            sendBtn.addEventListener('click', sendMessage);
+            sendBtn.addEventListener('click', function () {
+                if (hasLeftAnswer()) {
+                    messageQueue.stopLeftAnswer();
+                    messageQueue.pause();
+
+                    return;
+                }
+
+                if (!currentAnswer) {
+                    sendMessage();
+
+                    return;
+                }
+
+                stopAnswer();
+
+                if (messageQueue) { messageQueue.pause(); }
+            });
             var micBtn = document.getElementById('mic-btn');
             if (micBtn) {
                 micBtn.addEventListener('click', toggleRecording);
@@ -3099,9 +3352,24 @@
                 if (!confirm('Clear all messages?')) return;
                 // Force-stop a live realtime session before clearing so it doesn't keep running.
                 if (realtimeController && realtimeController.isActive()) { realtimeController.stop(); }
-                connection.invoke('ClearHistory', itemId).catch(function (err) {
-                    console.error('Failed to clear history:', err);
-                });
+
+                // The answer that is being written belongs to the history that goes away.
+                if (currentAnswer) {
+                    stopAnswer();
+
+                    if (messageQueue) { messageQueue.pause(); }
+                } else if (hasLeftAnswer()) {
+                    // The server stops it before it clears the history.
+                    messageQueue.pause();
+                }
+
+                // The stop goes to the server a moment later than this call would. It has to be there first, so the
+                // stopped answer is not saved after the history was cleared.
+                setTimeout(function () {
+                    connection.invoke('ClearHistory', itemId).catch(function (err) {
+                        console.error('Failed to clear history:', err);
+                    });
+                }, 0);
             });
 
             // --- Settings Auto-Save via SignalR ---

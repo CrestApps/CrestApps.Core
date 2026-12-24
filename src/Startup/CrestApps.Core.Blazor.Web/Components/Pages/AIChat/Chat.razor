@@ -291,7 +291,7 @@ else
         {
             var prompts = await PromptStore.GetPromptsAsync(_sessionId);
             var messages = prompts
-                .Select(m => new { role = m.Role.Value, content = m.Content, id = m.ItemId, title = m.Title, references = m.References })
+                .Select(m => new { role = m.Role.Value, content = m.Content, id = m.ItemId, title = m.Title, references = m.References, isStopped = m.IsStopped })
                 .ToArray();
 
             _messagesJson = JsonSerializer.Serialize(messages);
@@ -303,7 +303,7 @@ else
             // immediately without committing anything to the database.
             var initialMessages = new[]
             {
-                new { role = "assistant", content = _initialPrompt, id = (string)null, title = _profile.PromptSubject, references = (IDictionary<string, AICompletionReference>)null }
+                new { role = "assistant", content = _initialPrompt, id = (string)null, title = _profile.PromptSubject, references = (IDictionary<string, AICompletionReference>)null, isStopped = false }
             };
 
             _messagesJson = JsonSerializer.Serialize(initialMessages);

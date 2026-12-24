@@ -36,4 +36,22 @@ public sealed class CompletionPartialMessage
     /// Gets or sets the appearance.
     /// </summary>
     public AssistantMessageAppearance Appearance { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the content says that the turn failed, instead of answering. A client that
+    /// queued messages holds them then.
+    /// </summary>
+    public bool IsError { get; set; }
+
+    /// <summary>
+    /// Gets or sets the messages the user sent for the running turn that are now part of the conversation. The answer so
+    /// far ends here, and what comes next is a new message after them.
+    /// </summary>
+    public IReadOnlyList<AppliedSteerMessage> AppliedSteers { get; set; }
+
+    /// <summary>
+    /// Gets or sets the ids of the messages the user sent for the running turn that it ended without. The client sends
+    /// them as the next turn.
+    /// </summary>
+    public IReadOnlyList<string> NotAppliedSteerIds { get; set; }
 }
