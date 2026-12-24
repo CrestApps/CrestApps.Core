@@ -149,7 +149,7 @@ It also keeps a small facade at `window.crestAppsWebMcp`:
 | --- | --- |
 | `ready` | A promise of the names of the AI tools it registered. |
 | `isSupported()` | Says whether the page has `document.modelContext`. |
-| `connectChat(connection)` | Connects the AI chat to the page's tools. `ai-chat.js` calls it. |
+| `connectChat(connection, { isStopped })` | Connects the AI chat to the page's tools. `ai-chat.js` calls it. `isStopped`, which is optional, answers whether a call that arrives now is one of an answer the user stopped. Such a call does nothing. |
 | `config` | The page configuration. |
 
 Register your own tools with the standard API. Nothing CrestApps-specific is needed, and the AI chat finds them like any other tool:
@@ -228,7 +228,7 @@ With `AddPageTools<THub>()`, the AI chat acts as a WebMCP agent for the browser 
 2. `AIChatHubCore.SetPageTools` hands them to `IWebMcpPageToolRegistry`, which keeps them for the connection. The registry checks each tool: at most 64, WebMCP names (`^[A-Za-z0-9_.-]{1,128}$`), a description of at most 2,000 characters and a JSON object schema of at most 16 KB. `ClearPageTools` and a closed connection forget them.
 3. `AIChatResponseHandler` puts the connection id in the completion context under `AICompletionContextKeys.ChatConnectionId`.
 4. `WebMcpPageToolRegistryProvider`, an `IToolRegistryProvider`, adds one `WebMcpPageToolFunction` per page tool when the chat session's profile has `WebMcpProfileSettings.AllowPageTools` set.
-5. When the model calls a page tool, `HubWebMcpPageToolClient<THub>` invokes `ExecutePageTool` on the connection with SignalR client results. The tab runs the tool with `executeTool()` and returns `{ text, isError }`, which the server waits for up to `WebMcpPageToolOptions.ToolCallTimeout` (60 seconds by default).
+5. When the model calls a page tool, `HubWebMcpPageToolClient<THub>` invokes `ExecutePageTool` on the connection with SignalR client results. The tab runs the tool with `executeTool()` and returns `{ text, isError }`, which the server waits for up to `WebMcpPageToolOptions.ToolCallTimeout` (60 seconds by default). A call that was already on its way when the user stopped its answer does nothing.
 
 In an [AG-UI run](../core/ag-ui.md), the chat shows each page tool call and its result as it happens. While something on the page is outlined, an answer that pointed at it (`page_highlight_field`, `page_highlight_element`) or filled in a field (`page_set_form_field`, `page_set_live_field`) shows one **Clear highlight** button (`aguiClearHighlightLabel` in the chat configuration), which runs `page_clear_highlights` in the tab without asking the agent. The button goes away once nothing is outlined, whoever removed the outlines.
 

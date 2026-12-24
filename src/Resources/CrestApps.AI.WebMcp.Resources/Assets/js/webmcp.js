@@ -219,6 +219,10 @@
     return value === undefined ? '' : JSON.stringify(value);
   }
 
+  function stoppedCall() {
+    return { text: 'The user stopped this answer, so the call did nothing.', isError: true };
+  }
+
   /**
    * Runs a page tool the chat asked for, and answers what the hub expects back: `{ text, isError }`.
    *
@@ -229,8 +233,9 @@
    * @param {any} modelContext The page's ModelContext.
    * @param {string} name The tool's name.
    * @param {string} argumentsJson The tool's input as JSON.
-   * @param {{ fromOrigins?: string[], excludedNames?: Set<string>, findOwnTool?: (registeredTool: any) => any }} [options]
-   *   The frames to look in, the names to refuse, and how to find the tools CrestApps registered in this page.
+   * @param {{ fromOrigins?: string[], excludedNames?: Set<string>, findOwnTool?: (registeredTool: any) => any, isStopped?: () => boolean }} [options]
+   *   The frames to look in, the names to refuse, how to find the tools CrestApps registered in this page, and whether
+   *   the user stopped the answer that makes the call.
    */
   async function runPageTool(modelContext, name, argumentsJson, options) {
     var input;
@@ -243,6 +248,14 @@
 
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return { text: 'The tool input must be a JSON object.', isError: true };
+    }
+
+    var isStopped = options && typeof options.isStopped === 'function' ? options.isStopped : function () {
+      return false;
+    };
+
+    if (isStopped()) {
+      return stoppedCall();
     }
 
     var excludedNames = options && options.excludedNames;
@@ -259,6 +272,11 @@
 
       if (!tool) {
         return { text: 'The page has no tool named "' + name + '".', isError: true };
+      }
+
+      // The user can stop the answer while the tools are read.
+      if (isStopped()) {
+        return stoppedCall();
       }
 
       var ownTool = options && typeof options.findOwnTool === 'function' ? options.findOwnTool(tool) : null;
@@ -292,8 +310,9 @@
    *
    * @param {any} modelContext The page's ModelContext, or null when the page has no WebMCP.
    * @param {any} connection The SignalR hub connection of the chat.
-   * @param {{ fromOrigins?: string[], excludedNames?: Set<string>, findOwnTool?: (registeredTool: any) => any }} [options]
-   *   The frames to look in, the names to leave out, and how to find the page tools CrestApps registered in this page.
+   * @param {{ fromOrigins?: string[], excludedNames?: Set<string>, findOwnTool?: (registeredTool: any) => any, isStopped?: () => boolean }} [options]
+   *   The frames to look in, the names to leave out, how to find the page tools CrestApps registered in this page, and
+   *   whether a call that arrives now is one of an answer the user stopped. Such a call does nothing.
    */
   function connectChat(modelContext, connection, options) {
     if (!modelContext) {
@@ -410,13 +429,14 @@
       isSupported: function () {
         return !!modelContext;
       },
-      connectChat: function (connection) {
+      connectChat: function (connection, chat) {
         return connectChat(modelContext, connection, {
           fromOrigins: Array.isArray(config.pageToolOrigins) ? config.pageToolOrigins : undefined,
           excludedNames: serverToolNames,
           findOwnTool: function (registeredTool) {
             return findOwnPageTool(win, modelContext, registeredTool);
           },
+          isStopped: chat && chat.isStopped,
         });
       },
     };
