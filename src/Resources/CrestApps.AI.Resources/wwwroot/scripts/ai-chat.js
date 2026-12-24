@@ -799,6 +799,7 @@
 						stream: null,
 						pageTools: null,
 						aguiRun: null,
+						isStoppedRunEnding: false,
 						aguiDisabled: false,
 						sharedStateCache: null,
 						lastPageSelection: null,
@@ -1435,8 +1436,11 @@
 						this.ensurePageTools();
 					},
 					ensurePageTools() {
-						if (!this.pageTools && this.connection && window.crestAppsWebMcp && typeof window.crestAppsWebMcp.connectChat === "function") this.pageTools = window.crestAppsWebMcp.connectChat(this.connection);
+						if (!this.pageTools && this.connection && window.crestAppsWebMcp && typeof window.crestAppsWebMcp.connectChat === "function") this.pageTools = window.crestAppsWebMcp.connectChat(this.connection, { isStopped: () => this.isStoppedRunCalling() });
 						return this.pageTools;
+					},
+					isStoppedRunCalling() {
+						return this.isStoppedRunEnding && !this.isConversationMode;
 					},
 					async syncPageTools() {
 						var pageTools = this.ensurePageTools();
@@ -2019,6 +2023,7 @@
 						if (run) {
 							run.finished = true;
 							this.aguiRun = null;
+							this.isStoppedRunEnding = true;
 						}
 						this.streamingFinished();
 						this.hideTypingIndicator();
@@ -2359,6 +2364,7 @@
 						if (!evt || typeof evt.type !== "string" || run.finished) return;
 						switch (evt.type) {
 							case "RUN_STARTED":
+								this.isStoppedRunEnding = false;
 								if (evt.threadId && evt.threadId !== run.threadId && evt.threadId !== this.getSessionId()) this.initializeSession(evt.threadId, true);
 								this.messageQueue?.runChanged();
 								break;

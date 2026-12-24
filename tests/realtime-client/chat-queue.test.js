@@ -1289,6 +1289,41 @@ test('Send now in the moment the answer ends to open a page sends the message fr
     assert.deepStrictEqual(next.sent(), ['second']);
 });
 
+test('a page tool call of an answer the user stopped does nothing, and those of the next answer run', async () => {
+    const chat = await startChat();
+    const tool = { name: 'page_navigate', description: 'Opens a page.' };
+    const opened = [];
+
+    chat.document.modelContext = {
+        getTools: async () => [tool],
+        executeTool: async (_, input) => { opened.push(input.url); return '"Opened."'; },
+    };
+    chat.window.eval(fs.readFileSync(path.join(assetsDirectory, '../../../CrestApps.AI.WebMcp.Resources/Assets/js/webmcp.js'), 'utf8'));
+
+    const navigate = url => chat.handlers.ExecutePageTool('page_navigate', JSON.stringify({ url }));
+
+    await chat.send('first');
+    chat.runs[0].write('RUN_STARTED', { threadId: SESSION });
+    assert.ok(!(await navigate('/one')).isError);
+
+    await chat.send('second');
+    await chat.sendNow(0);
+    assert.deepStrictEqual(chat.sent(), ['first', 'second']);
+
+    // The call of the first answer was on its way when the user stopped it.
+    assert.match((await navigate('/late')).text, /The user stopped this answer/);
+
+    chat.runs[1].write('RUN_STARTED', { threadId: SESSION });
+    assert.ok(!(await navigate('/two')).isError);
+
+    // A voice conversation has no run that starts.
+    await chat.stop();
+    assert.ok((await navigate('/late')).isError);
+    chat.app.isConversationMode = true;
+    assert.ok(!(await navigate('/voice')).isError);
+    assert.deepStrictEqual(opened, ['/one', '/two', '/voice']);
+});
+
 test('Send now goes at once when the page the assistant wanted to open does not exist', async () => {
     const chat = await startChat();
 

@@ -1372,6 +1372,8 @@ window.coreAIChatManager = function () {
                     stream: null,
                     pageTools: null,
                     aguiRun: null,
+                    // The user stopped an answer, and no other one has started since.
+                    isStoppedRunEnding: false,
                     aguiDisabled: false,
                     sharedStateCache: null,
                     lastPageSelection: null,
@@ -2264,10 +2266,16 @@ window.coreAIChatManager = function () {
                     // webmcp.js keeps the page's WebMCP tools. When the page loads it, the chat sends its page tools to
                     // the hub and runs the ones the AI calls; without it the chat works as before.
                     if (!this.pageTools && this.connection && window.crestAppsWebMcp && typeof window.crestAppsWebMcp.connectChat === 'function') {
-                        this.pageTools = window.crestAppsWebMcp.connectChat(this.connection);
+                        this.pageTools = window.crestAppsWebMcp.connectChat(this.connection, { isStopped: () => this.isStoppedRunCalling() });
                     }
 
                     return this.pageTools;
+                },
+                // Whether a page tool call that arrives now is one of an answer the user stopped. It can be on its way
+                // already when they stop it, and would open a page that cuts off the answer to the message they sent next.
+                // The server starts the next run once the stopped one has ended, so what comes before that is not its own.
+                isStoppedRunCalling() {
+                    return this.isStoppedRunEnding && !this.isConversationMode;
                 },
                 async syncPageTools() {
                     var pageTools = this.ensurePageTools();
@@ -3181,6 +3189,7 @@ window.coreAIChatManager = function () {
                         // Nothing that still arrives belongs to the answer.
                         run.finished = true;
                         this.aguiRun = null;
+                        this.isStoppedRunEnding = true;
                     }
 
                     this.streamingFinished();
@@ -3658,6 +3667,8 @@ window.coreAIChatManager = function () {
 
                     switch (evt.type) {
                         case 'RUN_STARTED':
+                            this.isStoppedRunEnding = false;
+
                             // A run sent without a session creates one; the chat continues in it, even when a new chat
                             // the user started meanwhile set another session.
                             if (evt.threadId && evt.threadId !== run.threadId && evt.threadId !== this.getSessionId()) {
