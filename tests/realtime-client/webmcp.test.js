@@ -395,6 +395,31 @@ describe('connectChat', () => {
         });
     });
 
+    it('runs no tool for an answer the user stopped, also when they stop it while the tools are read', async () => {
+        const modelContext = createFakeModelContext();
+        const connection = fakeConnection();
+        const execute = mock.fn(() => 'ran');
+        const stopped = { text: 'The user stopped this answer, so the call did nothing.', isError: true };
+        let isStopped = true;
+
+        webMcp.connectChat(modelContext, connection, { isStopped: () => isStopped });
+        await modelContext.registerTool(Object.assign(siteTool('shop.get_order'), { execute }));
+
+        assert.deepStrictEqual(await connection.handlers.ExecutePageTool('shop.get_order', '{}'), stopped);
+
+        isStopped = false;
+
+        const call = connection.handlers.ExecutePageTool('shop.get_order', '{}');
+
+        isStopped = true;
+        assert.deepStrictEqual(await call, stopped);
+        assert.strictEqual(execute.mock.callCount(), 0);
+
+        isStopped = false;
+        assert.strictEqual((await connection.handlers.ExecutePageTool('shop.get_order', '{}')).isError, false);
+        assert.strictEqual(execute.mock.callCount(), 1);
+    });
+
     it('does nothing when the page has no WebMCP', async () => {
         const connection = fakeConnection();
         const chat = webMcp.connectChat(null, connection);
