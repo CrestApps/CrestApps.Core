@@ -570,6 +570,11 @@ public sealed class RemoteFileEgressPolicyTests
         metadata.ProxyHost = ProxyHost;
         metadata.ProxyPort = proxyPort;
 
+        // These tests read what the client sends the proxy. SSH.NET gives up when the callback reporting the connection has
+        // not run within the timeout, which on a busy build agent can take over 5 seconds, and then closes the socket
+        // without sending anything. The tests close the socket once they have read, so a longer timeout does not slow them.
+        metadata.ConnectionTimeout = 30;
+
         var source = new FileSource { ItemId = "source-1" };
         source.Put(metadata);
 
