@@ -396,8 +396,9 @@ public static class ToolApprovalRequests
     }
 
     /// <summary>
-    /// Makes a summary one line of readable text. A title in it can come from another user, so the characters that hide
-    /// text or show it in another order than it is written are removed (see <see cref="RemoteToolText.SanitizeContent"/>).
+    /// Makes a summary one line of readable text. A title in it can come from another user, so the bidirectional controls
+    /// that show text in another order than it is written, and the tag characters, are removed. The joiners and direction
+    /// marks some languages are written with stay (see <see cref="RemoteToolText.SanitizeContent"/>).
     /// </summary>
     /// <param name="summary">The summary.</param>
     /// <returns>The line, cut and marked when it is too long, or <see langword="null"/> when nothing is left.</returns>
