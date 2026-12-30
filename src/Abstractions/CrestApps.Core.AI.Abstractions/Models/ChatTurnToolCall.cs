@@ -31,6 +31,14 @@ public sealed class ChatTurnToolCall
     public string Arguments { get; set; }
 
     /// <summary>
+    /// Gets or sets the sentence the tool wrote about the call for the person who was asked to approve it, such as
+    /// <c>Delete the page "Holiday schedule"</c>. It is plain text. <see langword="null"/> when nobody was asked or the
+    /// tool wrote none, and the approval card then shows the arguments alone.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string ApprovalSummary { get; set; }
+
+    /// <summary>
     /// Gets or sets the result, as text, once the call has one.
     /// </summary>
     public string Result { get; set; }

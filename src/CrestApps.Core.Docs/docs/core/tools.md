@@ -58,6 +58,7 @@ Returns an `AIToolBuilder<TTool>` for fluent configuration:
 | `.Hidden()` | Makes the tool private to explicitly named profiles or agents and excludes it from picker-style/public export surfaces |
 | `.Selectable()` | Makes the tool visible in UI and assignable to profiles |
 | `.RequireApproval()` | Asks the user to approve each call before it runs, in chat runs that can ask (AG-UI runs). Where nobody can be asked (other chats, realtime, workflows, background work), the tool does not run, and the model is told why. `.RequireApproval(false)` lets a tool run without asking. See [AG-UI tool approvals](./ag-ui.md#tool-approvals) |
+| `.WithApprovalSummary(writer)` | Writes one plain sentence, such as `Delete the page "Holiday schedule"`, that the approval card shows above the arguments. See [Saying what a call does](./ag-ui.md#saying-what-a-call-does) |
 | `.AsRead()` / `.AsWrite()` / `.AsDestructive()` / `.AsExternal()` / `.AsSecurity()` | Says what the tool does (its kind). See [Tool Kinds](#tool-kinds) |
 | `.WithKind(AIToolKind)` | Sets the kind from a value |
 | `.AnonymousSafe()` / `.RequireSignedInUser()` / `.RequirePermission(IAuthorizationRequirement)` / `.RequirePolicy<TPolicy>()` | Says who may call the tool. Declare exactly one. See [Access rules](#access-rules-who-may-call-a-tool) |
