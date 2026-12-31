@@ -2642,6 +2642,17 @@ describe('describeChanges: a list that keeps its value in a hidden input', () =>
         }), [{ label: 'Category', before: '7', after: '9' }]);
     });
 
+    it('shows the names of a list that saves its values in the order they were picked, or with semicolons', async () => {
+        const tags = picker.replace('<select id="s"></select>', '<select id="s" multiple><option value="7" selected>News</option><option value="8">Tips</option><option value="9">Help</option></select>');
+
+        for (const [saved, after] of [['8,7', 'News, Tips'], ['7;8', 'News, Tips'], ['["8","7"]', 'News, Tips'], ['7,9', '7,9']]) {
+            assert.deepStrictEqual(await changesOf(tags, (doc) => {
+                doc.getElementById('s').options[1].selected = true;
+                doc.getElementById('Ids').value = saved;
+            }), [{ label: 'Category', before: 'News', after }], saved);
+        }
+    });
+
     it('shows the saved value next to what was typed in a box, which need not be its name', async () => {
         const box = picker.replace('<select id="s"></select>', '<input id="s">');
         const typed = (text, saved) => (doc) => {

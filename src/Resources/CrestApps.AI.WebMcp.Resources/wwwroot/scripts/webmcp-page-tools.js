@@ -1261,7 +1261,10 @@
 			};
 		}
 		function isSavedAs(saved, values) {
-			return saved.replace(/[[\]"\s]/g, "") === values.replace(/[[\]"\s]/g, "");
+			function sorted(text) {
+				return text.split(/[[\]"\s,;|]+/).filter(Boolean).sort().join();
+			}
+			return sorted(saved) === sorted(values);
 		}
 		function fieldState(field) {
 			var type = fieldType(field);

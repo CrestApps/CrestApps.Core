@@ -1754,9 +1754,13 @@
     };
   }
 
-  // Whether a hidden input saves exactly these values, as "1,2" or as a JSON list.
+  // Whether a hidden input saves exactly these values, in any order, as "1,2", "1;2" or a JSON list.
   function isSavedAs(saved, values) {
-    return saved.replace(/[[\]"\s]/g, '') === values.replace(/[[\]"\s]/g, '');
+    function sorted(text) {
+      return text.split(/[[\]"\s,;|]+/).filter(Boolean).sort().join();
+    }
+
+    return sorted(saved) === sorted(values);
   }
 
   // What a field holds: a value to compare, and what it shows for a person to read.
