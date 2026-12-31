@@ -1280,7 +1280,9 @@
 			};
 			if (!saved) return state;
 			var savedValue = saved.value === "[]" ? "" : saved.value;
-			var shown = !picker && type === "select" && !isSavedAs(savedValue, state.detail) ? "" : state.shown;
+			var shown = state.shown;
+			if (type === "select" && !picker && !isSavedAs(savedValue, state.detail)) shown = "";
+			else if (type !== "select" && !picker && shown && shown !== savedValue) shown = savedValue ? shown + " (" + savedValue + ")" : field.name ? shown : "";
 			return {
 				value: field.name ? JSON.stringify([state.value, savedValue]) : savedValue,
 				shown: shown || savedValue,

@@ -2642,6 +2642,18 @@ describe('describeChanges: a list that keeps its value in a hidden input', () =>
         }), [{ label: 'Category', before: '7', after: '9' }]);
     });
 
+    it('shows the saved value next to what was typed in a box, which need not be its name', async () => {
+        const box = picker.replace('<select id="s"></select>', '<input id="s">');
+        const typed = (text, saved) => (doc) => {
+            doc.getElementById('s').value = text;
+            doc.getElementById('Ids').value = saved;
+        };
+
+        assert.deepStrictEqual(await changesOf(box, typed('Billing', '9')), [{ label: 'Category', before: '7', after: 'Billing (9)' }]);
+        assert.deepStrictEqual(await changesOf(box, typed('Billing', '')), [{ label: 'Category', before: '7', after: '' }]);
+        assert.deepStrictEqual(await changesOf(box, typed('Billing', '7')), []);
+    });
+
     it('shows the change of a list the page disables once a choice is selected, and of one after a check box', async () => {
         const change = [{ label: 'Category', before: '7', after: '9' }];
 

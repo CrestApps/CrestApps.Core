@@ -1783,8 +1783,15 @@
     // Saved as a list, no value is "[]".
     var savedValue = saved.value === '[]' ? '' : saved.value;
 
-    // A list can have another choice selected than the one that is saved: a browser selects the first one a search finds.
-    var shown = !picker && type === 'select' && !isSavedAs(savedValue, state.detail) ? '' : state.shown;
+    var shown = state.shown;
+
+    if (type === 'select' && !picker && !isSavedAs(savedValue, state.detail)) {
+      // A browser selects the first choice a search finds, whatever is saved.
+      shown = '';
+    } else if (type !== 'select' && !picker && shown && shown !== savedValue) {
+      // What was typed in a text box need not be the name of what is saved.
+      shown = savedValue ? shown + ' (' + savedValue + ')' : field.name ? shown : '';
+    }
 
     // The form saves the hidden input, and the field too when it has a name. Without a name to show, the card shows what is
     // saved, such as an ID, rather than nothing.
