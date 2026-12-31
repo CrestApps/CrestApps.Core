@@ -4986,6 +4986,25 @@ window.coreAIChatManager = function () {
                         this.chatContainer.scrollTop = this.chatContainer.scrollHeight - this.chatContainer.clientHeight;
                     }, 50);
                 },
+                // The message box takes its height from the messages as it grows. A user who is at the end of the conversation stays
+                // there, and one who scrolled up is not moved.
+                keepEndInViewOnResize() {
+                    if (!window.ResizeObserver) {
+                        return;
+                    }
+
+                    const container = this.chatContainer;
+                    let height = container.clientHeight;
+
+                    new ResizeObserver(() => {
+                        const wasAtEnd = container.scrollHeight - height - container.scrollTop <= 30;
+                        height = container.clientHeight;
+
+                        if (wasAtEnd) {
+                            container.scrollTop = container.scrollHeight;
+                        }
+                    }).observe(container);
+                },
                 handleUserInput(event) {
                     this.prompt = event.target.value;
                 },
@@ -5215,6 +5234,8 @@ window.coreAIChatManager = function () {
                         const atBottom = this.chatContainer.scrollHeight - this.chatContainer.clientHeight - this.chatContainer.scrollTop <= threshold;
                         this.autoScroll = atBottom;
                     });
+
+                    this.keepEndInViewOnResize();
 
                     this.inputElement.addEventListener('keydown', event => {
 

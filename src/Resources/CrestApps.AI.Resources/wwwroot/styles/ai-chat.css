@@ -391,6 +391,21 @@ body:not(:has([data-webmcp-highlight])) .ai-chat-agui-actions:has([data-agui-cle
     border-radius: 0.375rem;
 }
 
+/* A message box that grows with the message, and scrolls once it is this tall, so the conversation stays in view. A browser
+   that cannot do this keeps the handle to drag the box by. */
+@supports (field-sizing: content) {
+    .ai-chat-input {
+        field-sizing: content;
+        max-height: min(12rem, 30vh);
+        resize: none;
+    }
+
+    /* The cards of the messages that wait are above it, and together they must leave room for the send button. */
+    .ai-chat-queue:not([hidden]) + * > .ai-chat-input {
+        max-height: min(12rem, 15vh);
+    }
+}
+
 .ai-chat-message-heading {
     font-size: 0.75rem;
     margin-bottom: 0.35rem;

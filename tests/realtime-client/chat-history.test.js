@@ -736,6 +736,31 @@ test('a message keeps its key when others are added above it', async () => {
     assert.strictEqual(new Set(chat.app.messages.map(message => chat.app.messageKey(message))).size, 8);
 });
 
+test('the end of the conversation stays in view when the messages get less room, unless the user scrolled up', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(3)) });
+    let height = 400;
+    let resize = null;
+
+    // jsdom has no layout: the container has 1000 pixels of messages and shows `height` of them.
+    Object.defineProperty(chat.container, 'scrollHeight', { get: () => 1000 });
+    Object.defineProperty(chat.container, 'clientHeight', { get: () => height });
+    chat.window.ResizeObserver = class {
+        constructor(callback) { resize = callback; }
+        observe(element) { assert.strictEqual(element, chat.container); }
+    };
+    chat.app.keepEndInViewOnResize();
+
+    chat.container.scrollTop = 600;
+    height = 250;
+    resize();
+    assert.strictEqual(chat.container.scrollTop, 1000);
+
+    chat.container.scrollTop = 300;
+    height = 100;
+    resize();
+    assert.strictEqual(chat.container.scrollTop, 300);
+});
+
 test('an empty session shows its initial prompt, and a session with messages does not', async () => {
     const empty = await startChat({ hub: sessionHub([]), initialPrompt: 'How can I help?' });
     assert.deepStrictEqual(Array.from(empty.app.messages, message => message.content), ['How can I help?']);
