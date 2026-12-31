@@ -12,8 +12,8 @@ public enum AIDataStorageMode
 
     /// <summary>
     /// Personal details (names, addresses, phone numbers, email addresses, card and identity numbers) are replaced
-    /// with placeholders in the transcript, the title, summaries, extracted fields and whatever a privacy handler
-    /// adds.
+    /// with placeholders in the transcript, its tool calls, the title, summaries, extracted fields and whatever a
+    /// privacy handler adds. A tool call that still waits is stopped.
     /// </summary>
     RedactPersonalData,
 
