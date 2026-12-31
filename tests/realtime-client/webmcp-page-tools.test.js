@@ -2232,7 +2232,7 @@ describe('a picker, whose choices load while the user types', () => {
             <span class="hint">Pick a help ${name.toLowerCase()}.</span></div></div>`;
     }
 
-    function start(doc, name, { isMultiple = false, delay = 20, takes = true } = {}) {
+    function start(doc, name, { isMultiple = false, delay = 20, takes = () => true, later = 0 } = {}) {
         const input = doc.getElementById(name);
         const container = input.parentElement;
         const list = container.querySelector('select');
@@ -2249,10 +2249,14 @@ describe('a picker, whose choices load while the user types', () => {
                 container.querySelector('.list').style.display = !isMultiple && state.selected.length ? 'none' : '';
             },
             select(choice) {
-                if (takes) {
+                const show = () => {
                     state.selected.push(choice);
                     state.write();
                     list.dispatchEvent(new doc.defaultView.Event('change', { bubbles: true }));
+                };
+
+                if (takes(choice)) {
+                    later ? setTimeout(show, later) : show();
                 }
             },
             remove(choice) {
@@ -2374,7 +2378,7 @@ describe('a picker, whose choices load while the user types', () => {
 
         await assert.rejects(run(quick, { field: 'Category', value: 'Refunds' }), /did not answer the search for "Refunds", so nothing was set/);
 
-        const { list, input } = pickerPage({ takes: false });
+        const { list, input } = pickerPage({ takes: () => false });
 
         await assert.rejects(run(list.page_set_form_field, { field: 'Category', value: 'Refunds' }), /did not take the value/);
         assert.strictEqual(input.value, '');
@@ -2417,6 +2421,88 @@ describe('a picker, whose choices load while the user types', () => {
         assert.deepStrictEqual([input.value, submitted], ['3', []]);
     });
 
+    it('is put back in its order, and submits nothing, when it shows and tells the page a moment later', async () => {
+        const { doc, list, input } = pickerPage({ value: '1,2,3', isMultiple: true, later: 80, after: '<textarea id="chat"></textarea>' });
+        const submitted = [];
+
+        doc.querySelector('form').addEventListener('submit', () => submitted.push(input.value));
+        doc.getElementById('Category_Search').addEventListener('change', (event) => {
+            event.target.focus();
+            event.target.form.requestSubmit();
+        });
+        doc.getElementById('chat').focus();
+
+        await assert.rejects(run(list.page_set_form_field, { field: 'Category', value: ['Refunds', 'Refund policy'] }), /so the value was put back\./);
+        assert.deepStrictEqual([input.value, submitted, doc.activeElement.id], ['1,2,3', [], 'chat']);
+    });
+
+    it('holds what it had when it refuses the choice, and the agent is told when that is lost too', async () => {
+        const kept = pickerPage({ value: '3', takes: (choice) => choice.value !== '2' });
+
+        await assert.rejects(run(kept.list.page_set_form_field, { field: 'Category', value: 'Refunds' }), /did not take the value, and what it held before was put back\./);
+        assert.strictEqual(kept.input.value, '3');
+
+        const lost = pickerPage({ value: '3', takes: () => false });
+
+        await assert.rejects(run(lost.list.page_set_form_field, { field: 'Category', value: 'Refunds' }), /what it held before was lost\. Outline it/);
+        assert.strictEqual(lost.input.value, '');
+    });
+
+    it('is left alone when an app opens another record in the same form, or the searches take too long', async () => {
+        const moved = pickerPage({ value: '3' });
+        const loc = { href: 'https://site.test/edit/1', origin: 'https://site.test' };
+        const set = pageTools.createPageTools({ doc: moved.doc, loc }).find((tool) => tool.name === 'page_set_form_field');
+        const call = run(set, { field: 'Category', value: 'Refunds' });
+
+        loc.href = 'https://site.test/edit/2';
+        await assert.rejects(call, /The user opened another page meanwhile/);
+        assert.strictEqual(moved.input.value, '3');
+
+        // The app opens the other record while the picker takes the value away from this one.
+        moved.picker.remove = () => {
+            loc.href = 'https://site.test/edit/3';
+            moved.picker.selected = [known[4]];
+            moved.picker.write();
+        };
+        await assert.rejects(run(set, { field: 'Category', value: '' }), /The user opened another page meanwhile/);
+        assert.strictEqual(moved.input.value, '5', 'what this record held is not put into the other one');
+
+        const slow = pickerPage({ value: '3' });
+        const slowCall = run(slow.list.page_set_form_field, { field: 'Category', value: 'Refunds' });
+        const now = Date.now;
+        const clock = mock.method(Date, 'now', () => now() + 41000);
+
+        await assert.rejects(slowCall, /The searches took too long, so nothing was set/);
+        clock.mock.restore();
+        assert.strictEqual(slow.input.value, '3');
+    });
+
+    it('takes one call at a time', async () => {
+        const { doc, list, input } = pickerPage();
+        const first = run(list.page_set_form_field, { field: 'Category', value: 'Refunds' });
+        const second = run(list.page_set_form_field, { field: 'Category', value: 'Shipping' });
+
+        assert.strictEqual((await first).data.field.value, 'Refunds');
+        assert.strictEqual((await second).data.previousValue, 'Refunds');
+        assert.deepStrictEqual([input.value, doc.querySelector('.test-search').value], ['3', '']);
+    });
+
+    it('is read as the page shows it and outlined by its label, not as the list behind it', async () => {
+        const { doc, list } = pickerPage({ value: '2' });
+
+        doc.getElementById('Category_Search').innerHTML = '<option>Billing</option>';
+
+        const { data } = await run(list.page_read_content);
+
+        assert.match(data.text, /Refunds/);
+        assert.doesNotMatch(data.text, /Billing/);
+
+        const { data: outlined } = await run(list.page_highlight_element, { text: 'Category' });
+
+        assert.deepStrictEqual([outlined.visible, outlined.element.text], [true, 'Category']);
+        assert.ok(doc.querySelector('[data-test-picker]').hasAttribute('data-webmcp-highlight'));
+    });
+
     it('is set outside a form once the user allows the name, unless the page changed during the search', async () => {
         const doc = formDocument(`<main><form><input name="Title" aria-label="Title" value="Docs">${markup('Category', { value: '3' })}</form></main>`);
 
@@ -2454,6 +2540,20 @@ describe('a picker, whose choices load while the user types', () => {
         await run(list.page_set_form_field, { field: 'Category', value: 'Refunds' });
 
         assert.strictEqual(doc.activeElement.id, 'chat');
+    });
+
+    it('leaves the focus where the user went meanwhile', async () => {
+        const { doc, list } = pickerPage({ later: 80, after: '<textarea id="chat"></textarea>' });
+
+        doc.getElementById('chat').focus();
+
+        const call = run(list.page_set_form_field, { field: 'Category', value: 'Refunds' });
+
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        doc.getElementById('Title').focus();
+        await call;
+
+        assert.strictEqual(doc.activeElement.id, 'Title');
     });
 
     it('is shown on the card when the user selects a value by hand', async () => {

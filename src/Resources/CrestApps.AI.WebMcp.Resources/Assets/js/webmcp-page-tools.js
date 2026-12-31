@@ -39,9 +39,10 @@
   // How long the site may take to say whether a page exists. Nothing else runs while it is asked.
   var PAGE_CHECK_MS = 5000;
 
-  // How long a picker may take to answer a search, how long it may take to show what was selected, and how often the
-  // tools look.
+  // How long a picker may take to answer a search, how long all searches of a call may take, before the chat stops waiting
+  // for its answer (60 seconds), how long a picker may take to show what was selected, and how often the tools look.
   var SEARCH_MS = 10000;
+  var CALL_MS = 40000;
   var SELECT_MS = 1000;
   var LOOK_MS = 50;
 
@@ -153,6 +154,9 @@
   /** @type {Picker[]} */
   var pickers = [];
 
+  // Ends when the last call that sets a picker does.
+  var lastPick = Promise.resolve();
+
   // The tools register() registered, by ModelContext and name, so the CrestApps chat can run them through their own
   // execute and tell the model why one failed (executeTool reports every failure as "Tool execution failed").
   var registeredTools = new WeakMap();
@@ -177,7 +181,8 @@
    * antiforgery token) and empty fields show nothing.
    */
   function fieldText(field) {
-    if (!isListed(field)) {
+    // A picker shows what is selected itself. Its list may hold what a search found.
+    if (!isListed(field) || fieldPicker(field)) {
       return '';
     }
 
@@ -472,7 +477,7 @@
 
   /**
    * Teaches the tools a picker of the page, so an agent can select a value in it and the user sees its name on the card
-   * they allow.
+   * they allow. Added while the page loads: the tools remember what a field held before the user's first click.
    *
    * @param {Picker} picker How to work it.
    */
@@ -1250,15 +1255,11 @@
   }
 
   /**
-   * Changes a field and tells the page, without letting it submit a form in answer, and says whether it tried to. Some pages
-   * submit a form as soon as a field changes, such as a filter. What a page saves in another way cannot be seen here.
-   *
-   * @param {any} field The field.
-   * @param {() => any} apply Changes the field, and answers the one the page must hear from, or null when a picker told the
-   *   page. An editor tells the page itself as soon as its text changes.
+   * Keeps the page from submitting any form until release(), and says whether it tried to. Some pages submit a form as soon
+   * as a field changes, such as a filter. What a page saves in another way cannot be seen here.
    */
-  function changeWithoutSubmit(field, apply) {
-    var view = field.ownerDocument && field.ownerDocument.defaultView;
+  function stopSubmits(doc) {
+    var view = doc && doc.defaultView;
     var forms = view && view.HTMLFormElement && view.HTMLFormElement.prototype;
     var submit = forms && forms.submit;
     var hasTried = false;
@@ -1275,21 +1276,37 @@
       forms.submit = function () { hasTried = true; };
     }
 
+    return {
+      hasTried: function () { return hasTried; },
+      release: function () {
+        if (forms) {
+          view.removeEventListener('submit', stop, true);
+          forms.submit = submit;
+        }
+      },
+    };
+  }
+
+  /**
+   * Changes a field and tells the page, without letting it submit a form in answer, and says whether it tried to.
+   *
+   * @param {any} field The field.
+   * @param {() => any} apply Changes the field, and answers the one the page must hear from. An editor tells the page itself
+   *   as soon as its text changes.
+   */
+  function changeWithoutSubmit(field, apply) {
+    var submits = stopSubmits(field.ownerDocument);
+
     try {
       var changed = apply();
 
-      if (changed) {
-        raise(changed, 'input');
-        raise(changed, 'change');
-      }
+      raise(changed, 'input');
+      raise(changed, 'change');
     } finally {
-      if (forms) {
-        view.removeEventListener('submit', stop, true);
-        forms.submit = submit;
-      }
+      submits.release();
     }
 
-    return hasTried;
+    return submits.hasTried();
   }
 
   function isTrue(value) {
@@ -1321,13 +1338,17 @@
     return String(text).replace(/\r\n?/g, '\n') === String(other).replace(/\r\n?/g, '\n');
   }
 
+  function pause() {
+    return new Promise(function (resolve) { setTimeout(resolve, LOOK_MS); });
+  }
+
   // Looks until there is something else than null, and answers null when there is nothing in time.
   async function waitFor(look, milliseconds) {
     var end = Date.now() + milliseconds;
     var found = look();
 
     while (found === null && Date.now() < end) {
-      await new Promise(function (resolve) { setTimeout(resolve, LOOK_MS); });
+      await pause();
       found = look();
     }
 
@@ -1347,11 +1368,20 @@
     return (Array.isArray(value) ? value : [value]).map(cleanText).filter(Boolean);
   }
 
+  // While a picker searches, the page may take the field away, or keep it for another record the user opens.
+  function requirePresent(field, label, call) {
+    call.requireSamePage();
+
+    if (!field.isConnected || field.disabled) {
+      throw new Error('The page took the field "' + label + '" away, so nothing was set. Read the fields again.');
+    }
+  }
+
   /**
    * Searches a picker for a name, as the user would, and answers what it found. The search box holds afterwards what it held
    * before. Typing changes nothing the user allowed, so a page that would submit the form because of it is stopped.
    */
-  async function searchPicker(field, picker, name, call) {
+  async function searchPicker(field, picker, label, name, call) {
     function typeText(text) {
       var box = field.closest(picker.container).querySelector(picker.searchBox);
 
@@ -1360,13 +1390,14 @@
       }
 
       var typed = box.value;
+      var submits = stopSubmits(field.ownerDocument);
 
-      changeWithoutSubmit(field, function () {
+      try {
         box.value = text;
         raise(box, 'input');
-
-        return null;
-      });
+      } finally {
+        submits.release();
+      }
 
       return typed;
     }
@@ -1376,12 +1407,13 @@
     try {
       var choices = before === null ? null : await waitFor(function () {
         call.requireRunning();
+        requirePresent(field, label, call);
 
         return picker.choices(field);
       }, call.searchMs);
 
       if (!choices) {
-        throw new Error('The field "' + (fieldLabel(field) || fieldKey(field)) + '" did not answer the search for "' + name + '", so nothing was set. Tell the user, and outline it with page_highlight_field so they select the value.');
+        throw new Error('The field "' + label + '" did not answer the search for "' + name + '", so nothing was set. Tell the user, and outline it with page_highlight_field so they select the value.');
       }
 
       return choices;
@@ -1394,15 +1426,13 @@
 
   // The one choice of a picker with a name. Throws, with what the search found, when there is none or more than one: the
   // agent would guess, and the user allows the name they read.
-  async function findChoice(field, picker, name, call) {
-    var choices = await searchPicker(field, picker, name, call);
+  async function findChoice(field, picker, label, name, call) {
+    var choices = await searchPicker(field, picker, label, name, call);
     var found = choices.filter(function (choice) { return isNamed(choice, name); });
 
     if (found.length === 1) {
       return found[0];
     }
-
-    var label = fieldLabel(field) || fieldKey(field);
 
     if (found.length) {
       throw new Error('The field "' + label + '" has ' + found.length + ' choices called "' + name + '", so nothing was set. Tell the user, and outline it with page_highlight_field so they select the one they mean.');
@@ -1421,13 +1451,15 @@
    *
    * @param {any} field The field.
    * @param {Picker} picker Its picker.
+   * @param {string} label What the user calls the field.
    * @param {any} value The name, or the names, of the choices. Empty to take every choice away.
    * @param {PageCall} call The call that sets it.
    */
-  async function setPicker(field, picker, value, call) {
-    var label = fieldLabel(field) || fieldKey(field);
+  async function setPicker(field, picker, label, value, call) {
     var names = choiceNames(value);
     var found = [];
+
+    requirePresent(field, label, call);
 
     if (names.length > 1 && !takesSeveral(field, picker)) {
       throw new Error('The field "' + label + '" takes one choice, so nothing was set.');
@@ -1439,17 +1471,14 @@
 
     for (var i = 0; i < names.length; i++) {
       if (!picker.selected(field).concat(found).some(function (choice) { return isNamed(choice, names[i]); })) {
-        found.push(await findChoice(field, picker, names[i], call));
+        found.push(await findChoice(field, picker, label, names[i], call));
       }
     }
 
     // The page and the picker may have changed during the search.
     call.requireRunning();
     call.requireAsShown();
-
-    if (!field.isConnected || field.disabled) {
-      throw new Error('The page took the field "' + label + '" away, so nothing was set. Read the fields again.');
-    }
+    requirePresent(field, label, call);
 
     var doc = field.ownerDocument;
     var focused = doc.activeElement;
@@ -1459,59 +1488,88 @@
 
     wanted = wanted.concat(found.filter(function (choice) { return !isAmong(choice, wanted); }));
 
-    function hold(choices) {
-      picker.selected(field).forEach(function (choice) {
-        if (!isAmong(choice, choices)) {
-          picker.remove(field, choice);
-        }
-      });
-      choices.forEach(function (choice) {
-        if (!isAmong(choice, picker.selected(field))) {
-          picker.select(field, choice);
-        }
-      });
+    // A picker may take the focus from the box the user types their next message in. Where the user went since, they stay.
+    function giveFocusBack() {
+      var current = doc.activeElement;
 
-      return null;
+      if (focused && focused !== doc.body && focused.isConnected && current !== focused &&
+        (!current || current === doc.body || field.closest(picker.container).contains(current))) {
+        focused.focus({ preventScroll: true });
+      }
     }
 
-    // Some pickers show what was selected a moment later.
-    function holds(choices) {
-      return waitFor(function () {
-        var held = picker.selected(field);
+    /**
+     * Takes away what a picker should not keep, selects the choices it should hold and does not, and answers whether it then
+     * holds them and whether the page tried to submit a form because of it. Some pickers show what was selected, tell the
+     * page or take the focus a moment later.
+     */
+    async function hold(choices, kept, isHeld) {
+      var submits = call.isAllowed ? null : stopSubmits(doc);
+      var held = null;
 
-        return held.length === choices.length && held.every(function (choice) { return isAmong(choice, choices); }) || null;
-      }, SELECT_MS);
-    }
+      try {
+        picker.selected(field).forEach(function (choice) {
+          if (!isAmong(choice, kept)) {
+            picker.remove(field, choice);
+          }
+        });
+        choices.forEach(function (choice) {
+          if (!isAmong(choice, picker.selected(field))) {
+            picker.select(field, choice);
+          }
+        });
 
-    if (call.isAllowed) {
-      hold(wanted);
-    } else if (changeWithoutSubmit(field, function () { return hold(wanted); })) {
-      // Whatever happens meanwhile, the old value comes back.
-      var restoring = Object.assign({}, call, { requireRunning: function () { } });
-
-      for (var j = 0; j < before.length; j++) {
-        if (!isAmong(before[j], wanted)) {
-          // A picker may only know the choices it found.
-          await searchPicker(field, picker, cleanText(before[j].text), restoring).catch(function () { });
+        await pause();
+        giveFocusBack();
+        held = await waitFor(function () { return isHeld(picker.selected(field)) || null; }, SELECT_MS);
+        giveFocusBack();
+      } catch (error) {
+        console.warn('The picker of the field "' + label + '" failed.', error);
+      } finally {
+        if (submits) {
+          submits.release();
         }
       }
 
-      changeWithoutSubmit(field, function () { return hold(before); });
-
-      throw new Error('The page submits this form as soon as "' + label + '" changes, so the value was ' + (await holds(before) ? 'put back' : 'not kept: tell the user to check it') + '. Use page_set_live_field, which asks the user first.');
+      return { isHeld: !!held, hasSubmitted: !!submits && submits.hasTried() };
     }
 
-    var isHeld = await holds(wanted);
+    // Selects the old choices again, in their order, whatever happens meanwhile. Answers whether the picker holds them.
+    async function putBack() {
+      requirePresent(field, label, call);
 
-    // A picker may take the focus, also a moment later, from the box the user types their next message in.
-    await new Promise(function (resolve) { setTimeout(resolve); });
+      var restoring = Object.assign({}, call, { requireRunning: function () { } });
+      var current = picker.selected(field);
+      var same = 0;
 
-    if (focused && focused !== doc.body && focused.isConnected && doc.activeElement !== focused) {
-      focused.focus({ preventScroll: true });
+      function isSame(choice, index) {
+        return !!choice && !!before[index] && choice.value === before[index].value;
+      }
+
+      while (isSame(current[same], same)) {
+        same++;
+      }
+
+      for (var j = same; j < before.length; j++) {
+        // A picker may only know the choices it found.
+        await searchPicker(field, picker, label, cleanText(before[j].text), restoring).catch(function () { });
+      }
+
+      requirePresent(field, label, call);
+
+      return (await hold(before, before.slice(0, same), function (held) { return held.length === before.length && held.every(isSame); })).isHeld;
     }
 
-    if (!isHeld) {
-      throw new Error('The field "' + label + '" did not take the value. Outline it with page_highlight_field, and tell the user to select it.');
+    var result = await hold(wanted, wanted, function (held) {
+      return held.length === wanted.length && held.every(function (choice) { return isAmong(choice, wanted); });
+    });
+
+    if (result.hasSubmitted) {
+      throw new Error('The page submits this form as soon as "' + label + '" changes, so the value was ' + (await putBack() ? 'put back' : 'not kept: tell the user to check it') + '. Use page_set_live_field, which asks the user first.');
+    }
+
+    if (!result.isHeld) {
+      throw new Error('The field "' + label + '" did not take the value, and what it held before was ' + (await putBack() ? 'put back' : 'lost') + '. Outline it with page_highlight_field, and tell the user to select it.');
     }
 
     outline(shownField(field, null));
@@ -1525,9 +1583,9 @@
    * too when the field is read-only or its editor does not take the text, so nothing is reported that the page would not
    * save.
    *
-   * @typedef {{ isAllowed: boolean, searchMs: number, requireRunning: () => void, requireAsShown: () => void }} PageCall
+   * @typedef {{ isAllowed: boolean, searchMs: number, requireRunning: () => void, requireSamePage: () => void, requireAsShown: () => void }} PageCall
    *   Whether the user allowed the change, how long a picker may search, and what throws, before anything changes, when
-   *   the call should do nothing any more, or the user was shown something else.
+   *   the call should do nothing any more, the user opened another page, or the user was shown something else.
    *
    * @param {any} field The field.
    * @param {any} value The value.
@@ -1536,16 +1594,21 @@
   function setField(field, value, call) {
     requireEditable(field);
 
+    var name = fieldLabel(field) || fieldKey(field);
     var picker = fieldPicker(field);
 
     if (picker) {
-      return setPicker(field, picker, value, call);
+      // One at a time: two calls would type in the same search box.
+      var pick = lastPick.then(function () { return setPicker(field, picker, name, value, call); });
+
+      lastPick = pick.then(function () { }, function () { });
+
+      return pick;
     }
 
     call.requireAsShown();
 
     var type = fieldType(field);
-    var name = fieldLabel(field) || fieldKey(field);
     var editor = fieldEditor(field);
 
     requireFillable(field, editor);
@@ -1927,8 +1990,12 @@
     }
 
     // How a call sets a field. One that waits for a picker checks again that it should go on: the page may be closing by
-    // then, and the user may have stopped the answer, which the chat says with isStopped.
+    // then, the user may have stopped the answer, which the chat says with isStopped, or opened another page of an app that
+    // loads none for it, and the chat may no longer wait for the answer.
     function pageCall(client, isAllowed, requireShown) {
+      var address = loc.href;
+      var end = Date.now() + CALL_MS;
+
       return {
         isAllowed: isAllowed,
         searchMs: typeof options.searchMs === 'number' ? options.searchMs : SEARCH_MS,
@@ -1937,6 +2004,15 @@
 
           if (client && typeof client.isStopped === 'function' && client.isStopped()) {
             throw new Error('The user stopped this answer, so the call did nothing.');
+          }
+
+          if (Date.now() > end) {
+            throw new Error('The searches took too long, so nothing was set. Add fewer new choices in one call.');
+          }
+        },
+        requireSamePage: function () {
+          if (!isCurrentPage(loc, address)) {
+            throw new Error('The user opened another page meanwhile, so nothing was set. Read that page first.');
           }
         },
         requireAsShown: requireShown,
@@ -2249,9 +2325,10 @@
           }
 
           var element = elements[0];
+          var isField = FIELD_TAGS.indexOf(element.tagName) >= 0;
           var result = {
-            element: { type: (element.tagName || '').toLowerCase(), text: (FIELD_TAGS.indexOf(element.tagName) >= 0 ? fieldLabel(element) : readableText(element) || elementNames(element)[0] || '').substring(0, MAX_ELEMENT_TEXT_LENGTH) },
-            visible: show(element),
+            element: { type: (element.tagName || '').toLowerCase(), text: (isField ? fieldLabel(element) : readableText(element) || elementNames(element)[0] || '').substring(0, MAX_ELEMENT_TEXT_LENGTH) },
+            visible: show(isField ? shownField(element, fieldEditor(element)) : element),
             matches: elements.length,
           };
           var tab = elementTab(element);

@@ -204,7 +204,7 @@ Some pages show an editor in place of a text box, such as a Markdown or rich tex
 
 ### Fields that search for their choices
 
-Some fields load their choices while the user types in a search box, such as the content picker of Orchard Core: the list is empty when the page opens, and the page's script writes the ID of what the user selects into a hidden input. The tools cannot know how each of these pickers works, so the page teaches them one with `addPicker`, after `webmcp-page-tools.js` has loaded:
+Some fields load their choices while the user types in a search box, such as the content picker of Orchard Core: the list is empty when the page opens, and the page's script writes the ID of what the user selects into a hidden input. The tools cannot know how each of these pickers works, so the page teaches them one with `addPicker`, after `webmcp-page-tools.js` has loaded and while the page loads. The tools remember what each field holds before the user's first click, so for a picker they learn about later, the approval card can show a wrong old value.
 
 ```js
 const pickerOf = field => window.productPickers.get(field);
@@ -233,9 +233,9 @@ window.CrestAppsWebMcpPageTools.addPicker({
 | `isMultiple(field)` | Optional. Whether several choices can be selected. One by default. |
 | `valuesInput(field)` | Optional. The hidden input the form saves. By default the one [`data-values-input`](#a-value-in-a-hidden-input) names. |
 
-`page_list_form_fields` then marks the field `searchable`, and answers the names of what is selected as its value. To set it, the agent gives the whole name of a choice. The tool types it in the search box, waits up to 10 seconds for the choices, and selects the one with exactly that name, in upper or lower case. When there is none, or more than one, it changes nothing and tells the agent what the search found, so the agent asks the user. The field then holds exactly the choices the agent names: a single choice is replaced, a list of names also takes away the ones it leaves out, and an empty text takes away all. The `previousValue` therefore undoes the change.
+`page_list_form_fields` then marks the field `searchable`, and answers the names of what is selected as its value. To set it, the agent gives the whole name of a choice. The tool types it in the search box, waits up to 10 seconds for the choices, and selects the one with exactly that name, in upper or lower case. When there is none, or more than one, it changes nothing and tells the agent what the search found, so the agent asks the user. When the picker does not take the choice, the tool puts back what it held and tells the agent. The field then holds exactly the choices the agent names: a single choice is replaced, a list of names also takes away the ones it leaves out, and an empty text takes away all. The `previousValue` therefore undoes the change.
 
-The search takes a moment, so the tool checks again before it selects anything: it does nothing when another page is opening, when the user stopped the answer, or, for `page_set_live_field`, when the page is no longer as the user was shown.
+The search takes a moment, so the tool checks again before it selects anything: it does nothing when another page is opening or has opened, when the user stopped the answer, when all searches of the call took more than 40 seconds, or, for `page_set_live_field`, when the page is no longer as the user was shown.
 
 #### A value in a hidden input
 
