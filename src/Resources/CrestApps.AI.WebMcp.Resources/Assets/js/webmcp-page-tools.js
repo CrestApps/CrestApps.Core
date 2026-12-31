@@ -39,6 +39,12 @@
   // How long the site may take to say whether a page exists. Nothing else runs while it is asked.
   var PAGE_CHECK_MS = 5000;
 
+  // How long a picker may take to answer a search, how long it may take to show what was selected, and how often the
+  // tools look.
+  var SEARCH_MS = 10000;
+  var SELECT_MS = 1000;
+  var LOOK_MS = 50;
+
   // Marks what the tools outlined. It holds nothing: anything on the page, an AI answer included, can carry an attribute.
   var HIGHLIGHT_ATTRIBUTE = 'data-webmcp-highlight';
 
@@ -69,6 +75,10 @@
     fields: 'input, select, textarea',
     // A code editor. The box it types into is part of the editor, and no field of the page.
     codeEditor: '.CodeMirror, .monaco-editor',
+    // The box that searches the choices of a bootstrap-select list, which is part of the list and no field of the page.
+    searchBox: '.bs-searchbox input',
+    // What names, by its id, the hidden input a list keeps its value in: the list itself, or the element around it.
+    valuesHolder: '[data-values-input]',
     // What a page shows in place of a text box it hides: an editor the tools do not know how to fill in. Known editors
     // only: a preview in an iframe, or a note the user can edit, next to a hidden text box is not its editor.
     editor: '.cm-editor, .CodeMirror, .monaco-editor, .trumbowyg-box, .tox-tinymce, .mce-tinymce, .ck-editor, .cke, .ql-container, .ProseMirror, .note-editor, .jodit-container, .fr-box, .toastui-editor-defaultUI, [data-lexical-editor], trix-editor',
@@ -107,6 +117,8 @@
   // Inputs that are no field to a person.
   var UNSEEN_TYPES = ['hidden', 'submit', 'button', 'reset', 'image'];
 
+  var FIELD_VALUE_DESCRIPTION = 'The value. For a check box, true or false. For a list, a choice\'s value or text. For a searchable field, the whole name of a choice as the page shows it, which the tool searches for; a list of names when it takes several (multiple), with those to keep, because the field then holds exactly these; or an empty text to take the choice away.';
+
   // The limits page_list_form_fields reports, by the attribute that sets each.
   var FIELD_LIMITS = { min: 'min', max: 'max', step: 'step', minLength: 'minlength', maxLength: 'maxlength', pattern: 'pattern' };
 
@@ -117,6 +129,29 @@
 
   // An address that starts with a scheme, such as "https:" or "javascript:".
   var ABSOLUTE_ADDRESS = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+  /**
+   * A field whose choices load while the user types in its search box, such as the content picker of Orchard Core, and how
+   * to work it. A choice has the value the form saves and the text the user reads.
+   *
+   * @typedef {{ value: string, text: string }} PickerChoice
+   * @typedef {object} Picker
+   * @property {string} field A selector of the field: the element the page's label is for.
+   * @property {string} container A selector of the element around the field that the user sees as the picker, with its search box.
+   * @property {string} searchBox A selector of the box the user types in, inside the container.
+   * @property {(field: any) => PickerChoice[] | null} choices What the picker found for the text in its search box, or null
+   *   while it still searches.
+   * @property {(field: any) => PickerChoice[]} selected What is selected.
+   * @property {(field: any, choice: PickerChoice) => void} select Selects a choice the picker found, as the user would. The
+   *   picker may have searched for something else, or lost another choice, since it found this one.
+   * @property {(field: any, choice: PickerChoice) => void} remove Takes a selected choice away, as the user would.
+   * @property {(field: any) => boolean} [isMultiple] Whether several choices can be selected. One by default.
+   * @property {(field: any) => any} [valuesInput] The hidden input the form saves the value from. By default the one that the
+   *   field, or the element around it, names in data-values-input.
+   */
+
+  /** @type {Picker[]} */
+  var pickers = [];
 
   // The tools register() registered, by ModelContext and name, so the CrestApps chat can run them through their own
   // execute and tell the model why one failed (executeTool reports every failure as "Tool execution failed").
@@ -423,15 +458,72 @@
     return (field.type || 'text').toLowerCase();
   }
 
-  function isEditorInput(field) {
-    return fieldType(field) === 'textarea' && typeof field.closest === 'function' && !!field.closest(selectors.codeEditor);
+  // The box a code editor types into, or the one that searches the choices of a list: part of a field, and none itself.
+  function isInnerInput(field) {
+    if (typeof field.closest !== 'function') {
+      return false;
+    }
+
+    return (fieldType(field) === 'textarea' && !!field.closest(selectors.codeEditor)) || field.matches(selectors.searchBox) ||
+      pickers.some(function (picker) {
+        return field.matches(picker.searchBox) && !field.matches(picker.field) && !!field.closest(picker.container);
+      });
+  }
+
+  /**
+   * Teaches the tools a picker of the page, so an agent can select a value in it and the user sees its name on the card
+   * they allow.
+   *
+   * @param {Picker} picker How to work it.
+   */
+  function addPicker(picker) {
+    ['field', 'container', 'searchBox', 'choices', 'selected', 'select', 'remove'].forEach(function (member) {
+      if (!picker[member]) {
+        throw new TypeError('The picker has no "' + member + '".');
+      }
+    });
+
+    pickers.push(picker);
+  }
+
+  function fieldPicker(field) {
+    return (typeof field.closest === 'function' && pickers.find(function (picker) {
+      return field.matches(picker.field) && field.closest(picker.container);
+    })) || null;
+  }
+
+  function takesSeveral(field, picker) {
+    return !!picker.isMultiple && picker.isMultiple(field);
+  }
+
+  // The names of what is selected in a picker, as page_set_form_field takes them.
+  function pickedValue(field, picker) {
+    var names = picker.selected(field).map(function (choice) { return cleanText(choice.text); });
+
+    return takesSeveral(field, picker) ? names : names[0] || '';
+  }
+
+  /**
+   * The hidden input the form saves in place of a list, such as a picker's: the one its host names, else the one that the
+   * list, or the element around it, names in data-values-input. Null when the form saves the field itself.
+   */
+  function valuesInput(field, picker) {
+    if (picker && picker.valuesInput) {
+      return picker.valuesInput(field);
+    }
+
+    var holder = typeof field.closest === 'function' ? field.closest(selectors.valuesHolder) : null;
+    var input = holder ? field.ownerDocument.getElementById(holder.getAttribute('data-values-input')) : null;
+
+    // Another form does not save it with the list, and around several fields it is the input of the first one.
+    return input && input.type === 'hidden' && input.form === field.form && (holder === field || seenFields(holder)[0] === field) ? input : null;
   }
 
   // The fields a person sees in an element, also the ones the tools never read, such as a password.
-  function countFields(element) {
+  function seenFields(element) {
     return Array.prototype.filter.call(element.querySelectorAll(selectors.fields), function (field) {
-      return UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !isEditorInput(field);
-    }).length;
+      return UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !isInnerInput(field);
+    });
   }
 
   /**
@@ -441,7 +533,7 @@
   function ownWrapper(field, selector) {
     var wrapper = field.parentElement;
 
-    while (wrapper && !wrapper.matches(selectors.section) && countFields(wrapper) === 1) {
+    while (wrapper && !wrapper.matches(selectors.section) && seenFields(wrapper).length === 1) {
       if (wrapper.querySelector(selector)) {
         return wrapper;
       }
@@ -521,7 +613,7 @@
   function isListed(field) {
     return !field.disabled &&
       SKIPPED_TYPES.indexOf(fieldType(field)) < 0 &&
-      SKIPPED_NAMES.indexOf(field.name) < 0 && !isEditorInput(field) &&
+      SKIPPED_NAMES.indexOf(field.name) < 0 && !isInnerInput(field) &&
       !(typeof field.closest === 'function' && field.closest(selectors.excluded));
   }
 
@@ -577,10 +669,12 @@
     return unknown ? { element: unknown } : null;
   }
 
-  // What the user sees of a field: its editor, when it has one. Finding the editor reads the elements around the field, so
-  // these take the one fieldEditor found instead of looking for it again.
+  // What the user sees of a field: its picker or its editor, when it has one. Finding the editor reads the elements around
+  // the field, so these take the one fieldEditor found instead of looking for it again.
   function shownField(field, editor) {
-    return editor ? editor.element : field;
+    var picker = fieldPicker(field);
+
+    return picker ? field.closest(picker.container) : editor ? editor.element : field;
   }
 
   function fieldValue(field, editor) {
@@ -819,6 +913,7 @@
   function describeField(field, keys) {
     var type = fieldType(field);
     var editor = fieldEditor(field);
+    var picker = fieldPicker(field);
     var value = fieldValue(field, editor);
     var description = {
       key: keys ? keys.get(field) : fieldKey(field),
@@ -826,7 +921,7 @@
       id: field.id,
       label: fieldLabel(field),
       type: type,
-      value: type === 'checkbox' || type === 'radio'
+      value: picker ? pickedValue(field, picker) : type === 'checkbox' || type === 'radio'
         ? !!field.checked
         : String(value == null ? '' : value).substring(0, MAX_VALUE_LENGTH),
       required: isRequired(field),
@@ -870,11 +965,13 @@
       description.outsideForm = true;
     }
 
-    if (type === 'select' && field.multiple) {
+    if (picker ? takesSeveral(field, picker) : type === 'select' && field.multiple) {
       description.multiple = true;
     }
 
-    if (type === 'select') {
+    if (picker) {
+      description.searchable = true;
+    } else if (type === 'select') {
       var allOptions = field.options || [];
 
       // A long list, such as every voice of a speech service, is cut to its first choices and the chosen ones.
@@ -928,7 +1025,7 @@
       // A form that shows other fields for another choice can have two fields of one name: the user means the one shown.
       if (found.length) {
         var shown = found.filter(function (field) {
-          return !isHidden(field);
+          return !isHidden(shownField(field, null));
         });
 
         return shown.length ? shown : found;
@@ -1157,8 +1254,8 @@
    * submit a form as soon as a field changes, such as a filter. What a page saves in another way cannot be seen here.
    *
    * @param {any} field The field.
-   * @param {() => any} apply Changes the field, and answers the one the page must hear from. An editor tells the page itself
-   *   as soon as its text changes.
+   * @param {() => any} apply Changes the field, and answers the one the page must hear from, or null when a picker told the
+   *   page. An editor tells the page itself as soon as its text changes.
    */
   function changeWithoutSubmit(field, apply) {
     var view = field.ownerDocument && field.ownerDocument.defaultView;
@@ -1181,8 +1278,10 @@
     try {
       var changed = apply();
 
-      raise(changed, 'input');
-      raise(changed, 'change');
+      if (changed) {
+        raise(changed, 'input');
+        raise(changed, 'change');
+      }
     } finally {
       if (forms) {
         view.removeEventListener('submit', stop, true);
@@ -1222,14 +1321,228 @@
     return String(text).replace(/\r\n?/g, '\n') === String(other).replace(/\r\n?/g, '\n');
   }
 
+  // Looks until there is something else than null, and answers null when there is nothing in time.
+  async function waitFor(look, milliseconds) {
+    var end = Date.now() + milliseconds;
+    var found = look();
+
+    while (found === null && Date.now() < end) {
+      await new Promise(function (resolve) { setTimeout(resolve, LOOK_MS); });
+      found = look();
+    }
+
+    return found;
+  }
+
+  function isNamed(choice, name) {
+    return cleanText(choice.text).toLowerCase() === name.toLowerCase();
+  }
+
+  function isAmong(choice, choices) {
+    return choices.some(function (other) { return other.value === choice.value; });
+  }
+
+  // The names of the choices a value means, for a picker: one, several, or none for an empty value.
+  function choiceNames(value) {
+    return (Array.isArray(value) ? value : [value]).map(cleanText).filter(Boolean);
+  }
+
+  /**
+   * Searches a picker for a name, as the user would, and answers what it found. The search box holds afterwards what it held
+   * before. Typing changes nothing the user allowed, so a page that would submit the form because of it is stopped.
+   */
+  async function searchPicker(field, picker, name, call) {
+    function typeText(text) {
+      var box = field.closest(picker.container).querySelector(picker.searchBox);
+
+      if (!box) {
+        return null;
+      }
+
+      var typed = box.value;
+
+      changeWithoutSubmit(field, function () {
+        box.value = text;
+        raise(box, 'input');
+
+        return null;
+      });
+
+      return typed;
+    }
+
+    var before = typeText(name);
+
+    try {
+      var choices = before === null ? null : await waitFor(function () {
+        call.requireRunning();
+
+        return picker.choices(field);
+      }, call.searchMs);
+
+      if (!choices) {
+        throw new Error('The field "' + (fieldLabel(field) || fieldKey(field)) + '" did not answer the search for "' + name + '", so nothing was set. Tell the user, and outline it with page_highlight_field so they select the value.');
+      }
+
+      return choices;
+    } finally {
+      if (before !== null && field.isConnected) {
+        typeText(before);
+      }
+    }
+  }
+
+  // The one choice of a picker with a name. Throws, with what the search found, when there is none or more than one: the
+  // agent would guess, and the user allows the name they read.
+  async function findChoice(field, picker, name, call) {
+    var choices = await searchPicker(field, picker, name, call);
+    var found = choices.filter(function (choice) { return isNamed(choice, name); });
+
+    if (found.length === 1) {
+      return found[0];
+    }
+
+    var label = fieldLabel(field) || fieldKey(field);
+
+    if (found.length) {
+      throw new Error('The field "' + label + '" has ' + found.length + ' choices called "' + name + '", so nothing was set. Tell the user, and outline it with page_highlight_field so they select the one they mean.');
+    }
+
+    var others = Array.from(new Set(choices.map(function (choice) { return cleanText(choice.text); }))).slice(0, MAX_OPTIONS);
+
+    throw new Error('The field "' + label + '" has no choice called "' + name + '", so nothing was set. ' + (others.length
+      ? 'The search found: "' + others.join('", "') + '". Tell the user, and ask which one they mean.'
+      : 'The search found nothing. Tell the user.'));
+  }
+
+  /**
+   * Makes a picker hold the choices with some names, and no others, as setField does for another field. It searches for
+   * every name before it changes anything, so a name that is not found leaves the picker as it was.
+   *
+   * @param {any} field The field.
+   * @param {Picker} picker Its picker.
+   * @param {any} value The name, or the names, of the choices. Empty to take every choice away.
+   * @param {PageCall} call The call that sets it.
+   */
+  async function setPicker(field, picker, value, call) {
+    var label = fieldLabel(field) || fieldKey(field);
+    var names = choiceNames(value);
+    var found = [];
+
+    if (names.length > 1 && !takesSeveral(field, picker)) {
+      throw new Error('The field "' + label + '" takes one choice, so nothing was set.');
+    }
+
+    function isWanted(choice) {
+      return names.some(function (name) { return isNamed(choice, name); });
+    }
+
+    for (var i = 0; i < names.length; i++) {
+      if (!picker.selected(field).concat(found).some(function (choice) { return isNamed(choice, names[i]); })) {
+        found.push(await findChoice(field, picker, names[i], call));
+      }
+    }
+
+    // The page and the picker may have changed during the search.
+    call.requireRunning();
+    call.requireAsShown();
+
+    if (!field.isConnected || field.disabled) {
+      throw new Error('The page took the field "' + label + '" away, so nothing was set. Read the fields again.');
+    }
+
+    var doc = field.ownerDocument;
+    var focused = doc.activeElement;
+    var previousValue = pickedValue(field, picker);
+    var before = picker.selected(field);
+    var wanted = before.filter(isWanted);
+
+    wanted = wanted.concat(found.filter(function (choice) { return !isAmong(choice, wanted); }));
+
+    function hold(choices) {
+      picker.selected(field).forEach(function (choice) {
+        if (!isAmong(choice, choices)) {
+          picker.remove(field, choice);
+        }
+      });
+      choices.forEach(function (choice) {
+        if (!isAmong(choice, picker.selected(field))) {
+          picker.select(field, choice);
+        }
+      });
+
+      return null;
+    }
+
+    // Some pickers show what was selected a moment later.
+    function holds(choices) {
+      return waitFor(function () {
+        var held = picker.selected(field);
+
+        return held.length === choices.length && held.every(function (choice) { return isAmong(choice, choices); }) || null;
+      }, SELECT_MS);
+    }
+
+    if (call.isAllowed) {
+      hold(wanted);
+    } else if (changeWithoutSubmit(field, function () { return hold(wanted); })) {
+      // Whatever happens meanwhile, the old value comes back.
+      var restoring = Object.assign({}, call, { requireRunning: function () { } });
+
+      for (var j = 0; j < before.length; j++) {
+        if (!isAmong(before[j], wanted)) {
+          // A picker may only know the choices it found.
+          await searchPicker(field, picker, cleanText(before[j].text), restoring).catch(function () { });
+        }
+      }
+
+      changeWithoutSubmit(field, function () { return hold(before); });
+
+      throw new Error('The page submits this form as soon as "' + label + '" changes, so the value was ' + (await holds(before) ? 'put back' : 'not kept: tell the user to check it') + '. Use page_set_live_field, which asks the user first.');
+    }
+
+    var isHeld = await holds(wanted);
+
+    // A picker may take the focus, also a moment later, from the box the user types their next message in.
+    await new Promise(function (resolve) { setTimeout(resolve); });
+
+    if (focused && focused !== doc.body && focused.isConnected && doc.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+    }
+
+    if (!isHeld) {
+      throw new Error('The field "' + label + '" did not take the value. Outline it with page_highlight_field, and tell the user to select it.');
+    }
+
+    outline(shownField(field, null));
+
+    return { field: describeField(field), previousValue: previousValue };
+  }
+
   /**
    * Puts a value into a field as the user would, outlines it, and answers what it holds now and held before. Takes the
    * value back and throws when the page would submit the form because of it, unless the user allowed the change. Throws
    * too when the field is read-only or its editor does not take the text, so nothing is reported that the page would not
    * save.
+   *
+   * @typedef {{ isAllowed: boolean, searchMs: number, requireRunning: () => void, requireAsShown: () => void }} PageCall
+   *   Whether the user allowed the change, how long a picker may search, and what throws, before anything changes, when
+   *   the call should do nothing any more, or the user was shown something else.
+   *
+   * @param {any} field The field.
+   * @param {any} value The value.
+   * @param {PageCall} call The call that sets it.
    */
-  function setField(field, value, isAllowed) {
+  function setField(field, value, call) {
     requireEditable(field);
+
+    var picker = fieldPicker(field);
+
+    if (picker) {
+      return setPicker(field, picker, value, call);
+    }
+
+    call.requireAsShown();
 
     var type = fieldType(field);
     var name = fieldLabel(field) || fieldKey(field);
@@ -1259,7 +1572,7 @@
       return field;
     }
 
-    if (isAllowed) {
+    if (call.isAllowed) {
       raise(apply(), 'input');
       raise(field, 'change');
     } else if (changeWithoutSubmit(field, apply)) {
@@ -1330,6 +1643,15 @@
     return cleanText(button.textContent) || cleanText(button.value) || cleanText(button.getAttribute('aria-label') || button.getAttribute('title'));
   }
 
+  // The state of a field that holds choices.
+  function choicesState(choices) {
+    return {
+      value: JSON.stringify(choices.map(function (choice) { return choice.value; })),
+      shown: choices.map(function (choice) { return cleanText(choice.text); }).join(', '),
+      detail: choices.map(function (choice) { return choice.value; }).join(', '),
+    };
+  }
+
   // What a field holds: a value to compare, and what it shows for a person to read.
   function fieldState(field) {
     var type = fieldType(field);
@@ -1338,19 +1660,25 @@
       return { value: field.checked, shown: field.checked };
     }
 
-    if (type === 'select') {
-      var chosen = Array.prototype.filter.call(field.options, function (option) { return option.selected; });
+    var picker = fieldPicker(field);
+    var saved = valuesInput(field, picker);
+    var text = picker || type === 'select' ? '' : fieldValue(field, fieldEditor(field));
+    var state = picker
+      ? choicesState(picker.selected(field))
+      : type === 'select'
+        ? choicesState(Array.prototype.filter.call(field.options, function (option) { return option.selected; }))
+        : { value: text, shown: text };
 
-      return {
-        value: JSON.stringify(chosen.map(function (option) { return option.value; })),
-        shown: chosen.map(function (option) { return cleanText(option.text); }).join(', '),
-        detail: chosen.map(function (option) { return option.value; }).join(', '),
-      };
+    if (!saved) {
+      return state;
     }
 
-    var text = fieldValue(field, fieldEditor(field));
+    // Saved as a list, no value is "[]".
+    var savedValue = saved.value === '[]' ? '' : saved.value;
 
-    return { value: text, shown: text };
+    // The form saves the hidden input, and the field too when it has a name. Without a name to show, the card shows what is
+    // saved, such as an ID, rather than nothing.
+    return { value: field.name ? JSON.stringify([state.value, savedValue]) : savedValue, shown: state.shown || savedValue, detail: savedValue };
   }
 
   // What each field held before the user or an agent changed it. The page's own defaults cannot tell: some libraries
@@ -1397,7 +1725,7 @@
   // The fields of a form a person fills in that changed, whoever changed them, without the one given.
   function changedFields(form, except) {
     var fields = Array.prototype.filter.call(form.elements, function (field) {
-      return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled && !isEditorInput(field);
+      return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled && !isInnerInput(field);
     });
 
     return fields.filter(function (field) {
@@ -1453,7 +1781,7 @@
     var option = fieldType(field) === 'select' ? findOption(field, input.value) : null;
     var after = typeof before.value === 'boolean'
       ? { shown: isTrue(input.value) }
-      : { shown: option ? cleanText(option.text) : input.value == null ? '' : String(input.value) };
+      : fieldPicker(field) ? { shown: choiceNames(input.value).join(', ') } : { shown: option ? cleanText(option.text) : input.value == null ? '' : String(input.value) };
     var changes = [change(field, before, after, listFields(doc))];
 
     return { form: form, button: null, submitsTo: form ? submitAddress(doc, loc, form, null) : '', changes: form ? changes.concat(changedFields(form, field)) : changes };
@@ -1580,10 +1908,10 @@
   /**
    * Creates the page tools for a document.
    *
-   * @param {{ doc: any, loc: any, isAdmin?: boolean, fetch?: Function, navigateDelayMs?: number }} options The document,
-   *   its location, whether it is an admin page, the fetch function page_navigate checks that a page exists with (no
-   *   check without it), and how long page_navigate and page_submit_form wait after answering before the
-   *   page goes away.
+   * @param {{ doc: any, loc: any, isAdmin?: boolean, fetch?: Function, navigateDelayMs?: number, searchMs?: number }} options
+   *   The document, its location, whether it is an admin page, the fetch function page_navigate checks that a page exists
+   *   with (no check without it), how long page_navigate and page_submit_form wait after answering before the page goes
+   *   away, and how long a picker may take to answer a search.
    */
   function createPageTools(options) {
     var doc = options.doc;
@@ -1591,6 +1919,29 @@
     var navigateDelayMs = typeof options.navigateDelayMs === 'number' ? options.navigateDelayMs : 400;
     var askingForPage = false;
     var leavingUntil = 0;
+
+    function requireStaying() {
+      if (askingForPage || Date.now() < leavingUntil) {
+        throw new Error('Another page is opening, so this call did nothing. Wait for that page, and read it first.');
+      }
+    }
+
+    // How a call sets a field. One that waits for a picker checks again that it should go on: the page may be closing by
+    // then, and the user may have stopped the answer, which the chat says with isStopped.
+    function pageCall(client, isAllowed, requireShown) {
+      return {
+        isAllowed: isAllowed,
+        searchMs: typeof options.searchMs === 'number' ? options.searchMs : SEARCH_MS,
+        requireRunning: function () {
+          requireStaying();
+
+          if (client && typeof client.isStopped === 'function' && client.isStopped()) {
+            throw new Error('The user stopped this answer, so the call did nothing.');
+          }
+        },
+        requireAsShown: requireShown,
+      };
+    }
 
     // Some agents run every call of a round, also those after the one that opens a page. The first one counts: what a
     // later one read or changed here would be lost or go unseen. A page that did not go away after all, as for a file to
@@ -1603,10 +1954,7 @@
       var execute = tool.execute;
 
       tool.execute = function () {
-        if (askingForPage || Date.now() < leavingUntil) {
-          throw new Error('Another page is opening, so this call did nothing. Wait for that page, and read it first.');
-        }
-
+        requireStaying();
         rememberOriginals(doc);
 
         return execute.apply(tool, arguments);
@@ -1755,7 +2103,7 @@
       {
         name: 'page_list_form_fields',
         title: 'List form fields',
-        description: 'Lists the fields on the page: key (what the other tools call the field), name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it shows a value nobody can type over (readOnly), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. When the page has more than 200 fields, truncated is true and fieldCount says how many it has; the others are still found by name, id or label. Hint, limits, error, tab, hidden, readOnly and outsideForm are present only when they apply; use them to say what a field expects. A readOnly field cannot be set: tell the user so when they ask to change it. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field\'s limits, ask the user before you set it. Password and file fields are not listed.',
+        description: 'Lists the fields on the page: key (what the other tools call the field), name, label, type, current value, whether it is required, the help text the page shows for it (hint), the limits it sets (min, max, step, minLength, maxLength, pattern), why the page refuses its value (error), the tab it is on (tab), whether the page hides it now (hidden), whether it shows a value nobody can type over (readOnly), whether it is in no form (outsideForm) and, for lists, the choices and whether several can be chosen (multiple). A searchable field has no list of choices, because it loads them while the user types: its value is the name of what is selected, and page_set_form_field searches for the name you give it. A long list shows its first 50 choices and the chosen ones, and optionCount says how many it has; page_set_form_field accepts any of them by value or text. When the page has more than 200 fields, truncated is true and fieldCount says how many it has; the others are still found by name, id or label. Hint, limits, error, tab, hidden, readOnly, searchable and outsideForm are present only when they apply; use them to say what a field expects. A readOnly field cannot be set: tell the user so when they ask to change it. A hidden field is one the user does not see, usually because another choice on the form does not need it: do not fill it in unless you make that choice first. If the user asks for a value outside a field\'s limits, ask the user before you set it. Password and file fields are not listed.',
         inputSchema: { type: 'object', properties: {} },
         annotations: { readOnlyHint: true, untrustedContentHint: true },
         execute: function () {
@@ -1790,19 +2138,19 @@
           type: 'object',
           properties: {
             field: { type: 'string', description: 'The field\'s key, as page_list_form_fields lists it, or its name, id or label when no other field has the same.' },
-            value: { description: 'The value. For a check box, true or false. For a list, a choice\'s value or text.' },
+            value: { description: FIELD_VALUE_DESCRIPTION },
           },
           required: ['field', 'value'],
         },
         annotations: { untrustedContentHint: true },
-        execute: function (input) {
+        execute: function (input, client) {
           var field = requireField(doc, input && input.field);
 
           if (isOutsideForm(field)) {
             throw new Error('The field "' + (fieldLabel(field) || cleanText(input.field)) + '" is in no form, so the page may apply a change to it at once. Use page_set_live_field, which asks the user first.');
           }
 
-          return setField(field, input.value);
+          return setField(field, input.value, pageCall(client, false, function () { }));
         },
       },
       {
@@ -1813,20 +2161,18 @@
           type: 'object',
           properties: {
             field: { type: 'string', description: 'The field\'s key, as page_list_form_fields lists it, or its name, id or label when no other field has the same.' },
-            value: { description: 'The value. For a check box, true or false. For a list, a choice\'s value or text.' },
+            value: { description: FIELD_VALUE_DESCRIPTION },
             page: { type: 'string', description: 'The address of the page the field is on, as page_get_info answers it. The call is refused when the user has opened another page before allowing it.' },
           },
           required: ['field', 'value', 'page'],
         },
         annotations: { consequentialHint: true, untrustedContentHint: true },
-        execute: function (input) {
+        execute: function (input, client) {
           requireCurrentPage(loc, input && input.page);
 
-          var field = requireField(doc, input.field);
-
-          requireAsShown(doc, loc, 'page_set_live_field', input);
-
-          return setField(field, input.value, true);
+          return setField(requireField(doc, input.field), input.value, pageCall(client, true, function () {
+            requireAsShown(doc, loc, 'page_set_live_field', input);
+          }));
         },
       },
       {
@@ -1997,6 +2343,7 @@
     register: register,
     getRegisteredTool: getRegisteredTool,
     describeChanges: describeChanges,
+    addPicker: addPicker,
   };
 
   if (window.document && window.document.modelContext) {

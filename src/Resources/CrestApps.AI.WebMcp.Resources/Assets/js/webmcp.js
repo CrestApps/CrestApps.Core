@@ -208,9 +208,10 @@
    *
    * @param {any} tool The tool as it was registered, with its execute callback.
    * @param {any} input The tool's input.
+   * @param {() => boolean} isStopped Whether the user stopped the answer that makes the call, for a tool that waits.
    */
-  async function runOwnTool(tool, input) {
-    var value = await tool.execute(JSON.parse(JSON.stringify(input)), { signal: new AbortController().signal });
+  async function runOwnTool(tool, input, isStopped) {
+    var value = await tool.execute(JSON.parse(JSON.stringify(input)), { signal: new AbortController().signal, isStopped: isStopped });
 
     if (typeof value === 'string') {
       return value;
@@ -282,7 +283,7 @@
       var ownTool = options && typeof options.findOwnTool === 'function' ? options.findOwnTool(tool) : null;
 
       if (ownTool && typeof ownTool.execute === 'function') {
-        return { text: await runOwnTool(ownTool, input), isError: false };
+        return { text: await runOwnTool(ownTool, input, isStopped), isError: false };
       }
 
       var serialized = await modelContext.executeTool(tool, input);
