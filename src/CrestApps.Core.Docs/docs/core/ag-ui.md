@@ -192,8 +192,13 @@ services.AddCoreAITool<DeleteArticleTool>(DeleteArticleTool.TheName)
     .RequirePermission(new ManageArticlesRequirement())
     .WithApprovalSummary(async (arguments, cancellationToken) =>
     {
+        if (!arguments.TryGetValue("articleId", out var articleId))
+        {
+            return null;
+        }
+
         var articles = arguments.Services.GetRequiredService<IArticleService>();
-        var article = await articles.FindVisibleToCallerAsync(arguments["articleId"]?.ToString(), cancellationToken);
+        var article = await articles.FindVisibleToCallerAsync(articleId?.ToString(), cancellationToken);
 
         return article is null
             ? null
@@ -205,6 +210,7 @@ services.AddCoreAITool<DeleteArticleTool>(DeleteArticleTool.TheName)
 - **What it must check.** Write the sentence from your data, not from text the model sent. When the access rule does not look at the record, the function must check that the user may see it, as the tool does before it acts on it, and return `null` when they may not: the user reads what it returns.
 - **When there is no sentence.** A tool without a function, and a function that returns nothing or throws, keep the card with the arguments alone. An exception is logged, and the person is still asked.
 - **How it is shown.** As text, never as HTML or Markdown, on one line, cut at 500 characters (`ToolApprovalRequests.MaxSummaryLength`). The function can return text in the user's language, with an `IStringLocalizer` from `arguments.Services`. The model never reads the sentence.
+- **Titles in the sentence.** Put a record's title in quotation marks, and shorten a long one before you put it in the sentence. The cut is made at the end, so a long title, which another user may have written, can push off the words after it, such as "and all its child pages".
 - **Where it is kept.** The interrupt has it as `approvalSummary` in its `metadata`, and `ChatTurnToolCall.ApprovalSummary` keeps it with the message, so it shows after a reload too. It works in the same way for a call an [agent](#tools-inside-an-agent) makes.
 
 The function does not make a tool require an approval; the tool's kind or `.RequireApproval()` does.
