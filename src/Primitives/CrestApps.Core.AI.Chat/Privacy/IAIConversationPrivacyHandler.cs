@@ -5,6 +5,7 @@ namespace CrestApps.Core.AI.Chat.Privacy;
 /// <summary>
 /// Takes part in applying a profile's storage mode to a conversation, and in deleting one, for data a host or feature
 /// keeps about a conversation outside the chat session and its prompts, such as evaluations or analytics records.
+/// A conversation the user continues gets the mode again, so the data can be redacted or cleared already.
 /// </summary>
 public interface IAIConversationPrivacyHandler
 {

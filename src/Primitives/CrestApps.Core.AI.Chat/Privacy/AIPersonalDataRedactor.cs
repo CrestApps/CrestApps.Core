@@ -45,6 +45,17 @@ public static partial class AIPersonalDataRedactor
     /// </summary>
     public const string BirthDatePlaceholder = "[DATE OF BIRTH]";
 
+    private static readonly string[] _placeholders =
+    [
+        EmailPlaceholder,
+        PhonePlaceholder,
+        CardPlaceholder,
+        IdPlaceholder,
+        NamePlaceholder,
+        AddressPlaceholder,
+        BirthDatePlaceholder,
+    ];
+
     /// <summary>
     /// Replaces the personal details in a text.
     /// </summary>
@@ -358,6 +369,17 @@ public static partial class AIPersonalDataRedactor
             "phone" => PhonePlaceholder,
             _ => IdPlaceholder,
         };
+    }
+
+    /// <summary>
+    /// Gets whether a text is one of the placeholders, with or without its brackets. A text that was redacted before holds
+    /// them, and they are not details of their own.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <returns><see langword="true"/> when the text is a placeholder.</returns>
+    internal static bool IsPlaceholder(string text)
+    {
+        return _placeholders.Contains($"[{text?.Trim().Trim('[', ']')}]", StringComparer.Ordinal);
     }
 
     // A detail the model labeled an identity number can still be an address, written or dictated.
