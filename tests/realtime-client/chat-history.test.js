@@ -748,7 +748,7 @@ test('the end of the conversation stays in view when the messages get less room,
         constructor(callback) { resize = callback; }
         observe(element) { assert.strictEqual(element, chat.container); }
     };
-    chat.app.keepEndInViewOnResize();
+    chat.window.CoreAIChatSurface.keepEndInView(chat.container);
 
     chat.container.scrollTop = 600;
     height = 250;

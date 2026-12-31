@@ -31,6 +31,7 @@
 }
 
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/default.min.css" />
+<link rel="stylesheet" href="~/_content/CrestApps.AI.Resources/styles/ai-chat.css" asp-append-version="true" />
 <link rel="stylesheet" href="~/_content/CrestApps.AI.Resources/styles/chat-image-carousel.css" asp-append-version="true" />
 
 <style>
@@ -40,6 +41,7 @@
         flex: 1;
         min-height: 0;
     }
+    .chat-card { min-height: 0; }
     .ai-chat-messages { padding: 1rem; }
     .ai-chat-messages .ai-chat-message-item { position: relative; padding: 0.5rem 0; }
     .ai-chat-messages .ai-chat-message-item p:last-child { margin-bottom: 0; }
@@ -115,7 +117,7 @@
 </div>
 
 <div class="test-page-wrapper" data-coreai-chat-config="@chatConfigJson">
-    <div class="border rounded flex-grow-1 d-flex flex-column">
+    <div class="border rounded flex-grow-1 d-flex flex-column chat-card">
         <div id="test-container" class="flex-grow-1 overflow-auto">
             <div id="test-placeholder">
                 <div class="p-3 text-muted text-center">
@@ -125,9 +127,9 @@
             <div id="test-app"></div>
         </div>
         <div class="border-top p-3">
-            <div class="d-flex gap-2">
+            <div class="d-flex align-items-end gap-2">
                 <textarea id="test-input"
-                          class="form-control"
+                          class="form-control ai-chat-input"
                           rows="1"
                           placeholder="Type a message..."
                           data-profile-id="@Model.ItemId"></textarea>

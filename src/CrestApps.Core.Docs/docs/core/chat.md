@@ -1137,7 +1137,7 @@ The MVC and Blazor sample hosts expose this as **Settings > Admin widget > Displ
 
 ### Message box size
 
-The message box starts at one line and grows with the message, whether it is typed, pasted or dictated. It stops at `12rem` or 30% of the height of the window, whichever is less, and scrolls from there. It is one line again once the message is sent. A user at the end of the conversation keeps seeing the end while the box grows.
+The message box starts at one line and grows with the message, whether it is typed, pasted or dictated. It stops at `12rem` or 30% of the height of the window, whichever is less, and scrolls from there. It is one line again once the message is sent. A user at the end of the conversation keeps seeing the end while the box grows; a page with a script of its own gets this from `CoreAIChatSurface.keepEndInView(container)` in `chat-markers.js`.
 
 The widget does this for a `<textarea>` inside `.ai-chat-widget-input`. On a page of your own, give the `<textarea>` the class `ai-chat-input` and load `ai-chat.css`:
 

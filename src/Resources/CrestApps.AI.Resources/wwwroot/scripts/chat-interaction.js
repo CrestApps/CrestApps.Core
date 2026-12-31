@@ -1543,6 +1543,7 @@
 							const atBottom = this.chatContainer.scrollHeight - this.chatContainer.clientHeight - this.chatContainer.scrollTop <= 30;
 							this.autoScroll = atBottom;
 						});
+						window.CoreAIChatSurface.keepEndInView(this.chatContainer);
 						this.inputElement.addEventListener("keydown", (event) => {
 							if (event.key !== "Enter" || event.shiftKey || this.isAnswering() && !this.messageQueue) return;
 							event.preventDefault();

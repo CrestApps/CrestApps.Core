@@ -3247,16 +3247,6 @@
 							this.chatContainer.scrollTop = this.chatContainer.scrollHeight - this.chatContainer.clientHeight;
 						}, 50);
 					},
-					keepEndInViewOnResize() {
-						if (!window.ResizeObserver) return;
-						const container = this.chatContainer;
-						let height = container.clientHeight;
-						new ResizeObserver(() => {
-							const wasAtEnd = container.scrollHeight - height - container.scrollTop <= 30;
-							height = container.clientHeight;
-							if (wasAtEnd) container.scrollTop = container.scrollHeight;
-						}).observe(container);
-					},
 					handleUserInput(event) {
 						this.prompt = event.target.value;
 					},
@@ -3398,7 +3388,7 @@
 							const atBottom = this.chatContainer.scrollHeight - this.chatContainer.clientHeight - this.chatContainer.scrollTop <= 30;
 							this.autoScroll = atBottom;
 						});
-						this.keepEndInViewOnResize();
+						window.CoreAIChatSurface.keepEndInView(this.chatContainer);
 						this.inputElement.addEventListener("keydown", (event) => {
 							if (this.stream != null && !this.messageQueue) return;
 							if (event.key === "Enter" && !event.shiftKey) {

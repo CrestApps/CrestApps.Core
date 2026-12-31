@@ -484,7 +484,17 @@
 		function queryPageElement(selector, scope) {
 			return queryPageElements(selector, scope)[0] || null;
 		}
+		function keepEndInView(container) {
+			if (!window.ResizeObserver) return;
+			let height = container.clientHeight;
+			new ResizeObserver(function() {
+				const wasAtEnd = container.scrollHeight - height - container.scrollTop <= 30;
+				height = container.clientHeight;
+				if (wasAtEnd) container.scrollTop = container.scrollHeight;
+			}).observe(container);
+		}
 		return {
+			keepEndInView,
 			registerRoot,
 			isInsideRenderedMessage,
 			queryPageElements,

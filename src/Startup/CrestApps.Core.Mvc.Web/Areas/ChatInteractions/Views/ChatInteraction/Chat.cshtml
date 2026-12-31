@@ -764,10 +764,10 @@
 
         <!-- Input area -->
         <div class="border-top p-3 bg-white">
-            <div class="d-flex gap-2">
+            <div class="d-flex align-items-end gap-2">
                 <textarea id="chat-input"
                           data-webmcp-ignore
-                          class="form-control"
+                          class="form-control ai-chat-input"
                           rows="1"
                           placeholder="Type a message..."
                           data-item-id="@Model.ItemId"></textarea>
@@ -776,7 +776,7 @@
                    gear on the far right of the row. *@
                 <button type="button"
                         id="send-btn"
-                        class="btn btn-primary"
+                        class="btn btn-primary text-nowrap"
                         data-start-html="<i class='fa-solid fa-paper-plane'></i> Send"
                         data-stop-html="<i class='fa-solid fa-stop'></i> Stop">
                     <i class="fa-solid fa-paper-plane"></i> Send
@@ -3341,11 +3341,7 @@
                 }
             });
 
-            // Auto-resize textarea
-            inputEl.addEventListener('input', function () {
-                this.style.height = 'auto';
-                this.style.height = Math.min(this.scrollHeight, 120) + 'px';
-            });
+            window.CoreAIChatSurface.keepEndInView(document.getElementById('chat-container'));
 
             // --- Clear History ---
             document.getElementById('clear-history-btn').addEventListener('click', function () {
