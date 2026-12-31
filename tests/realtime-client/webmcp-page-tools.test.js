@@ -2661,6 +2661,11 @@ describe('describeChanges: a list that keeps its value in a hidden input', () =>
             doc.getElementById('s').disabled = true;
             doc.getElementById('Ids').value = '9';
         }), change);
+        assert.deepStrictEqual(await changesOf(picker, (doc) => {
+            doc.getElementById('s').disabled = true;
+            doc.getElementById('Ids').value = '9';
+            doc.getElementById('Ids').disabled = true;
+        }), [], 'the form saves neither');
         assert.deepStrictEqual(await changesOf(picker.replace('<select', '<input type="checkbox" aria-label="All"><select'), (doc) => { doc.getElementById('Ids').value = '9'; }), change);
     });
 

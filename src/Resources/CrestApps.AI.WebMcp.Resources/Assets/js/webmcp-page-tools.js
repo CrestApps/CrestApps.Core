@@ -1842,9 +1842,11 @@
   // The fields of a form a person fills in that changed, whoever changed them, without the one given.
   function changedFields(form, except) {
     var fields = Array.prototype.filter.call(form.elements, function (field) {
-      // A form does not save a disabled field, but it does save the hidden input of a disabled list.
+      var saved = field.disabled ? valuesInput(field, fieldPicker(field)) : field;
+
+      // A form does not save a disabled field, but it does save the hidden input of a disabled list, unless that is disabled too.
       return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !isInnerInput(field) &&
-        (!field.disabled || valuesInput(field, fieldPicker(field)));
+        !!saved && !saved.disabled;
     });
 
     return fields.filter(function (field) {
