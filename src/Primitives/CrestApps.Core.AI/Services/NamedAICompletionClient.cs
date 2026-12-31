@@ -421,7 +421,11 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
 
         if (_defaultOptions.EnableDistributedCaching && context.UseCaching && CanCacheResponse(chatOptions))
         {
-            builder.Use(innerClient => new DeploymentResponseCachingChatClient(innerClient, _distributedCache, deployment));
+            builder.Use(innerClient => new DeploymentResponseCachingChatClient(
+                innerClient,
+                _distributedCache,
+                deployment,
+                _defaultOptions.DistributedCacheExpiration));
         }
 
         // Added last, so it sits innermost: under the function-invoking client, each provider round trip gets

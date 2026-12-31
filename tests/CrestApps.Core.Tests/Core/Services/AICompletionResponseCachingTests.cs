@@ -11,6 +11,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -18,13 +19,24 @@ using Moq;
 namespace CrestApps.Core.Tests.Core.Services;
 
 /// <summary>
-/// Covers what the response cache of <see cref="NamedAICompletionClient"/> keys an answer by. Every test runs the real
-/// completion client over a real in-memory distributed cache; only the provider is faked.
+/// Covers what the response cache of <see cref="NamedAICompletionClient"/> keys an answer by and how long it keeps it.
+/// Every test runs the real completion client over a real in-memory distributed cache; only the provider and the cache's
+/// clock are faked.
 /// </summary>
 public sealed class AICompletionResponseCachingTests
 {
-    private readonly MemoryDistributedCache _cache = new(Options.Create(new MemoryDistributedCacheOptions()));
+    private readonly TestClock _clock = new();
+    private readonly MemoryDistributedCache _cache;
     private readonly CountingChatClient _provider = new();
+    private readonly DefaultAIOptions _options = new();
+
+    public AICompletionResponseCachingTests()
+    {
+        _cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions
+        {
+            Clock = _clock,
+        }));
+    }
 
     [Theory]
     [InlineData(true)]
@@ -191,6 +203,39 @@ public sealed class AICompletionResponseCachingTests
         Assert.Equal("answer 2", second);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CachedAnswer_ExpiresAnHourAfterItWasGiven_AlsoWhenItIsUsed(bool streaming)
+    {
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+
+        _clock.UtcNow += TimeSpan.FromMinutes(59);
+        var beforeExpiration = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+
+        // Only two minutes after its last use, which a sliding expiration would still answer from the cache.
+        _clock.UtcNow += TimeSpan.FromMinutes(2);
+        var afterExpiration = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 1", beforeExpiration);
+        Assert.Equal("answer 2", afterExpiration);
+    }
+
+    [Fact]
+    public async Task CachedAnswer_ExpiresAfterTheConfiguredTime()
+    {
+        _options.DistributedCacheExpiration = TimeSpan.FromMinutes(5);
+
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"));
+
+        _clock.UtcNow += TimeSpan.FromMinutes(6);
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"));
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
     private static AIDeployment CreateDeployment()
     {
         return new AIDeployment
@@ -262,7 +307,7 @@ public sealed class AICompletionResponseCachingTests
             _cache,
             services,
             handlers,
-            new DefaultAIOptions(),
+            _options,
             Mock.Of<ITemplateService>(),
             deploymentManager.Object);
 
@@ -326,6 +371,11 @@ public sealed class AICompletionResponseCachingTests
         public void Dispose()
         {
         }
+    }
+
+    private sealed class TestClock : ISystemClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
     private sealed class ConfigureOptionsHandler : IAICompletionServiceHandler

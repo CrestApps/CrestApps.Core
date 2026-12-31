@@ -100,9 +100,19 @@ These requests are never cached:
   not support [tool calling](./ai-model-capabilities.md#features)
 - a request with a `ChatOptions.RawRepresentationFactory`, because the cache cannot compare what the factory adds
 
-Cached answers have no expiration of their own. They stay until the cache evicts them. A stored deployment that is edited
-starts without its old answers, but editing the connection it uses does not clear them. Turn caching off for a profile
-whose answers must vary or stay current, or for the whole host with `DefaultAIOptions.EnableDistributedCaching`.
+A cached answer expires one hour after the model gave it, however often it is used. Change that for the whole host with
+`DefaultAIOptions.DistributedCacheExpiration`; a value that is not positive falls back to one hour:
+
+```csharp
+builder.Services.Configure<DefaultAIOptions>(options =>
+{
+    options.DistributedCacheExpiration = TimeSpan.FromMinutes(10);
+});
+```
+
+A stored deployment that is edited starts without its old answers. Editing the connection it uses does not clear them, so
+they are used until they expire. Turn caching off for a profile whose answers must vary or stay current, or for the whole
+host with `DefaultAIOptions.EnableDistributedCaching`.
 
 ### 4. Orchestration and tool usage
 
