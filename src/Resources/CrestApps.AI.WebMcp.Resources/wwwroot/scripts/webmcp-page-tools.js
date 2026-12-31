@@ -22,7 +22,7 @@
 		var PAGE_CHECK_MS = 5e3;
 		var SEARCH_MS = 1e4;
 		var CALL_MS = 4e4;
-		var SELECT_MS = 1e3;
+		var SELECT_MS = 5e3;
 		var LOOK_MS = 50;
 		var HIGHLIGHT_ATTRIBUTE = "data-webmcp-highlight";
 		var ownOutlines = /* @__PURE__ */ new WeakMap();
@@ -121,6 +121,8 @@
 		*/
 		/** @type {Picker[]} */
 		var pickers = [];
+		/** @type {{ hasTried: boolean }[]} */
+		var submitStops = [];
 		var lastPick = Promise.resolve();
 		var registeredTools = /* @__PURE__ */ new WeakMap();
 		var BLOCK_TAGS = [
@@ -402,7 +404,9 @@
 			if (picker && picker.valuesInput) return picker.valuesInput(field);
 			var holder = typeof field.closest === "function" ? field.closest(selectors.valuesHolder) : null;
 			var input = holder ? field.ownerDocument.getElementById(holder.getAttribute("data-values-input")) : null;
-			return input && input.type === "hidden" && input.form === field.form && (holder === field || seenFields(holder)[0] === field) ? input : null;
+			return input && input.type === "hidden" && input.form === field.form && (holder === field || seenFields(holder).find(function(seen) {
+				return !seen.matches(selectors.check);
+			}) === field) ? input : null;
 		}
 		function seenFields(element) {
 			return Array.prototype.filter.call(element.querySelectorAll(selectors.fields), function(field) {
@@ -461,7 +465,10 @@
 			if (isReadOnly(field)) throw refusal("readOnly", "The field \"" + (fieldLabel(field) || fieldKey(field)) + "\" is read-only, so nothing was set: the page does not let the user type in it either. Tell the user, or outline it with page_highlight_field when the page has another way to change it, such as a date to pick.");
 		}
 		function isListed(field) {
-			return !field.disabled && SKIPPED_TYPES.indexOf(fieldType(field)) < 0 && SKIPPED_NAMES.indexOf(field.name) < 0 && !isInnerInput(field) && !(typeof field.closest === "function" && field.closest(selectors.excluded));
+			return !field.disabled && isReadable(field);
+		}
+		function isReadable(field) {
+			return SKIPPED_TYPES.indexOf(fieldType(field)) < 0 && SKIPPED_NAMES.indexOf(field.name) < 0 && !isInnerInput(field) && !(typeof field.closest === "function" && field.closest(selectors.excluded));
 		}
 		/**
 		* The editor a page shows in place of a text box, such as a Markdown or rich text editor. The user sees the editor, and it
@@ -884,30 +891,50 @@
 		}
 		/**
 		* Keeps the page from submitting any form until release(), and says whether it tried to. Some pages submit a form as soon
-		* as a field changes, such as a filter. What a page saves in another way cannot be seen here.
+		* as a field changes, such as a filter. What a page saves in another way cannot be seen here. The user can still submit one
+		* with a click, also with Enter, which clicks the form's button.
 		*/
 		function stopSubmits(doc) {
 			var view = doc && doc.defaultView;
 			var forms = view && view.HTMLFormElement && view.HTMLFormElement.prototype;
 			var submit = forms && forms.submit;
-			var hasTried = false;
-			function stop(event) {
-				hasTried = true;
-				event.preventDefault();
-				event.stopImmediatePropagation();
+			var own = { hasTried: false };
+			var isUserClicking = false;
+			function noticeClick(event) {
+				if (event.isTrusted) {
+					isUserClicking = true;
+					setTimeout(function() {
+						isUserClicking = false;
+					});
+				}
 			}
+			function noticeTry() {
+				submitStops[submitStops.length - 1].hasTried = true;
+			}
+			function stop(event) {
+				if (!isUserClicking) {
+					noticeTry();
+					event.preventDefault();
+					event.stopImmediatePropagation();
+				}
+			}
+			submitStops.push(own);
 			if (forms) {
+				view.addEventListener("click", noticeClick, true);
 				view.addEventListener("submit", stop, true);
 				forms.submit = function() {
-					hasTried = true;
+					if (isUserClicking) submit.call(this);
+					else noticeTry();
 				};
 			}
 			return {
 				hasTried: function() {
-					return hasTried;
+					return own.hasTried;
 				},
 				release: function() {
+					submitStops.splice(submitStops.indexOf(own), 1);
 					if (forms) {
+						view.removeEventListener("click", noticeClick, true);
 						view.removeEventListener("submit", stop, true);
 						forms.submit = submit;
 					}
@@ -1233,6 +1260,9 @@
 				}).join(", ")
 			};
 		}
+		function isSavedAs(saved, values) {
+			return saved.replace(/[[\]"\s]/g, "") === values.replace(/[[\]"\s]/g, "");
+		}
 		function fieldState(field) {
 			var type = fieldType(field);
 			if (type === "checkbox" || type === "radio") return {
@@ -1250,9 +1280,10 @@
 			};
 			if (!saved) return state;
 			var savedValue = saved.value === "[]" ? "" : saved.value;
+			var shown = !picker && type === "select" && !isSavedAs(savedValue, state.detail) ? "" : state.shown;
 			return {
 				value: field.name ? JSON.stringify([state.value, savedValue]) : savedValue,
-				shown: state.shown || savedValue,
+				shown: shown || savedValue,
 				detail: savedValue
 			};
 		}
@@ -1280,7 +1311,7 @@
 			return context ? context + ": " + label : isShared && field.name && field.name !== label ? label + " (" + field.name + ")" : label;
 		}
 		function change(field, before, after, others) {
-			var isSecret = !isListed(field);
+			var isSecret = !isReadable(field);
 			function show(state, other) {
 				return isSecret ? state.shown && "•••" : state.shown === other.shown && state.detail ? state.shown + " (" + state.detail + ")" : state.shown;
 			}
@@ -1292,7 +1323,7 @@
 		}
 		function changedFields(form, except) {
 			var fields = Array.prototype.filter.call(form.elements, function(field) {
-				return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled && !isInnerInput(field);
+				return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !isInnerInput(field) && (!field.disabled || valuesInput(field, fieldPicker(field)));
 			});
 			return fields.filter(function(field) {
 				return field !== except && originals.has(field) && originals.get(field).value !== fieldState(field).value;

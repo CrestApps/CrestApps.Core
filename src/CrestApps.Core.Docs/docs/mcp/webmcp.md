@@ -228,7 +228,7 @@ window.CrestAppsWebMcpPageTools.addPicker({
 | `searchBox` | A selector of the box the user types in, inside the container. It is no longer listed as a field of its own. |
 | `choices(field)` | What the picker found for the text in its search box, as `{ value, text }` objects: the value the form saves and the name the user reads. It answers `null` while the picker still searches, so the tools never take the choices of an earlier search. |
 | `selected(field)` | What is selected now, as `{ value, text }` objects. |
-| `select(field, choice)` | Selects a choice, as the user would. The tools search for every name first, so the picker may show another search by then. |
+| `select(field, choice)` | Selects a choice, as the user would. The tools search for every name first, so the picker may show another search by then. `selected` has to answer the choice within 5 seconds, else the tools take it for refused. |
 | `remove(field, choice)` | Takes a selected choice away, as the user would. |
 | `isMultiple(field)` | Optional. Whether several choices can be selected. One by default. |
 | `valuesInput(field)` | Optional. The hidden input the form saves. By default the one [`data-values-input`](#a-value-in-a-hidden-input) names. |
@@ -249,7 +249,7 @@ When a list keeps its value in a hidden input, name that input by its `id` in `d
 </div>
 ```
 
-The approval card then shows the change of that input under the label of the list, whoever made it: `Category: (empty) → Refunds`. It shows the names the list or its picker has. For a picker the tools were not taught, it shows the value the form saves, such as an ID. The input has to be in the same form as the list.
+The approval card then shows the change of that input under the label of the list, whoever made it: `Category: (empty) → Refunds`. It shows the names the picker has, or the list when its selected choices are the ones saved. Else, as for most pickers the tools were not taught, it shows the value the form saves, such as an ID. The input has to be in the same form as the list.
 
 ### What a field expects
 

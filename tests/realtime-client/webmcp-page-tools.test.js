@@ -2436,6 +2436,26 @@ describe('a picker, whose choices load while the user types', () => {
         assert.deepStrictEqual([input.value, submitted, doc.activeElement.id], ['1,2,3', [], 'chat']);
     });
 
+    it('is not blamed when another field submits the form meanwhile', async () => {
+        const { doc, list, input } = pickerPage({ later: 80, before: '<select name="Status" aria-label="Status"><option>Draft</option><option>Live</option></select>' });
+
+        doc.querySelector('[name="Status"]').addEventListener('change', (event) => event.target.form.requestSubmit());
+
+        const call = run(list.page_set_form_field, { field: 'Category', value: 'Refunds' });
+
+        while (!doc.querySelector('.test-search').value) {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+
+        while (doc.querySelector('.test-search').value) {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+
+        await assert.rejects(run(list.page_set_form_field, { field: 'Status', value: 'Live' }), /submits this form as soon as "Status" changes/);
+        await call;
+        assert.deepStrictEqual([input.value, doc.querySelector('[name="Status"]').value], ['2', 'Draft']);
+    });
+
     it('holds what it had when it refuses the choice, and the agent is told when that is lost too', async () => {
         const kept = pickerPage({ value: '3', takes: (choice) => choice.value !== '2' });
 
@@ -2613,6 +2633,23 @@ describe('describeChanges: a list that keeps its value in a hidden input', () =>
                 doc.getElementById('Tags').value = after;
             }), [{ label: 'Tags', before: 'News', after: 'News, Tips' }]);
         }
+    });
+
+    it('shows the saved value, not the choice a browser selects by itself in what a search found', async () => {
+        assert.deepStrictEqual(await changesOf(picker, (doc) => {
+            doc.getElementById('s').innerHTML = '<option value="3">Billing</option>';
+            doc.getElementById('Ids').value = '9';
+        }), [{ label: 'Category', before: '7', after: '9' }]);
+    });
+
+    it('shows the change of a list the page disables once a choice is selected, and of one after a check box', async () => {
+        const change = [{ label: 'Category', before: '7', after: '9' }];
+
+        assert.deepStrictEqual(await changesOf(picker, (doc) => {
+            doc.getElementById('s').disabled = true;
+            doc.getElementById('Ids').value = '9';
+        }), change);
+        assert.deepStrictEqual(await changesOf(picker.replace('<select', '<input type="checkbox" aria-label="All"><select'), (doc) => { doc.getElementById('Ids').value = '9'; }), change);
     });
 
     it('shows a JSON list without values as empty', async () => {

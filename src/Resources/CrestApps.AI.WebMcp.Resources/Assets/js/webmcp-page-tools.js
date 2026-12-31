@@ -43,7 +43,7 @@
   // for its answer (60 seconds), how long a picker may take to show what was selected, and how often the tools look.
   var SEARCH_MS = 10000;
   var CALL_MS = 40000;
-  var SELECT_MS = 1000;
+  var SELECT_MS = 5000;
   var LOOK_MS = 50;
 
   // Marks what the tools outlined. It holds nothing: anything on the page, an AI answer included, can carry an attribute.
@@ -153,6 +153,10 @@
 
   /** @type {Picker[]} */
   var pickers = [];
+
+  // What stopSubmits() was asked for and is not released yet, the last one at the end.
+  /** @type {{ hasTried: boolean }[]} */
+  var submitStops = [];
 
   // Ends when the last call that sets a picker does.
   var lastPick = Promise.resolve();
@@ -520,8 +524,11 @@
     var holder = typeof field.closest === 'function' ? field.closest(selectors.valuesHolder) : null;
     var input = holder ? field.ownerDocument.getElementById(holder.getAttribute('data-values-input')) : null;
 
-    // Another form does not save it with the list, and around several fields it is the input of the first one.
-    return input && input.type === 'hidden' && input.form === field.form && (holder === field || seenFields(holder)[0] === field) ? input : null;
+    // Another form does not save it with the list, and around several fields it is the input of the first one that is no
+    // check box, such as one that narrows the search.
+    return input && input.type === 'hidden' && input.form === field.form && (holder === field || seenFields(holder).find(function (seen) {
+      return !seen.matches(selectors.check);
+    }) === field) ? input : null;
   }
 
   // The fields a person sees in an element, also the ones the tools never read, such as a password.
@@ -616,8 +623,12 @@
   }
 
   function isListed(field) {
-    return !field.disabled &&
-      SKIPPED_TYPES.indexOf(fieldType(field)) < 0 &&
+    return !field.disabled && isReadable(field);
+  }
+
+  // Whether the tools may tell what a field holds.
+  function isReadable(field) {
+    return SKIPPED_TYPES.indexOf(fieldType(field)) < 0 &&
       SKIPPED_NAMES.indexOf(field.name) < 0 && !isInnerInput(field) &&
       !(typeof field.closest === 'function' && field.closest(selectors.excluded));
   }
@@ -1256,30 +1267,58 @@
 
   /**
    * Keeps the page from submitting any form until release(), and says whether it tried to. Some pages submit a form as soon
-   * as a field changes, such as a filter. What a page saves in another way cannot be seen here.
+   * as a field changes, such as a filter. What a page saves in another way cannot be seen here. The user can still submit one
+   * with a click, also with Enter, which clicks the form's button.
    */
   function stopSubmits(doc) {
     var view = doc && doc.defaultView;
     var forms = view && view.HTMLFormElement && view.HTMLFormElement.prototype;
     var submit = forms && forms.submit;
-    var hasTried = false;
+    var own = { hasTried: false };
+    var isUserClicking = false;
 
-    function stop(event) {
-      hasTried = true;
-      event.preventDefault();
-      event.stopImmediatePropagation();
+    function noticeClick(event) {
+      if (event.isTrusted) {
+        isUserClicking = true;
+        setTimeout(function () { isUserClicking = false; });
+      }
     }
 
+    // The change that was made last is the one the page answers.
+    function noticeTry() {
+      submitStops[submitStops.length - 1].hasTried = true;
+    }
+
+    function stop(event) {
+      if (!isUserClicking) {
+        noticeTry();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }
+
+    submitStops.push(own);
+
     if (forms) {
+      view.addEventListener('click', noticeClick, true);
       view.addEventListener('submit', stop, true);
       // submit() raises no event, and a page can call it on any form.
-      forms.submit = function () { hasTried = true; };
+      forms.submit = function () {
+        if (isUserClicking) {
+          submit.call(this);
+        } else {
+          noticeTry();
+        }
+      };
     }
 
     return {
-      hasTried: function () { return hasTried; },
+      hasTried: function () { return own.hasTried; },
       release: function () {
+        submitStops.splice(submitStops.indexOf(own), 1);
+
         if (forms) {
+          view.removeEventListener('click', noticeClick, true);
           view.removeEventListener('submit', stop, true);
           forms.submit = submit;
         }
@@ -1715,6 +1754,11 @@
     };
   }
 
+  // Whether a hidden input saves exactly these values, as "1,2" or as a JSON list.
+  function isSavedAs(saved, values) {
+    return saved.replace(/[[\]"\s]/g, '') === values.replace(/[[\]"\s]/g, '');
+  }
+
   // What a field holds: a value to compare, and what it shows for a person to read.
   function fieldState(field) {
     var type = fieldType(field);
@@ -1739,9 +1783,12 @@
     // Saved as a list, no value is "[]".
     var savedValue = saved.value === '[]' ? '' : saved.value;
 
+    // A list can have another choice selected than the one that is saved: a browser selects the first one a search finds.
+    var shown = !picker && type === 'select' && !isSavedAs(savedValue, state.detail) ? '' : state.shown;
+
     // The form saves the hidden input, and the field too when it has a name. Without a name to show, the card shows what is
     // saved, such as an ID, rather than nothing.
-    return { value: field.name ? JSON.stringify([state.value, savedValue]) : savedValue, shown: state.shown || savedValue, detail: savedValue };
+    return { value: field.name ? JSON.stringify([state.value, savedValue]) : savedValue, shown: shown || savedValue, detail: savedValue };
   }
 
   // What each field held before the user or an agent changed it. The page's own defaults cannot tell: some libraries
@@ -1776,7 +1823,7 @@
 
   function change(field, before, after, others) {
     // What the tools never read, such as a password, stays hidden: only that it changed.
-    var isSecret = !isListed(field);
+    var isSecret = !isReadable(field);
 
     function show(state, other) {
       return isSecret ? state.shown && '•••' : state.shown === other.shown && state.detail ? state.shown + ' (' + state.detail + ')' : state.shown;
@@ -1788,7 +1835,9 @@
   // The fields of a form a person fills in that changed, whoever changed them, without the one given.
   function changedFields(form, except) {
     var fields = Array.prototype.filter.call(form.elements, function (field) {
-      return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !field.disabled && !isInnerInput(field);
+      // A form does not save a disabled field, but it does save the hidden input of a disabled list.
+      return FIELD_TAGS.indexOf(field.tagName) >= 0 && UNSEEN_TYPES.indexOf(fieldType(field)) < 0 && !isInnerInput(field) &&
+        (!field.disabled || valuesInput(field, fieldPicker(field)));
     });
 
     return fields.filter(function (field) {
