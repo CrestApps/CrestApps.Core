@@ -80,8 +80,29 @@ Profiles can define:
 - prompt templates
 - one optional [AI persona](./ai-personas.md): a reusable character with its own instructions, name and voice
 - completion settings such as temperature, top-p, penalties, token limits, and past-message depth
+- response caching (`AIProfileMetadata.UseCaching`), on by default
 
 This is where you shape tone, constraints, and conversation style.
+
+#### Response caching
+
+With response caching on, a request that repeats an earlier one is answered from the host's `IDistributedCache` without
+calling the model. It applies to OpenAI, Azure AI Inference and Ollama deployments, and to your own clients that derive
+from `NamedAICompletionClient`. The Azure OpenAI client and the Claude and Copilot orchestrators do not cache answers.
+
+Two requests are the same when their messages (the system message included), their completion settings and their
+deployment are the same. The session and the user are not compared, so two users who start a chat with the same question
+get the same answer. Anything about the user in the system message or the conversation makes the request a different one.
+
+These requests are never cached:
+
+- a request that sends tools, so in practice the cache answers chats without tools and chats on a deployment that does
+  not support [tool calling](./ai-model-capabilities.md#features)
+- a request with a `ChatOptions.RawRepresentationFactory`, because the cache cannot compare what the factory adds
+
+Cached answers have no expiration of their own. They stay until the cache evicts them. A stored deployment that is edited
+starts without its old answers, but editing the connection it uses does not clear them. Turn caching off for a profile
+whose answers must vary or stay current, or for the whole host with `DefaultAIOptions.EnableDistributedCaching`.
 
 ### 4. Orchestration and tool usage
 

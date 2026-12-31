@@ -66,4 +66,28 @@ internal static class AIUsageTrackingChatOptionsExtensions
 
         return options;
     }
+
+    /// <summary>
+    /// Returns a copy of the options without the values <see cref="AddUsageTracking"/> adds and without any other usage
+    /// label, or the same instance when they carry no additional properties. The given options are not changed.
+    /// </summary>
+    /// <param name="options">The options, or <see langword="null"/>.</param>
+    public static ChatOptions WithoutUsageTracking(this ChatOptions options)
+    {
+        if (options?.AdditionalProperties is null)
+        {
+            return options;
+        }
+
+        // Cloning the options clones their additional properties too.
+        var stripped = options.Clone();
+        stripped.AdditionalProperties.Remove(AICompletionContextKeys.CompletionContext);
+        stripped.AdditionalProperties.Remove(AICompletionContextKeys.Session);
+        stripped.AdditionalProperties.Remove(AICompletionContextKeys.Interaction);
+        stripped.AdditionalProperties.Remove(AICompletionContextKeys.InteractionId);
+        stripped.AdditionalProperties.Remove(AICompletionContextKeys.ClientName);
+        stripped.AdditionalProperties = AIUsageLabels.Remove(stripped.AdditionalProperties);
+
+        return stripped;
+    }
 }

@@ -419,11 +419,9 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
             builder.UseTurnSteering();
         }
 
-        // Tool-enabled requests can carry non-serializable delegate metadata in the tool graph,
-        // which the distributed cache layer hashes as part of ChatOptions.
-        if (_defaultOptions.EnableDistributedCaching && context.UseCaching && !HasCacheUnsafeTools(chatOptions))
+        if (_defaultOptions.EnableDistributedCaching && context.UseCaching && CanCacheResponse(chatOptions))
         {
-            builder.UseDistributedCache(_distributedCache);
+            builder.Use(innerClient => new DeploymentResponseCachingChatClient(innerClient, _distributedCache, deployment));
         }
 
         // Added last, so it sits innermost: under the function-invoking client, each provider round trip gets
@@ -440,8 +438,14 @@ public abstract class NamedAICompletionClient : AICompletionServiceBase, IAIComp
         return builder.Build(_serviceProvider);
     }
 
-    private static bool HasCacheUnsafeTools(ChatOptions chatOptions)
+    /// <summary>
+    /// Determines whether the cache key can tell this request apart from others. The tools and the raw representation
+    /// factory are not serialized with the options, so two requests that differ only in them would share one answer.
+    /// </summary>
+    /// <param name="chatOptions">The options of the request.</param>
+    /// <returns><see langword="true"/> when the answer can be cached.</returns>
+    private static bool CanCacheResponse(ChatOptions chatOptions)
     {
-        return chatOptions.Tools is { Count: > 0 };
+        return chatOptions.Tools is not { Count: > 0 } && chatOptions.RawRepresentationFactory is null;
     }
 }

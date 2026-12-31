@@ -1,0 +1,352 @@
+using System.Runtime.CompilerServices;
+using CrestApps.Core.AI;
+using CrestApps.Core.AI.Clients;
+using CrestApps.Core.AI.Completions;
+using CrestApps.Core.AI.Deployments;
+using CrestApps.Core.AI.Handlers;
+using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Services;
+using CrestApps.Core.Templates.Services;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+
+namespace CrestApps.Core.Tests.Core.Services;
+
+/// <summary>
+/// Covers what the response cache of <see cref="NamedAICompletionClient"/> keys an answer by. Every test runs the real
+/// completion client over a real in-memory distributed cache; only the provider is faked.
+/// </summary>
+public sealed class AICompletionResponseCachingTests
+{
+    private readonly MemoryDistributedCache _cache = new(Options.Create(new MemoryDistributedCacheOptions()));
+    private readonly CountingChatClient _provider = new();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RepeatedRequest_WithScopedToolEntriesAndNoTools_IsAnsweredFromTheCache(bool streaming)
+    {
+        // The orchestrator leaves the scoped entries, with their factory delegates, on the context even when the model
+        // supports no tool calling and the request therefore has no tools.
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-2"), streaming);
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 1", second);
+        Assert.Equal(1, _provider.Calls);
+    }
+
+    [Fact]
+    public async Task RequestToTheProvider_StillCarriesTheCompletionContext()
+    {
+        var context = CreateOrchestratedContext("session-1");
+
+        await AskAsync(CreateDeployment(), context, streaming: true);
+
+        // Usage tracking sits under the cache and reads the session and the profile from this context.
+        Assert.Same(context, _provider.LastOptions.AdditionalProperties[AICompletionContextKeys.CompletionContext]);
+    }
+
+    [Theory]
+    [InlineData(nameof(AIDeployment.ClientName))]
+    [InlineData(nameof(AIDeployment.Name))]
+    [InlineData(nameof(AIDeployment.ModelName))]
+    [InlineData(nameof(AIDeployment.ConnectionName))]
+    [InlineData(nameof(AIDeployment.ModifiedUtc))]
+    public async Task SameRequest_ToAnotherOrAnEditedDeployment_IsNotAnsweredFromTheCache(string changedProperty)
+    {
+        var other = CreateDeployment();
+
+        switch (changedProperty)
+        {
+            case nameof(AIDeployment.ClientName):
+                other.ClientName = "other-provider";
+                break;
+
+            case nameof(AIDeployment.Name):
+                other.Name = "other-deployment";
+                break;
+
+            case nameof(AIDeployment.ModelName):
+                other.ModelName = "other-model";
+                break;
+
+            case nameof(AIDeployment.ConnectionName):
+                other.ConnectionName = "other-connection";
+                break;
+
+            case nameof(AIDeployment.ModifiedUtc):
+                other.ModifiedUtc = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+                break;
+        }
+
+        // Neither context names a deployment, as when both profiles use the default one and the default changes.
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"));
+        var second = await AskAsync(other, CreateOrchestratedContext("session-1"));
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    [Theory]
+    [InlineData(nameof(AICompletionContext.SystemMessage))]
+    [InlineData(nameof(AICompletionContext.Temperature))]
+    [InlineData(nameof(AICompletionContext.TopP))]
+    [InlineData(nameof(AICompletionContext.FrequencyPenalty))]
+    [InlineData(nameof(AICompletionContext.PresencePenalty))]
+    [InlineData(nameof(AICompletionContext.MaxTokens))]
+    public async Task RequestWithAnotherSetting_IsNotAnsweredFromTheCache(string changedProperty)
+    {
+        var other = CreateOrchestratedContext("session-1");
+
+        switch (changedProperty)
+        {
+            case nameof(AICompletionContext.SystemMessage):
+                other.SystemMessage = "Answer in French.";
+                break;
+
+            case nameof(AICompletionContext.Temperature):
+                other.Temperature = 0.9f;
+                break;
+
+            case nameof(AICompletionContext.TopP):
+                other.TopP = 0.9f;
+                break;
+
+            case nameof(AICompletionContext.FrequencyPenalty):
+                other.FrequencyPenalty = 0.9f;
+                break;
+
+            case nameof(AICompletionContext.PresencePenalty):
+                other.PresencePenalty = 0.9f;
+                break;
+
+            case nameof(AICompletionContext.MaxTokens):
+                other.MaxTokens = 9;
+                break;
+        }
+
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"));
+        var second = await AskAsync(CreateDeployment(), other);
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    [Fact]
+    public async Task RequestWithAnotherMessage_IsNotAnsweredFromTheCache()
+    {
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), message: "one");
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), message: "two");
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    [Fact]
+    public async Task RequestWithAnotherModelParameter_IsNotAnsweredFromTheCache()
+    {
+        // A model parameter without a binder reaches the provider through the options' additional properties, next to
+        // the usage tracking values the key leaves out.
+        var first = await AskAsync(
+            CreateDeployment(),
+            CreateOrchestratedContext("session-1"),
+            configure: options => (options.AdditionalProperties ??= [])["verbosity"] = "low");
+        var second = await AskAsync(
+            CreateDeployment(),
+            CreateOrchestratedContext("session-1"),
+            configure: options => (options.AdditionalProperties ??= [])["verbosity"] = "high");
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    [Fact]
+    public async Task RequestWithARawRepresentationFactory_IsNeverCached()
+    {
+        // The key cannot see what the factory adds to the provider's request.
+        static void Configure(ChatOptions options) => options.RawRepresentationFactory = _ => new object();
+
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), configure: Configure);
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), configure: Configure);
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    [Fact]
+    public async Task RequestWithTools_IsNeverCached()
+    {
+        static void Configure(ChatOptions options) => options.Tools = [AIFunctionFactory.Create(() => "result", "tool")];
+
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), configure: Configure);
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), configure: Configure);
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    private static AIDeployment CreateDeployment()
+    {
+        return new AIDeployment
+        {
+            Name = "test-deployment",
+            ClientName = TestProviderMarker.ClientName,
+            ConnectionName = "test-connection",
+            ModelName = "test-model",
+            ModifiedUtc = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+        };
+    }
+
+    private static AICompletionContext CreateOrchestratedContext(string sessionId)
+    {
+        var context = new AICompletionContext
+        {
+            SystemMessage = "Answer in English.",
+            ToolNames = ["tool"],
+        };
+
+        context.AdditionalProperties[AICompletionContextKeys.Session] = new AIChatSession
+        {
+            SessionId = sessionId,
+        };
+        context.AdditionalProperties[FunctionInvocationAICompletionServiceHandler.ScopedEntriesKey] = new List<ToolRegistryEntry>
+        {
+            new()
+            {
+                Id = "tool",
+                Name = "tool",
+                CreateAsync = _ => ValueTask.FromResult<AITool>(AIFunctionFactory.Create(() => "result", "tool")),
+            },
+        };
+
+        return context;
+    }
+
+    private async Task<string> AskAsync(
+        AIDeployment deployment,
+        AICompletionContext context,
+        bool streaming = true,
+        string message = "hello",
+        Action<ChatOptions> configure = null)
+    {
+        var clientFactory = new Mock<IAIClientFactory>(MockBehavior.Strict);
+        clientFactory
+            .Setup(factory => factory.CreateChatClientAsync(deployment))
+            .ReturnsAsync(_provider);
+
+        var deploymentManager = new Mock<IAIDeploymentManager>(MockBehavior.Strict);
+        deploymentManager
+            .Setup(manager => manager.ResolveSlotAsync(
+                AIDeploymentSlotNames.Chat,
+                It.IsAny<string>(),
+                TestProviderMarker.ClientName,
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(deployment);
+
+        IAICompletionServiceHandler[] handlers = configure is null
+            ? []
+            : [new ConfigureOptionsHandler(configure)];
+
+        using var services = new ServiceCollection().BuildServiceProvider();
+
+        var client = new ProviderAICompletionClient<TestProviderMarker>(
+            clientFactory.Object,
+            NullLoggerFactory.Instance,
+            _cache,
+            services,
+            handlers,
+            new DefaultAIOptions(),
+            Mock.Of<ITemplateService>(),
+            deploymentManager.Object);
+
+        ChatMessage[] messages = [new(ChatRole.User, message)];
+
+        if (!streaming)
+        {
+            var response = await client.CompleteAsync(messages, context, TestContext.Current.CancellationToken);
+
+            return response?.Text;
+        }
+
+        var updates = new List<ChatResponseUpdate>();
+
+        await foreach (var update in client.CompleteStreamingAsync(messages, context, TestContext.Current.CancellationToken))
+        {
+            updates.Add(update);
+        }
+
+        return updates.ToChatResponse().Text;
+    }
+
+    private sealed class CountingChatClient : IChatClient
+    {
+        public int Calls { get; private set; }
+
+        public ChatOptions LastOptions { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions options = null,
+            CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            LastOptions = options;
+
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, $"answer {Calls}")));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            LastOptions = options;
+
+            await Task.Yield();
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "answer ");
+            yield return new ChatResponseUpdate(ChatRole.Assistant, $"{Calls}");
+        }
+
+        public object GetService(Type serviceType, object serviceKey = null)
+        {
+            return serviceKey is null && serviceType.IsInstanceOfType(this)
+                ? this
+                : null;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class ConfigureOptionsHandler : IAICompletionServiceHandler
+    {
+        private readonly Action<ChatOptions> _configure;
+
+        public ConfigureOptionsHandler(Action<ChatOptions> configure)
+        {
+            _configure = configure;
+        }
+
+        public Task ConfigureAsync(CompletionServiceConfigureContext context, CancellationToken cancellationToken = default)
+        {
+            _configure(context.ChatOptions);
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class TestProviderMarker : IAIClientMarker
+    {
+        public static string ClientName => "test-provider";
+    }
+}
