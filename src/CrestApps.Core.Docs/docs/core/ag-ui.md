@@ -181,12 +181,46 @@ A tool registered as a destructive, external or security tool requires an approv
 
 Approvals happen only where someone can answer them. A tool that requires an approval never runs where nobody can be asked: the text-only chat stream, a chat interaction, a realtime conversation, a workflow, a channel such as SMS or voice, post-session processing, an agent an MCP client calls as a tool, and background work. There the model still sees the tool, but a call does not run it: the model gets a result that says the tool was not run because it needs a person's approval, which this conversation cannot ask for, and that it should tell the user. The `ToolDenials` metric counts each such tool with the reason `approval`. To run a tool without asking in those places, register it with `.RequireApproval(false)`, or, for a tool that requires an approval only because of its kind, let the profile's approval policy run it without asking (see [Running a Profile's Tools Without Asking](./tools.md#running-a-profiles-tools-without-asking)). A tool the [MCP server](../mcp/server.md#destructive-and-security-tools) or [WebMCP](../mcp/webmcp.md) exposes is called by its client directly, outside a chat. Neither exposes a tool that requires an approval, even when its `Tools` list names it. A tool registry provider sets `ToolRegistryEntry.RequiresApproval` for its own tools. WebMCP tools marked `consequentialHint` need an approval in an AG-UI run unless the profile allows consequential page tools; see [WebMCP](../mcp/webmcp.md#annotations).
 
+### Saying what a call does
+
+The approval card shows the arguments of the call. When a tool takes only an ID, they do not tell a person what they allow. `.WithApprovalSummary()` gives the tool a function that writes one plain sentence for the card, which is shown above the arguments:
+
+```csharp
+services.AddCoreAITool<DeleteArticleTool>(DeleteArticleTool.TheName)
+    .Selectable()
+    .AsDestructive()
+    .RequirePermission(new ManageArticlesRequirement())
+    .WithApprovalSummary(async (arguments, cancellationToken) =>
+    {
+        if (!arguments.TryGetValue("articleId", out var articleId))
+        {
+            return null;
+        }
+
+        var articles = arguments.Services.GetRequiredService<IArticleService>();
+        var article = await articles.FindVisibleToCallerAsync(articleId?.ToString(), cancellationToken);
+
+        return article is null
+            ? null
+            : $"Delete the article \"{article.Title}\"";
+    });
+```
+
+- **When it runs.** On the server, when a person is about to be asked, and only for a call the tool's [access rule](./tools.md#access-rules-who-may-call-a-tool) allows. It gets a copy of the call's arguments, with the services of the request in `arguments.Services`, so it reads data as the current user. For a tool with `.RequirePolicy<TPolicy>()`, `arguments.GetAuthorizedRecord<T>()` returns the record the policy authorized.
+- **What it must check.** Write the sentence from your data, not from text the model sent. When the access rule does not look at the record, the function must check that the user may see it, as the tool does before it acts on it, and return `null` when they may not: the user reads what it returns.
+- **When there is no sentence.** A tool without a function, and a function that returns nothing or throws, keep the card with the arguments alone. An exception is logged, and the person is still asked.
+- **How it is shown.** As text, never as HTML or Markdown, on one line, cut at 500 characters (`ToolApprovalRequests.MaxSummaryLength`). The function can return text in the user's language, with an `IStringLocalizer` from `arguments.Services`. The model never reads the sentence.
+- **Titles in the sentence.** Put a record's title in quotation marks, and shorten a long one before you put it in the sentence. The cut is made at the end, so a long title, which another user may have written, can push off the words after it, such as "and all its child pages".
+- **Where it is kept.** The interrupt has it as `approvalSummary` in its `metadata`, and `ChatTurnToolCall.ApprovalSummary` keeps it with the message, so it shows after a reload too. It works in the same way for a call an [agent](#tools-inside-an-agent) makes.
+
+The function does not make a tool require an approval; the tool's kind or `.RequireApproval()` does.
+
 ### Tools inside an agent
 
 An [agent](./agents.md) runs inside one tool call of the assistant, with tools of its own. A tool of the agent that requires an approval asks the same person, through the assistant's run:
 
 1. The agent's run pauses on the tool call. What the agent did so far is kept.
-2. The assistant's run ends with an `interrupt` outcome, as it does for one of its own tools. The interrupt's `message` names the agent (by its title, the profile's `DisplayText`, when it has one) and the tool, and its `metadata` has `agentName` (the agent's technical name), `agentDisplayText` (its title, when it has one), `agentToolCallId` (the assistant's call to the agent), `toolName` and `arguments`. The run also streams the agent's tool call (`TOOL_CALL_START` / `ARGS` / `END`) so a client can show it, and the call to the agent has no result yet.
+2. The assistant's run ends with an `interrupt` outcome, as it does for one of its own tools. The interrupt's `message` names the agent (by its title, the profile's `DisplayText`, when it has one) and the tool, and its `metadata` has `agentName` (the agent's technical name), `agentDisplayText` (its title, when it has one), `agentToolCallId` (the assistant's call to the agent), `toolName`, `arguments` and, when the tool [writes one](#saying-what-a-call-does), `approvalSummary`. The run also streams the agent's tool call (`TOOL_CALL_START` / `ARGS` / `END`) so a client can show it, and the call to the agent has no result yet.
 3. The answer starts a run with `resume`, exactly as above. The assistant's call to the agent is made again, and the agent continues where it stopped: the calls it made before the pause are not made again, an approved call runs, and a rejected call is reported to the agent as rejected, so the agent can say so.
 4. When the agent then calls another tool that requires an approval, the run pauses again in the same way.
 

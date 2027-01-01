@@ -365,14 +365,17 @@ internal sealed class AgentToolApprovals
                     call.Name,
                     AgentRunHistory.ParseArguments(call.Arguments));
 
-                requests.Add(new ToolApprovalRequestContent(ComposeId(agentCall.CallId, call.ApprovalRequestId ?? call.CallId), toolCall)
+                var request = new ToolApprovalRequestContent(ComposeId(agentCall.CallId, call.ApprovalRequestId ?? call.CallId), toolCall)
                 {
                     AdditionalProperties = new AdditionalPropertiesDictionary
                     {
                         [AgentToolApprovalProperties.AgentCall] = agentCall,
                         [AgentToolApprovalProperties.AgentRun] = run,
                     },
-                });
+                };
+
+                ToolApprovalRequests.SetSummary(request, call.ApprovalSummary);
+                requests.Add(request);
             }
 
             if (requests.Count > 0)

@@ -162,6 +162,39 @@ public sealed class AIToolBuilder<TTool>
     }
 
     /// <summary>
+    /// Sets the function that writes the approval summary of a call: one plain sentence, shown on the approval card
+    /// above the arguments, that says what the call would do, such as <c>Delete the page "Holiday schedule"</c>. Use it
+    /// for a tool whose arguments do not tell a person what they allow, such as one that takes only an id.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The function runs on the server, when a person is about to be asked and only for a call the tool's access rule
+    /// allows. It gets the arguments of the call, with the services of the request in
+    /// <see cref="AIFunctionArguments.Services"/> and, for a tool with an <see cref="IAIToolAccessPolicy"/>, the record
+    /// the policy authorized (see <see cref="AIToolAuthorizedRecordExtensions.GetAuthorizedRecord{TRecord}"/>).
+    /// </para>
+    /// <para>
+    /// Write the sentence from the application's data, not from text the model sent. When the access rule does not look
+    /// at the record, the function must check that the caller may see it, as the tool does before it acts on it, and
+    /// return <see langword="null"/> when they may not: the person reads what it returns.
+    /// </para>
+    /// <para>
+    /// When the function returns nothing or fails, the card shows the arguments alone. The sentence is text, not HTML
+    /// or Markdown, and is cut at <see cref="ToolApprovalRequests.MaxSummaryLength"/> characters. The model never reads
+    /// it. It does not make the tool require an approval.
+    /// </para>
+    /// </remarks>
+    /// <param name="writer">The function that writes the sentence.</param>
+    public AIToolBuilder<TTool> WithApprovalSummary(Func<AIFunctionArguments, CancellationToken, ValueTask<string>> writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+
+        _entry.ApprovalSummaryWriter = writer;
+
+        return this;
+    }
+
+    /// <summary>
     /// Sets what this tool does to the application's data and to the outside world.
     /// </summary>
     /// <param name="kind">The kind of the tool.</param>

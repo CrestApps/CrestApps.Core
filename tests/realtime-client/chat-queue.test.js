@@ -419,6 +419,34 @@ test('the queue waits while an action waits for the user, and goes on after the 
     assert.strictEqual(chat.runs[2].text, 'second');
 });
 
+test('the card that asks shows the sentence the server wrote, as text, above the arguments', async () => {
+    const chat = await startChat();
+    const summary = 'Delete the page "<img src=x onerror=alert(1)> & more"';
+
+    await chat.send('first');
+    chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'delete_page', parentMessageId: 'a1' });
+    chat.runs[0].write('TOOL_CALL_ARGS', { toolCallId: 'c1', delta: '{"pageId":"4x8k2m"}' });
+    chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c2', toolCallName: 'delete_file', parentMessageId: 'a1' });
+    chat.runs[0].write('TOOL_CALL_ARGS', { toolCallId: 'c2', delta: '{"fileId":"9q3w6t"}' });
+    await chat.runs[0].finish({
+        type: 'interrupt',
+        interrupts: [{ id: 'i1', toolCallId: 'c1', metadata: { approvalSummary: summary } }, { id: 'i2', toolCallId: 'c2', metadata: {} }],
+    });
+
+    const card = chat.document.createElement('div');
+    card.innerHTML = chat.app.messages[1].htmlContent;
+    const [page, file] = card.querySelectorAll('.ai-chat-agui-tool');
+    const sentence = page.querySelector('.ai-chat-agui-tool-approval-summary');
+
+    assert.strictEqual(sentence.textContent, summary);
+    assert.strictEqual(sentence.children.length, 0);
+    assert.match(sentence.nextElementSibling.textContent, /Page id.*4x8k2m/);
+
+    // A tool that writes none keeps the card with its arguments alone.
+    assert.strictEqual(file.querySelector('.ai-chat-agui-tool-approval-summary'), null);
+    assert.match(file.textContent, /File id.*9q3w6t/);
+});
+
 test('the queue is paused by an answer that failed', async () => {
     for (const fail of [
         run => run.fail(),

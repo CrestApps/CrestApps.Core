@@ -587,6 +587,8 @@ window.coreAIChatManager = function () {
                 // The title the person sees for the call, such as the agent's title for a call to an agent.
                 displayText: call.displayText || '',
                 arguments: call.arguments || '',
+                // The sentence the server wrote about a call the user was asked to allow. It is text, never HTML.
+                approvalSummary: call.approvalSummary || '',
                 result: call.result || '',
                 status: normalizeToolCallStatus(call.status),
                 interruptId: call.interruptId || call.approvalRequestId || null,
@@ -793,10 +795,13 @@ window.coreAIChatManager = function () {
                 state = defaultConfig.aguiWaitingLabel;
             }
 
-            let details = '';
+            // What the call does, in the tool's own words, above the arguments it is made with.
+            let details = call.approvalSummary
+                ? '<div class="ai-chat-agui-tool-section ai-chat-agui-tool-approval-summary">' + escapeHtmlText(call.approvalSummary) + '</div>'
+                : '';
 
             if (call.detailsOmitted) {
-                details = '<div class="ai-chat-agui-tool-section" role="status">' +
+                details += '<div class="ai-chat-agui-tool-section" role="status">' +
                     escapeHtmlText(call.detailsFailed ? defaultConfig.aguiDetailsFailedLabel : defaultConfig.aguiLoadingDetailsLabel) + '</div>';
             } else if (call.arguments && call.arguments !== '{}') {
                 // A call that waits for an approval shows its whole input: the person must not approve text they
@@ -3721,7 +3726,7 @@ window.coreAIChatManager = function () {
                             run.isInToolWork = true;
 
                             const message = this.ensureAGUIMessage(run, evt.parentMessageId);
-                            const call = { id: evt.toolCallId, name: evt.toolCallName, displayText: '', arguments: '', result: '', status: 'requested', interruptId: null, agentName: '', agentDisplayText: '' };
+                            const call = { id: evt.toolCallId, name: evt.toolCallName, displayText: '', arguments: '', approvalSummary: '', result: '', status: 'requested', interruptId: null, agentName: '', agentDisplayText: '' };
 
                             message.toolCalls = message.toolCalls || [];
                             message.toolCalls.push(call);
@@ -3781,10 +3786,12 @@ window.coreAIChatManager = function () {
                                         call.status = 'awaitingApproval';
                                         call.interruptId = interrupt.id;
 
-                                        // A call an agent made: the interrupt names the agent, and the assistant's
-                                        // call to that agent waits until this one is answered.
                                         const metadata = interrupt.metadata || {};
 
+                                        call.approvalSummary = metadata.approvalSummary || '';
+
+                                        // A call an agent made: the interrupt names the agent, and the assistant's
+                                        // call to that agent waits until this one is answered.
                                         if (metadata.agentName) {
                                             const agentCall = run.toolCalls[metadata.agentToolCallId];
 

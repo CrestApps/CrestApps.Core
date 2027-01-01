@@ -188,11 +188,11 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
                 // A call to a tool that needs a person's approval pauses the request: the caller gets approval
                 // requests instead of results and resumes with the answers. The tool does not run.
                 // A call the gate would refuse is not shown to a person: it is refused without an approval.
-                var refusedCalls = await GetRefusedCallIdsAsync(data.Value.ToolCalls, allFunctions, cancellationToken);
+                var (refusedCalls, summaries) = await CheckCallsAsync(data.Value.ToolCalls, allFunctions, cancellationToken);
 
                 if (RequiresApproval(data.Value.ToolCalls, allFunctions, refusedCalls))
                 {
-                    toolMessages.Add(CreateApprovalRequestMessage(data.Value.ToolCalls, allFunctions, refusedCalls));
+                    toolMessages.Add(CreateApprovalRequestMessage(data.Value.ToolCalls, allFunctions, refusedCalls, summaries));
 
                     return CreateToolTurnResponse(toolMessages, data.Value, usage);
                 }
@@ -456,13 +456,13 @@ public sealed partial class AzureOpenAICompletionClient : AICompletionServiceBas
                     // A call to a tool that needs a person's approval pauses the request: the caller gets approval
                     // requests instead of results and resumes with the answers.
                     // A call the gate would refuse is not shown to a person: it is refused without an approval.
-                    var refusedCalls = await GetRefusedCallIdsAsync(toolCalls, allFunctions, cancellationToken);
+                    var (refusedCalls, summaries) = await CheckCallsAsync(toolCalls, allFunctions, cancellationToken);
 
                     if (RequiresApproval(toolCalls, allFunctions, refusedCalls))
                     {
                         yield return new Microsoft.Extensions.AI.ChatResponseUpdate(
                             Microsoft.Extensions.AI.ChatRole.Assistant,
-                            CreateApprovalRequests(toolCalls, allFunctions, refusedCalls))
+                            CreateApprovalRequests(toolCalls, allFunctions, refusedCalls, summaries))
                         {
                             ResponseId = update.CompletionId,
                             ModelId = update.Model,
@@ -862,31 +862,43 @@ omit optional fields, or split the operation into multiple smaller calls.
     }
 
     /// <summary>
-    /// Gets the calls of a round that need a person's approval but that the gate would refuse, as the approval check of
-    /// the function-invoking chat client does (see <c>UseToolApprovalAccessCheck</c>): a person is never asked to allow a
-    /// call that is refused after the approval. Each refusal is audited here.
+    /// Checks the calls of a round that need a person's approval, as the approval check of the function-invoking chat
+    /// client does (see <c>UseToolApprovalAccessCheck</c>): gets the ones the gate would refuse, so a person is never
+    /// asked to allow a call that is refused after the approval, and the sentences the tools of the others write for the
+    /// person. Each refusal is audited here.
     /// </summary>
     /// <param name="toolCalls">The tool calls.</param>
     /// <param name="functions">The functions the request offers.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The ids of the refused calls, or <see langword="null"/> when none is.</returns>
-    private async Task<HashSet<string>> GetRefusedCallIdsAsync(
+    /// <returns>The ids of the refused calls and the sentences by the id of their call, each <see langword="null"/> when there is none.</returns>
+    private async Task<(HashSet<string> RefusedCalls, Dictionary<string, string> Summaries)> CheckCallsAsync(
         IEnumerable<ChatToolCall> toolCalls,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
         CancellationToken cancellationToken)
     {
         HashSet<string> refused = null;
+        Dictionary<string, string> summaries = null;
 
         foreach (var call in toolCalls)
         {
-            if (NeedsApproval(call, functions) &&
-                await ToolApprovalAccessCheckChatClient.IsRefusedAsync(_serviceProvider, ToFunctionCallContent(call), functions, cancellationToken))
+            if (!NeedsApproval(call, functions))
+            {
+                continue;
+            }
+
+            var (isRefused, summary) = await ToolApprovalAccessCheckChatClient.CheckAsync(_serviceProvider, ToFunctionCallContent(call), functions, cancellationToken);
+
+            if (isRefused)
             {
                 (refused ??= new HashSet<string>(StringComparer.Ordinal)).Add(call.Id);
             }
+            else if (summary is not null)
+            {
+                (summaries ??= new Dictionary<string, string>(StringComparer.Ordinal))[call.Id] = summary;
+            }
         }
 
-        return refused;
+        return (refused, summaries);
     }
 
     /// <summary>
@@ -897,11 +909,13 @@ omit optional fields, or split the operation into multiple smaller calls.
     /// <param name="toolCalls">The tool calls.</param>
     /// <param name="functions">The functions the request offers.</param>
     /// <param name="refusedCalls">The ids of the calls the gate refuses, or <see langword="null"/>.</param>
+    /// <param name="summaries">The sentences the tools wrote for the person, by the id of their call, or <see langword="null"/>.</param>
     /// <returns>The approval requests.</returns>
     private static List<Microsoft.Extensions.AI.AIContent> CreateApprovalRequests(
         IEnumerable<ChatToolCall> toolCalls,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
-        HashSet<string> refusedCalls = null)
+        HashSet<string> refusedCalls = null,
+        Dictionary<string, string> summaries = null)
     {
         var requests = toolCalls
             .Select(call => (Microsoft.Extensions.AI.AIContent)new Microsoft.Extensions.AI.ToolApprovalRequestContent($"ficc_{call.Id}", ToFunctionCallContent(call)))
@@ -930,6 +944,10 @@ omit optional fields, or split the operation into multiple smaller calls.
                 request.AdditionalProperties[ToolApprovalRequests.NeedsNoApprovalProperty] = true;
                 request.AdditionalProperties[ToolApprovalRequests.RefusedProperty] = true;
             }
+            else if (summaries is not null && summaries.TryGetValue(call.CallId, out var summary))
+            {
+                ToolApprovalRequests.SetSummary(request, summary);
+            }
         }
 
         return requests;
@@ -941,13 +959,15 @@ omit optional fields, or split the operation into multiple smaller calls.
     /// <param name="toolCalls">The tool calls.</param>
     /// <param name="functions">The functions the request offers.</param>
     /// <param name="refusedCalls">The ids of the calls the gate refuses, or <see langword="null"/>.</param>
+    /// <param name="summaries">The sentences the tools wrote for the person, by the id of their call, or <see langword="null"/>.</param>
     /// <returns>The message.</returns>
     private static Microsoft.Extensions.AI.ChatMessage CreateApprovalRequestMessage(
         IEnumerable<ChatToolCall> toolCalls,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
-        HashSet<string> refusedCalls = null)
+        HashSet<string> refusedCalls = null,
+        Dictionary<string, string> summaries = null)
     {
-        return new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, CreateApprovalRequests(toolCalls, functions, refusedCalls));
+        return new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, CreateApprovalRequests(toolCalls, functions, refusedCalls, summaries));
     }
 
     /// <summary>

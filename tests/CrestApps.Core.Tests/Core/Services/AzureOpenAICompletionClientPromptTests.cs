@@ -1220,6 +1220,56 @@ public sealed class AzureOpenAICompletionClientPromptTests
     }
 
     /// <summary>
+    /// Verifies that the approval request carries the sentence the tool wrote about the call, as with the
+    /// function-invoking chat client.
+    /// </summary>
+    /// <param name="streaming">Whether the request streams.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheApprovalRequest_HasTheSentenceTheToolWrote(bool streaming)
+    {
+        var tool = new PausingAgentProbe();
+        var definition = new AIToolDefinitionEntry(typeof(PausingAgentProbe))
+        {
+            AccessRule = AIToolAccessRule.SignedInUser,
+            ApprovalSummaryWriter = (_, _) => ValueTask.FromResult("Delete the item \"Holiday schedule\""),
+        };
+        using var clientContext = CreateCompletionClient(
+            streaming,
+            [new SingleToolHandler(new Microsoft.Extensions.AI.ApprovalRequiredAIFunction(tool).WithAccessCheck(AIToolAccessSubject.ForDefinition(definition)))],
+            new Mock<IAIClientFactory>(MockBehavior.Strict).Object,
+            streamingResponse: streaming ? CreateStreamingToolCallResponse() : null,
+            completionResponse: streaming ? null : CreateToolCallCompletionResponse(),
+            configureServices: services => services
+                .AddSingleton(TestAccessSubjects.Gate(allowAll: true))
+                .AddSingleton(TestAccessSubjects.Caller(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ana")], "test")))));
+        using var scope = AIInvocationScope.Begin();
+
+        var contents = new List<Microsoft.Extensions.AI.AIContent>();
+        var context = new AICompletionContext { ChatDeploymentName = DeploymentName };
+
+        if (streaming)
+        {
+            await foreach (var update in clientContext.Client.CompleteStreamingAsync([new AIChatMessage(AIChatRole.User, "Delete item 7.")], context, TestContext.Current.CancellationToken))
+            {
+                contents.AddRange(update.Contents);
+            }
+        }
+        else
+        {
+            var response = await clientContext.Client.CompleteAsync([new AIChatMessage(AIChatRole.User, "Delete item 7.")], context, TestContext.Current.CancellationToken);
+
+            contents.AddRange(response.Messages.SelectMany(message => message.Contents));
+        }
+
+        var request = Assert.Single(contents.OfType<Microsoft.Extensions.AI.ToolApprovalRequestContent>());
+
+        Assert.Equal("Delete the item \"Holiday schedule\"", ToolApprovalRequests.GetSummary(request));
+        Assert.Empty(tool.CallIds);
+    }
+
+    /// <summary>
     /// Verifies that a call that needs an approval but that the gate refuses is never shown to a person, as with the
     /// function-invoking chat client: the round is not paused, the tool does not run, and the model is told the call
     /// was refused.
