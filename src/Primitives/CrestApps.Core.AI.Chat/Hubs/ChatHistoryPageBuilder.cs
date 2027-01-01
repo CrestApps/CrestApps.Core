@@ -249,6 +249,7 @@ internal static class ChatHistoryPageBuilder
             Name = toolCall.Name,
             DisplayText = toolCall.DisplayText,
             Arguments = GetShortArguments(toolCall.Arguments),
+            ApprovalSummary = toolCall.ApprovalSummary,
             Result = toolCall.Status == ChatTurnToolCallStatus.Rejected
                 ? toolCall.Result
                 : null,

@@ -8,6 +8,7 @@ using CrestApps.Core.AI.Orchestration;
 using CrestApps.Core.AI.Tooling;
 using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 
 #pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
 namespace CrestApps.Core.Tests.Core.Orchestration;
@@ -187,6 +188,22 @@ public sealed class AgentToolApprovalTests
             run.ToolCalls.Select(call => (call.CallId, call.Status)));
         Assert.Equal("Items: 7, 8", run.ToolCalls[0].Result);
         Assert.True(paused.Activity.HasPendingCalls);
+    }
+
+    [Fact]
+    public async Task TheApprovalRequestOfAnAgentsCall_HasTheSentenceItsToolWrote()
+    {
+        using var harness = new AgentApprovalTestHarness(configure: services => services.PostConfigure<AIToolDefinitionOptions>(options =>
+            options.Tools[DeleteToolName].ApprovalSummaryWriter = (arguments, _) => ValueTask.FromResult($"Delete the item \"{arguments["id"]}\"")));
+        var paused = await RunFirstTurnAsync(harness);
+
+        var outcome = Assert.IsType<RunFinishedInterruptOutcome>(Assert.IsType<RunFinishedEvent>(paused.Events[^1]).Outcome);
+
+        Assert.Equal("Delete the item \"7\"", Assert.Single(outcome.Interrupts).Metadata.Value.GetProperty("approvalSummary").GetString());
+        Assert.Equal("Delete the item \"7\"", paused.Activity.ToolCalls.Single(call => call.Name == DeleteToolName).ApprovalSummary);
+
+        // The call to the agent, which waits too, has none: nobody is asked about it.
+        Assert.Null(paused.Activity.ToolCalls.Single(call => call.Name == AgentName).ApprovalSummary);
     }
 
     [Fact]
