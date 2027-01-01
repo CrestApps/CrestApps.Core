@@ -638,6 +638,7 @@ public sealed class AGUIRunEventWriter
         record.AgentName = agentCall?.Name;
         record.AgentDisplayText = agentDisplayText;
         record.AgentCallId = agentCall?.CallId;
+        record.ApprovalSummary = ToolApprovalRequests.GetSummary(request);
         ToolApprovalRequests.CopyTool(request, record);
 
         // A call to a tool the client declared waits here only because of the other calls of its round. It is kept as the
@@ -652,6 +653,11 @@ public sealed class AGUIRunEventWriter
             ["toolName"] = call.Name,
             ["arguments"] = JsonElement.Parse(record.Arguments ?? "{}"),
         };
+
+        if (record.ApprovalSummary is not null)
+        {
+            metadata["approvalSummary"] = record.ApprovalSummary;
+        }
 
         if (agentCall is not null)
         {

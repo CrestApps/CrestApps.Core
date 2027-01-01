@@ -233,7 +233,15 @@ public sealed class AIConversationPrivacyService
 
             for (var i = 0; i < transcript.Count; i++)
             {
-                if (!string.Equals(redacted[i], transcript[i].Content, StringComparison.Ordinal))
+                var isChanged = !string.Equals(redacted[i], transcript[i].Content, StringComparison.Ordinal);
+
+                if (transcript[i].TryGet<ChatTurnToolActivity>(out var toolActivity) && ChatToolCallRedactor.Redact(toolActivity, context.Redact))
+                {
+                    transcript[i].Put(toolActivity);
+                    isChanged = true;
+                }
+
+                if (isChanged)
                 {
                     transcript[i].Content = redacted[i];
                     await _promptStore.UpdateAsync(transcript[i], cancellationToken);
@@ -450,6 +458,12 @@ public sealed class AIConversationPrivacyService
         }
 
         foreach (var text in texts ?? [])
+        {
+            Append(builder, text);
+        }
+
+        // Last, because the text is cut and tool results can be long.
+        foreach (var text in ChatToolCallRedactor.GetTexts(prompts ?? []))
         {
             Append(builder, text);
         }

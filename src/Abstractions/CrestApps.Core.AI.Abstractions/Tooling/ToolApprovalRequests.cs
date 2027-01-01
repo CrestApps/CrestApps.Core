@@ -75,6 +75,16 @@ public static class ToolApprovalRequests
     private const string ToolIdentityProperty = "crestapps.tool_identity";
 
     /// <summary>
+    /// The key of the additional property that holds the approval summary of a request.
+    /// </summary>
+    private const string SummaryProperty = "crestapps.approval_summary";
+
+    /// <summary>
+    /// The most characters of an approval summary that are kept.
+    /// </summary>
+    public const int MaxSummaryLength = 500;
+
+    /// <summary>
     /// The reason given to the model for a call the access gate refused before anyone was asked to approve it.
     /// </summary>
     public const string RefusedReason = "The current user does not have access to make this call, so it was not run and nobody was asked to allow it. Do not make this call again in this reply. Tell the user that this action was not done because they do not have access to it.";
@@ -347,6 +357,93 @@ public static class ToolApprovalRequests
         {
             request.AdditionalProperties[ToolIdentityProperty] = call.ToolIdentity;
         }
+    }
+
+    /// <summary>
+    /// Keeps with an approval request the sentence that tells the person what the call would do (see
+    /// <see cref="AIToolBuilder{TTool}.WithApprovalSummary"/>). It is kept as one line of at most
+    /// <see cref="MaxSummaryLength"/> characters. A sentence with nothing to read removes the one the request had.
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <param name="summary">The sentence, as plain text, or <see langword="null"/>.</param>
+    public static void SetSummary(ToolApprovalRequestContent request, string summary)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        summary = ToSingleLine(summary);
+
+        if (summary is null)
+        {
+            request.AdditionalProperties?.Remove(SummaryProperty);
+
+            return;
+        }
+
+        request.AdditionalProperties ??= [];
+        request.AdditionalProperties[SummaryProperty] = summary;
+    }
+
+    /// <summary>
+    /// Gets the sentence that tells the person what the call of an approval request would do.
+    /// </summary>
+    /// <param name="request">The tool approval request.</param>
+    /// <returns>The sentence, as plain text, or <see langword="null"/> when the request has none.</returns>
+    public static string GetSummary(ToolApprovalRequestContent request)
+    {
+        return request?.AdditionalProperties is { } properties && properties.TryGetValue(SummaryProperty, out var value)
+            ? value as string
+            : null;
+    }
+
+    /// <summary>
+    /// Makes a summary one line of readable text. A title in it can come from another user, so the bidirectional controls
+    /// that show text in another order than it is written, and the tag characters, are removed. The joiners and direction
+    /// marks some languages are written with stay (see <see cref="RemoteToolText.SanitizeContent"/>).
+    /// </summary>
+    /// <param name="summary">The summary.</param>
+    /// <returns>The line, cut and marked when it is too long, or <see langword="null"/> when nothing is left.</returns>
+    private static string ToSingleLine(string summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary))
+        {
+            return null;
+        }
+
+        var builder = new StringBuilder();
+        var needsSpace = false;
+
+        foreach (var character in RemoteToolText.SanitizeContent(summary))
+        {
+            if (char.IsWhiteSpace(character) || char.IsControl(character))
+            {
+                needsSpace = builder.Length > 0;
+
+                continue;
+            }
+
+            if (needsSpace)
+            {
+                builder.Append(' ');
+                needsSpace = false;
+            }
+
+            builder.Append(character);
+
+            if (builder.Length > MaxSummaryLength)
+            {
+                // The mark takes the place of the last character, and a character made of two is never cut in half.
+                builder.Length = char.IsHighSurrogate(builder[MaxSummaryLength - 2])
+                    ? MaxSummaryLength - 2
+                    : MaxSummaryLength - 1;
+                builder.Append('…');
+
+                break;
+            }
+        }
+
+        return builder.Length > 0
+            ? builder.ToString()
+            : null;
     }
 
     /// <summary>

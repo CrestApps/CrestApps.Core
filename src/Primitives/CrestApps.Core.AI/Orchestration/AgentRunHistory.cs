@@ -74,6 +74,7 @@ internal static class AgentRunHistory
 
                     record.Status = ChatTurnToolCallStatus.AwaitingApproval;
                     record.ApprovalRequestId = approval.RequestId;
+                    record.ApprovalSummary = ToolApprovalRequests.GetSummary(approval);
                     ToolApprovalRequests.CopyTool(approval, record);
                     break;
             }
