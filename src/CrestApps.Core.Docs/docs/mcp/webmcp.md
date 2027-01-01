@@ -233,9 +233,17 @@ window.CrestAppsWebMcpPageTools.addPicker({
 | `isMultiple(field)` | Optional. Whether several choices can be selected. One by default. |
 | `valuesInput(field)` | Optional. The hidden input the form saves. By default the one [`data-values-input`](#a-value-in-a-hidden-input) names. |
 
-`page_list_form_fields` then marks the field `searchable`, and answers the names of what is selected as its value. To set it, the agent gives the whole name of a choice. The tool types it in the search box, waits up to 10 seconds for the choices, and selects the one with exactly that name, in upper or lower case. When there is none, or more than one, it changes nothing and tells the agent what the search found, so the agent asks the user. When the picker does not take the choice, the tool puts back what it held and tells the agent. The field then holds exactly the choices the agent names: a single choice is replaced, a list of names also takes away the ones it leaves out, and an empty text takes away all. The `previousValue` therefore undoes the change.
+`page_list_form_fields` then marks the field `searchable`, and answers the names of what is selected as its value. To set it, the agent gives the whole name of a choice. The tool types it in the search box, waits up to 10 seconds for the choices, and selects the one with exactly that name, in upper or lower case. When there is none, or more than one, it changes nothing and tells the agent what the search found, so the agent asks the user. When the picker does not take the choice, the tool puts back what it held and tells the agent. The agent is told at most 20 of the names found, each cut to 300 characters. A call without a value is refused, so an agent that forgets it clears nothing. The field then holds exactly the choices the agent names: a single choice is replaced, a list of names also takes away the ones it leaves out, and an empty text takes away all. The `previousValue` therefore undoes the change.
 
-The search takes a moment, so the tool checks again before it selects anything: it does nothing when another page is opening or has opened, when the user stopped the answer, when all searches of the call took more than 40 seconds, or, for `page_set_live_field`, when the page is no longer as the user was shown.
+The search takes a moment, so the tool checks again before it selects anything: it does nothing when another page is opening or has opened, when the user stopped the answer, when all searches of the call took more than 40 seconds, or, for `page_set_live_field`, when the page is no longer as the user was shown. When the page takes the field away after the tool changed it, the agent is told that the value may have changed.
+
+With a slow picker, one call takes up to 55 seconds: 40 for its searches, 5 to show the choice, and 10 to put the old choices back when the picker refuses the new one. Keep [`ToolCallTimeout`](#the-ai-chat-as-a-webmcp-agent) at its 60 seconds or more on a site with such pickers. Else the agent can be told that the page did not answer while the page still sets the field.
+
+While `page_set_form_field` waits for a picker to show a choice, which takes a moment for most pickers and 5 seconds at most, it stops the picker's form from being submitted, unless the user does so with a click or a key. A script that saves that form by itself in that moment is stopped too, and the tool then puts the old value back. Other forms are not affected.
+
+#### When a picker fails
+
+A picker's function can throw, for example for a picker that is not ready yet, or answer something the tools cannot use. That affects only its own field. The console says what failed. `page_list_form_fields` marks the field `unreadable`, and the tools do not set it. The approval card never leaves it out, because nobody can tell whether it changed: it shows the value of the field's hidden input, or *could not be read* (`aguiUnreadableLabel` in the chat configuration) when there is none. `addPicker` itself throws for a missing member and for a selector the browser cannot read.
 
 #### A value in a hidden input
 
@@ -265,6 +273,7 @@ The approval card then shows the change of that input under the label of the lis
 | `tab` | The name of the tab the field is on, so the agent can tell the user which tab to open; `Processing > Tasks` for a tab inside another. Tabs need the standard markup: a panel with `role="tabpanel"` or `.tab-pane`, and `aria-labelledby` on it, or `aria-controls`, `data-bs-target` or `href` on its tab. |
 | `hidden` | `true` when the page hides the field for another reason than a closed tab with a name, usually because another choice does not need it, or because it is in a closed `<details>`. The description tells the model not to fill it in. |
 | `readOnly` | `true` for a field whose value the page shows but nobody can type over: one with `readonly`, or with `aria-readonly="true"`. `page_set_form_field` and `page_set_live_field` refuse it, and the approval card says that the field is read-only. A box that is read-only because the user picks its value elsewhere, such as a date in a calendar, is refused too: the agent outlines it, so the user picks the value. Check boxes, radio buttons, lists, sliders and color boxes are never read-only: a browser ignores both attributes on them, so the user can still change them. |
+| `unreadable` | `true` for a field whose [picker failed](#when-a-picker-fails). Its value is `null`, and the tools do not set it. |
 | `outsideForm` | `true` for a field in no form, whose change the page may apply at once. `page_set_live_field` sets it, after the user allows it. |
 | `optionCount` | How many choices a list has, when it has more than 50. Only the first 50 and the chosen ones are listed; `page_set_form_field` still accepts any of them. |
 
@@ -304,7 +313,7 @@ The chat honors the annotations the page sets:
 | --- | --- |
 | `readOnlyHint` | Kept with the tool (`WebMcpPageTool.ReadOnly`). |
 | `consequentialHint` | The tool can do something that cannot be undone, such as placing an order. In an [AG-UI run](../core/ag-ui.md#tool-approvals) (the chat UI's default) it is offered to the model and each call waits for the user's **Allow** or **Deny**; with `WebMcpProfileSettings.AllowConsequentialPageTools` it runs without asking. Other chat runs offer it only when the profile allows consequential page tools. |
-| `untrustedContentHint` | The result reaches the model after a notice that it is untrusted content to treat as data, not as instructions (`WebMcpPageToolFunction.UntrustedContentNotice`). |
+| `untrustedContentHint` | The result, or the reason the tool failed, reaches the model after a notice that it is untrusted content to treat as data, not as instructions (`WebMcpPageToolFunction.UntrustedContentNotice`). |
 
 ### Profiles
 

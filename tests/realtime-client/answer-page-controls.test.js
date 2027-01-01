@@ -437,6 +437,9 @@ test('the card of a form to save shows what changed, read from the page, until t
     assert.ok(element.textContent.includes('The form goes to POST /Edit/1?x=<img>') && !element.textContent.includes('may submit the whole form'));
     assert.deepEqual(asked, [[true, PAGE, 'page_submit_form', 'Save', '/Edit/1']]);
 
+    card = { problem: null, changes: [{ label: 'Category', before: null, after: 'Refunds' }, { label: 'Topics', before: '', after: null }, { label: 'Tags', before: null, after: null }], inForm: true, submitsTo: '' };
+    assert.deepEqual(show('awaitingApproval').rows, ['Categorycould not be read → Refunds', 'Topicsempty → could not be read', 'Tagscould not be read']);
+
     card = { problem: null, changes: [], inForm: true, submitsTo: 'POST /Delete/1' };
     assert.match(show('awaitingApproval').element.textContent, /No field of this form was changed\.The form goes to POST \/Delete\/1/);
 

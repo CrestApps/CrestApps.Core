@@ -54,6 +54,7 @@
 			aguiOnLabel: "On",
 			aguiOffLabel: "Off",
 			aguiEmptyLabel: "empty",
+			aguiUnreadableLabel: "could not be read",
 			aguiClearHighlightLabel: "Clear highlight",
 			aguiAllowedLabel: "Allowed",
 			aguiDeniedLabel: "Denied",
@@ -438,8 +439,8 @@
 				readOnly: defaultConfig.aguiReadOnlyLabel,
 				cannotFill: defaultConfig.aguiCannotFillLabel
 			};
-			const show = (value) => typeof value === "boolean" ? escapeHtmlText(value ? defaultConfig.aguiOnLabel : defaultConfig.aguiOffLabel) : value ? escapeHtmlText(value) : "<em>" + escapeHtmlText(defaultConfig.aguiEmptyLabel) + "</em>";
-			let content = problem ? line(problemLabels[problem] || defaultConfig.aguiNoMatchLabel) : !changes.length ? line(defaultConfig.aguiNoChangesLabel) : "<table class=\"ai-chat-agui-tool-fields ai-chat-agui-tool-changes\"><tbody>" + changes.map((change) => "<tr><th scope=\"row\">" + escapeHtmlText(change.label) + "</th><td><div class=\"ai-chat-agui-tool-value\">" + show(change.before) + " → <strong>" + show(change.after) + "</strong></div></td></tr>").join("") + "</tbody></table>";
+			const show = (value) => typeof value === "boolean" ? escapeHtmlText(value ? defaultConfig.aguiOnLabel : defaultConfig.aguiOffLabel) : value ? escapeHtmlText(value) : "<em>" + escapeHtmlText(value === null ? defaultConfig.aguiUnreadableLabel : defaultConfig.aguiEmptyLabel) + "</em>";
+			let content = problem ? line(problemLabels[problem] || defaultConfig.aguiNoMatchLabel) : !changes.length ? line(defaultConfig.aguiNoChangesLabel) : "<table class=\"ai-chat-agui-tool-fields ai-chat-agui-tool-changes\"><tbody>" + changes.map((change) => "<tr><th scope=\"row\">" + escapeHtmlText(change.label) + "</th><td><div class=\"ai-chat-agui-tool-value\">" + (change.before === null && change.after === null ? show(null) : show(change.before) + " → <strong>" + show(change.after) + "</strong>") + "</div></td></tr>").join("") + "</tbody></table>";
 			if (inForm && call.name === "page_set_live_field") content += line(defaultConfig.aguiMaySubmitLabel);
 			if (submitsTo) content += line(String(defaultConfig.aguiSubmitsToLabel).replace("{0}", () => submitsTo));
 			return "<div class=\"ai-chat-agui-tool-section\"><div class=\"ai-chat-agui-tool-section-label\">" + escapeHtmlText(defaultConfig.aguiChangesLabel) + "</div>" + content + "</div>";

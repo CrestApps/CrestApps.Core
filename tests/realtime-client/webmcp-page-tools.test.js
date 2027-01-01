@@ -2464,7 +2464,7 @@ describe('a picker, whose choices load while the user types', () => {
 
         const lost = pickerPage({ value: '3', takes: () => false });
 
-        await assert.rejects(run(lost.list.page_set_form_field, { field: 'Category', value: 'Refunds' }), /what it held before was lost\. Outline it/);
+        await assert.rejects(run(lost.list.page_set_form_field, { field: 'Category', value: 'Refunds' }), /what it held before may be lost\. Outline it/);
         assert.strictEqual(lost.input.value, '');
     });
 
@@ -2484,7 +2484,7 @@ describe('a picker, whose choices load while the user types', () => {
             moved.picker.selected = [known[4]];
             moved.picker.write();
         };
-        await assert.rejects(run(set, { field: 'Category', value: '' }), /The user opened another page meanwhile/);
+        await assert.rejects(run(set, { field: 'Category', value: '' }), /The user opened another page while "Category" was being set, so its value may have changed/);
         assert.strictEqual(moved.input.value, '5', 'what this record held is not put into the other one');
 
         const slow = pickerPage({ value: '3' });
@@ -2599,8 +2599,222 @@ describe('a picker, whose choices load while the user types', () => {
         assert.deepStrictEqual(cardOf(doc), [{ label: 'Category', before: 'Warranty (5)', after: 'Warranty (6)' }]);
     });
 
-    it('needs all the tools need to work it', () => {
+    it('needs all the tools need to work it, and selectors the browser can read', () => {
         assert.throws(() => pageTools.addPicker({ field: 'select', container: 'div', searchBox: 'input' }), /The picker has no "choices"/);
+
+        const answer = () => [];
+
+        window.document = new JSDOM('').window.document;
+
+        try {
+            assert.throws(() => pageTools.addPicker({ field: 'select', container: 'div[', searchBox: 'input', choices: answer, selected: answer, select: answer, remove: answer }), /selector/);
+        } finally {
+            delete window.document;
+        }
+    });
+
+    it('tells the agent when the page takes the field away after it was changed', async () => {
+        const { list, input, picker, doc } = pickerPage({ value: '2' });
+
+        picker.select = () => doc.querySelector('.field').remove();
+
+        await assert.rejects(run(list.page_set_form_field, { field: 'Category', value: 'Shipping' }), (error) => {
+            assert.match(error.message, /took the field "Category" away while "Category" was being set, so its value may have changed\. Tell the user to check it\./);
+            assert.doesNotMatch(error.message, /nothing was set/);
+
+            return true;
+        });
+        assert.strictEqual(input.value, '');
+    });
+
+    it('is cleared by an empty value, and not by one that is missing', async () => {
+        const { doc, list, input } = pickerPage({ value: '2' });
+
+        for (const value of [undefined, null, [null]]) {
+            await assert.rejects(run(list.page_set_form_field, { field: 'Category', value }), /gives no value for the field "Category", so nothing was set/);
+            assert.strictEqual(pageTools.describeChanges(doc, location, 'page_set_live_field', { field: 'Category', value, page }).problem, 'notFound', 'the user is not asked for it');
+            assert.strictEqual(input.value, '2');
+        }
+
+        await run(list.page_set_form_field, { field: 'Category', value: [] });
+        assert.strictEqual(input.value, '');
+    });
+
+    it('tells the agent a part of what a search found, when that is a lot', async () => {
+        const { list, picker } = pickerPage();
+        const found = Array.from({ length: 23 }, (unused, index) => ({ value: String(index), text: `${index} ${'long '.repeat(200)}` }));
+
+        Object.defineProperty(picker, 'found', { get: () => found, set() { } });
+
+        await assert.rejects(run(list.page_set_form_field, { field: 'Category', value: 'Refunds' }), (error) => {
+            assert.match(error.message, /"19 long [^"]*…" and 3 more\. Tell the user/);
+            assert.ok(error.message.length < 20 * 310 + 300, String(error.message.length));
+
+            return true;
+        });
+    });
+
+    it('is put back in the time of one search, however many choices it held', async () => {
+        const { doc, input, picker } = pickerPage({ value: '1,2,3', isMultiple: true, takes: (choice) => choice.value !== '5' });
+        const set = pageTools.createPageTools({ doc, loc: location, searchMs: 400 }).find((tool) => tool.name === 'page_set_form_field');
+        let started = 0;
+
+        // The search stops answering once the picker was changed.
+        picker.remove = () => {
+            picker.selected = [];
+            picker.write();
+            started = started || Date.now();
+        };
+        Object.defineProperty(picker, 'found', { get: () => (started ? null : [known[4]]), set() { } });
+
+        await assert.rejects(run(set, { field: 'Category', value: 'Warranty' }), /did not take the value, and what it held before was put back/);
+        assert.strictEqual(input.value, '1,2,3', 'the picker took them without a search');
+        // Five seconds to see that the choice is refused, then one search for three choices.
+        assert.ok(Date.now() - started < 5000 + 400 + 400, String(Date.now() - started));
+    });
+
+    it('lets the page submit its other forms while it shows a choice, and keep a submit() for later', async () => {
+        const { doc, list, input } = pickerPage({ later: 200, after: '<form id="other"><input name="Draft"></form>' });
+        const forms = doc.defaultView.HTMLFormElement.prototype;
+        const submitted = [];
+        let kept;
+
+        forms.submit = function () { submitted.push(this.id || 'own'); };
+        doc.addEventListener('submit', (event) => submitted.push(event.target.id || 'own'));
+
+        const call = run(list.page_set_form_field, { field: 'Category', value: 'Refunds' });
+
+        while (!doc.querySelector('.test-search').value) {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+
+        while (doc.querySelector('.test-search').value) {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        kept = forms.submit;
+        doc.getElementById('other').submit();
+        doc.getElementById('other').requestSubmit();
+        await call;
+
+        assert.deepStrictEqual([input.value, submitted], ['2', ['other', 'other']]);
+
+        kept.call(doc.querySelector('form'));
+        assert.deepStrictEqual(submitted, ['other', 'other', 'own']);
+    });
+
+    describe('whose own script fails', () => {
+        const failing = { selected: null, isMultiple: null, valuesInput: null };
+        const answer = (member, value) => {
+            if (failing[member]) {
+                return failing[member]();
+            }
+
+            return value;
+        };
+        const broken = () => { throw new TypeError("Cannot read properties of undefined (reading 'items')"); };
+        const inputOf = (field) => field.parentElement.querySelector('input[type="hidden"]');
+        const items = new WeakMap();
+
+        pageTools.addPicker({
+            field: '[data-broken-picker] select',
+            container: '[data-broken-picker]',
+            searchBox: '.test-search',
+            isMultiple: () => answer('isMultiple', true),
+            choices: () => [],
+            selected: (field) => answer('selected', items.get(field) || []),
+            select: () => { },
+            remove: (field, choice) => {
+                // As a picker that hands out its own list.
+                const own = items.get(field);
+
+                own.splice(own.indexOf(choice), 1);
+                inputOf(field).value = own.map((item) => item.value).join(',');
+            },
+            valuesInput: (field) => answer('valuesInput', field.hasAttribute('data-unsaved') ? null : inputOf(field)),
+        });
+
+        function brokenPage(attributes = '') {
+            const doc = formDocument(`<main><form><input name="Title" aria-label="Title" value="Docs"><div data-broken-picker><input type="hidden" name="Ids" value="1,2"><select aria-label="Category" ${attributes}></select></div><button>Save</button></form></main>`);
+
+            globalThis.Event = doc.defaultView.Event;
+            items.set(doc.querySelector('select'), known.slice(0, 2));
+
+            return { doc, list: tools(doc), input: doc.querySelector('[name="Ids"]') };
+        }
+
+        function fail(t, members) {
+            t.mock.method(console, 'warn', () => { });
+            Object.assign(failing, members);
+            t.after(() => Object.assign(failing, { selected: null, isMultiple: null, valuesInput: null }));
+        }
+
+        for (const [what, members] of [
+            ['throws', { selected: broken }],
+            ['answers nothing', { selected: () => undefined }],
+            ['answers a hole', { selected: () => [undefined] }],
+            ['cannot say whether it takes several', { isMultiple: broken }],
+        ]) {
+            it(`stops no other field when it ${what}, and is not set itself`, async (t) => {
+                fail(t, members);
+
+                const { list, input } = brokenPage();
+
+                await run(list.page_get_info);
+
+                const { data } = await run(list.page_list_form_fields);
+                const { data: set } = await run(list.page_set_form_field, { field: 'Title', value: 'New' });
+
+                assert.deepStrictEqual(data.fields.map((field) => [field.label, field.value, !!field.unreadable]), [['Title', 'Docs', false], ['Category', null, true]]);
+                assert.strictEqual(set.field.value, 'New');
+                await assert.rejects(run(list.page_set_form_field, { field: 'Category', value: ['Billing', 'Refunds'] }), /script for the field "Category" failed, so the tools cannot read or set it/);
+                assert.strictEqual(input.value, '1,2');
+            });
+        }
+
+        it('is on the card with the value the form saves', async (t) => {
+            fail(t, { selected: broken });
+
+            const { doc, list, input } = brokenPage();
+
+            await run(list.page_get_info);
+            assert.deepStrictEqual(cardOf(doc), []);
+
+            input.value = '3';
+            assert.deepStrictEqual(cardOf(doc), [{ label: 'Category', before: '1,2', after: '3' }]);
+        });
+
+        it('is on the card as a field nobody could read, also when it is off or only failed at first', async (t) => {
+            for (const attributes of ['data-unsaved', 'disabled']) {
+                fail(t, attributes === 'disabled' ? { valuesInput: broken } : { selected: broken });
+
+                const { doc, list } = brokenPage(attributes);
+
+                await run(list.page_get_info);
+                assert.deepStrictEqual(cardOf(doc), [{ label: 'Category', before: null, after: null }], attributes);
+
+                Object.assign(failing, { selected: null, valuesInput: null });
+
+                if (attributes !== 'disabled') {
+                    assert.deepStrictEqual(cardOf(doc), [{ label: 'Category', before: null, after: 'Billing, Refunds' }]);
+                }
+            }
+
+            const { doc, list } = brokenPage();
+
+            fail(t, { valuesInput: () => ({ 0: 'a jQuery object' }) });
+            await run(list.page_get_info);
+            assert.deepStrictEqual(cardOf(doc), [{ label: 'Category', before: null, after: null }]);
+        });
+
+        it('can hand out its own list, which changes with it', async () => {
+            const { doc, list, input } = brokenPage();
+            const { data } = await run(list.page_set_form_field, { field: 'Category', value: [] });
+
+            assert.deepStrictEqual([input.value, data.previousValue], ['', ['Billing', 'Refunds']]);
+            assert.deepStrictEqual(cardOf(doc), [{ label: 'Category', before: 'Billing, Refunds', after: '' }]);
+        });
     });
 });
 
