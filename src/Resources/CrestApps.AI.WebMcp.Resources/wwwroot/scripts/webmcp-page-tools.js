@@ -980,7 +980,7 @@
 			var isUserActing = false;
 			var userForm = null;
 			function noticeUser(event) {
-				if (event.isTrusted) {
+				if (event.isTrusted && (event.type !== "change" || event.target.tagName === "SELECT")) {
 					var button = event.type === "click" ? event.target.closest(selectors.submit) : null;
 					userForm = button && /^(submit|image)$/.test(button.type) && button.form || userForm;
 					isUserActing = true;

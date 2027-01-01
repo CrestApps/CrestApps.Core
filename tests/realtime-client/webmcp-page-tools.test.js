@@ -2656,6 +2656,33 @@ describe('a picker, whose choices load while the user types', () => {
         }
     });
 
+    it('is put back when a script presses a check box and the page submits the form because of it', async () => {
+        // The browser marks the change of a check box a script presses as the user's own.
+        const { doc, list, input, picker } = pickerPage({ value: '3', before: '<input type="checkbox" name="Admin" aria-label="Admin"><input type="checkbox" name="All" aria-label="All roles">' });
+        const admin = doc.querySelector('[name="Admin"]');
+        const select = picker.select;
+        const submitted = [];
+        const trusted = [];
+
+        doc.defaultView.HTMLFormElement.prototype.submit = () => submitted.push('own');
+        admin.addEventListener('change', (event) => {
+            trusted.push(event.isTrusted);
+            event.target.form.submit();
+        });
+        doc.querySelector('[name="All"]').addEventListener('change', () => admin.click());
+
+        await assert.rejects(run(list.page_set_form_field, { field: 'All roles', value: true }), /submits this form as soon as "All roles" changes/);
+
+        picker.select = (choice) => {
+            select(choice);
+            admin.click();
+        };
+        await assert.rejects(run(list.page_set_form_field, { field: 'Category', value: 'Refunds' }), /submits this form as soon as "Category" changes/);
+
+        assert.ok(trusted.length > 1 && trusted.every(Boolean), 'as in a browser');
+        assert.deepStrictEqual([input.value, submitted], ['3', []]);
+    });
+
     it('lets the user save the form, also when the page checks it first', async () => {
         for (const [button, expected] of [['Save', ['own']], ['Preview', []]]) {
             const { doc, list } = pickerPage({ later: 300, before: '<button type="button">Preview</button>' });

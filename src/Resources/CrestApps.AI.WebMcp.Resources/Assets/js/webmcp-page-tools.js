@@ -1358,7 +1358,9 @@
     var userForm = null;
 
     function noticeUser(event) {
-      if (event.isTrusted) {
+      // The browser also marks the change of a check box as the user's own when a script presses the box. The user's comes
+      // with a click or a key of theirs, except in the list a browser opens for a select.
+      if (event.isTrusted && (event.type !== 'change' || event.target.tagName === 'SELECT')) {
         var button = event.type === 'click' ? event.target.closest(selectors.submit) : null;
 
         userForm = (button && /^(submit|image)$/.test(button.type) && button.form) || userForm;
