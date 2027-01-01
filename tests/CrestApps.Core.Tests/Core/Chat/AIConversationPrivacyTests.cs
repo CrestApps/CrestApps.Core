@@ -631,6 +631,172 @@ public sealed class AIConversationPrivacyTests
         Assert.Null((await service.ProcessAsync(profile, result.Cursor, TestContext.Current.CancellationToken)).Cursor);
     }
 
+    [Theory]
+    [InlineData(AIDataStorageMode.RedactPersonalData)]
+    [InlineData(AIDataStorageMode.MetadataOnly)]
+    public async Task Process_AppliesTheModeAgainToAConversationThatWentOn(AIDataStorageMode mode)
+    {
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1", lastActivityUtc: _now.AddHours(-1));
+        session.Put(new AIConversationPrivacyMetadata { Mode = mode, AppliedUtc = _now.AddHours(-3) });
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Content = "Email me at [EMAIL]", CreatedUtc = _now.AddHours(-4) });
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p2", SessionId = "s1", Content = "Or at dana@example.com", CreatedUtc = _now.AddHours(-1) });
+
+        var handler = new NotesHandler("Agent noted [EMAIL] and dana@example.com.");
+        var service = NewService(sessions, prompts, [handler]);
+        var profile = new AIProfile { ItemId = "profile1" };
+        profile.AlterSettings<AIProfileDataPrivacySettings>(settings => settings.StorageMode = mode);
+
+        // The cursor is the last activity the conversation had when the mode was applied to it.
+        var result = await service.ProcessAsync(profile, _now.AddHours(-4), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result.Applied);
+        Assert.Equal(_now.AddHours(-1), result.Cursor);
+        Assert.True(session.TryGet<AIConversationPrivacyMetadata>(out var metadata));
+        Assert.Equal(_now, metadata.AppliedUtc);
+
+        if (mode == AIDataStorageMode.MetadataOnly)
+        {
+            Assert.Empty(prompts.Prompts);
+            Assert.Null(session.Title);
+            Assert.Null(handler.Notes);
+        }
+        else
+        {
+            Assert.Equal("Email me at [EMAIL]", prompts.Prompts["p1"].Content);
+            Assert.Equal("Or at [EMAIL]", prompts.Prompts["p2"].Content);
+            Assert.Equal(["p2"], prompts.Updated);
+            Assert.Equal("Dana Smith ([EMAIL]) wants a refund.", session.PostSessionResults["Summary"].Value);
+            Assert.Equal("Agent noted [EMAIL] and [EMAIL].", handler.Notes);
+        }
+
+        // Nothing was added since, so there is nothing to do.
+        Assert.False(await service.ApplyAsync(session, mode, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_RedactsWhatTheHubAddsToAnEndedConversation(bool continuesOnNextPage)
+    {
+        await using var host = new ChatTurnTestHost
+        {
+            TimeProvider = new FixedTimeProvider(_now.AddHours(-1)),
+        };
+
+        var message = new { messages = new[] { new { id = "u", role = "user", content = "Where can I write to you?" } } };
+
+        await AnswerAsync(message, "I open the contact page.");
+        host.Session.Status = ChatSessionStatus.Closed;
+
+        Assert.True(await ApplyAsync());
+        Assert.False(await ApplyAsync());
+
+        host.TimeProvider = new FixedTimeProvider(_now.AddHours(1));
+
+        if (continuesOnNextPage)
+        {
+            // A page tool opened another page, where the turn goes on. The conversation stays closed.
+            host.SavedPrompts[^1].Put(new ChatTurnToolActivity { ContinuesOnNextPage = true });
+
+            await AnswerAsync(new { forwardedProps = new { profileId = host.Profile.ItemId, continueRun = true } }, "Write to dana@example.com.");
+            Assert.Equal(ChatSessionStatus.Closed, host.Session.Status);
+        }
+        else
+        {
+            await AnswerAsync(message, "Write to dana@example.com.");
+            Assert.Equal(ChatSessionStatus.Active, host.Session.Status);
+        }
+
+        Assert.True(await ApplyAsync());
+        Assert.Equal("Write to [EMAIL].", host.SavedPrompts[^1].Content);
+
+        Task<bool> ApplyAsync()
+        {
+            var prompts = new InMemoryPromptStore();
+
+            foreach (var prompt in host.SavedPrompts)
+            {
+                prompts.Add(prompt);
+            }
+
+            return NewService(new InMemorySessionStore(), prompts, []).ApplyAsync(host.Session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken);
+        }
+
+        async Task AnswerAsync(object input, string text)
+        {
+            var events = host.CreateHub().RunAgent(host.CreateInput(input), TestContext.Current.CancellationToken);
+            var answer = await host.NextAnswerAsync(TestContext.Current.CancellationToken);
+
+            answer.Write(text);
+            answer.Complete();
+            await ChatTurnTestHost.ReadToEndAsync(events, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task Apply_KeepsThePlaceholdersTheModelTakesForPersonalDetails()
+    {
+        const string redacted = "My name is [NAME], write to [EMAIL]. Member [ID NUMBER].";
+
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1");
+        session.Put(new AIConversationPrivacyMetadata { Mode = AIDataStorageMode.RedactPersonalData, AppliedUtc = _now.AddHours(-3) });
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Content = redacted, CreatedUtc = _now.AddHours(-4) });
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p2", SessionId = "s1", Content = "Orson Card is my name too.", CreatedUtc = _now.AddHours(-1) });
+
+        var utilityModel = new Mock<IChatClient>();
+        utilityModel
+            .Setup(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant,
+                """
+                {"items":[
+                    {"text":"[NAME]","kind":"name"},
+                    {"text":"NAME","kind":"name"},
+                    {"text":"[EMAIL]","kind":"id"},
+                    {"text":"[ID NUMBER]","kind":"name"},
+                    {"text":"Orson Card","kind":"name"}
+                ]}
+                """)));
+
+        Assert.True(await NewService(sessions, prompts, [], utilityModel: utilityModel.Object).ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        Assert.Equal(redacted, prompts.Prompts["p1"].Content);
+        Assert.Equal("[NAME] is my name too.", prompts.Prompts["p2"].Content);
+    }
+
+    [Fact]
+    public async Task Apply_LooksForDetailsInTheNewMessagesOfALongConversationFirst()
+    {
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1");
+        session.Put(new AIConversationPrivacyMetadata { Mode = AIDataStorageMode.RedactPersonalData, AppliedUtc = _now.AddHours(-3) });
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Content = new string('x', 30_000), CreatedUtc = _now.AddHours(-4) });
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p2", SessionId = "s1", Content = "Marcus is new here.", CreatedUtc = _now.AddHours(-1) });
+
+        var utilityModel = new Mock<IChatClient>();
+        utilityModel
+            .Setup(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<ChatMessage> messages, ChatOptions _, CancellationToken _) => new ChatResponse(new ChatMessage(
+                ChatRole.Assistant,
+                messages.Any(message => message.Text.Contains("Marcus"))
+                    ? """{"items":[{"text":"Marcus","kind":"name"}]}"""
+                    : """{"items":[]}""")));
+
+        Assert.True(await NewService(sessions, prompts, [], utilityModel: utilityModel.Object).ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        Assert.Equal("[NAME] is new here.", prompts.Prompts["p2"].Content);
+    }
+
     [Fact]
     public async Task Process_DeletesConversationsPastTheRetention()
     {

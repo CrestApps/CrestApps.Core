@@ -68,27 +68,33 @@ For each profile, `ProcessAsync`:
 1. Walks the profile's conversations in the order of their last activity, from the cursor (or from
    `StorageModeSinceUtc` on the first call), up to `SettleTime` ago. It stops at the first conversation still active
    or with post-session processing pending, so none is passed over, and at the first one that fails, which is
-   tried again on the next call. Each finished conversation gets the storage mode once: it is marked with
-   `AIConversationPrivacyMetadata`, and its stored remote address is cleared.
+   tried again on the next call. Each finished conversation gets the storage mode: it is marked with
+   `AIConversationPrivacyMetadata`, and its stored remote address is cleared. A conversation the user continues
+   afterwards gets the mode again once it has ended again, so what was added to it is redacted or deleted too.
 2. Deletes up to `BatchSize` conversations past `RetentionDays`, with their prompts and whatever the handlers delete.
 3. Returns the new cursor, or `null` when the profile keeps everything so the host forgets it.
 
 `ApplyAsync(session, mode)` and `DeleteAsync(sessionId)` are public for one-off use, such as a "forget this
-conversation" request. `DeleteAsync` deletes a conversation of any user, visitor or system channel through
+conversation" request. `ApplyAsync` does nothing for a conversation without activity (`LastActivityUtc`) since the mode
+was applied to it. `DeleteAsync` deletes a conversation of any user, visitor or system channel through
 `IAIChatSessionStore.DeleteAsync`, and tells the `IAIChatSessionHandler`s before and after.
 
 ## Finding personal details
 
 Email addresses, phone numbers, payment card numbers (checked with the Luhn algorithm) and US social security
 numbers are recognized by pattern in `AIPersonalDataRedactor`. Names, street addresses, dates of birth and identity
-numbers can't be, so `RedactPersonalData` asks the utility deployment for them once per conversation, over all of its
-text at once, so a name given in the first message is also taken out of the summary written from it. Each part of a
+numbers can't be, so `RedactPersonalData` asks the utility deployment for them, over all of the conversation's text at
+once, so a name given in the first message is also taken out of the summary written from it. Each part of a
 full name is redacted on its own too. Without a utility deployment only the patterns are used. The request is metered
 with the `AIUsagePurposes.PersonalDataRedaction` purpose.
 
 The names in `NamesToKeep` are told to the utility deployment as not personal data, and are dropped from what it
 returns even when it lists one anyway. A handler can add the names it knows (for example the persona's assistant name)
 to `context.NamesToKeep` while collecting, and `ApplyAsync(session, mode, namesToKeep, ct)` takes them directly.
+
+When a conversation went on after it was redacted, it is redacted again as a whole. The utility deployment reads at most
+24,000 characters, so the messages added since come first. It is told that placeholders are not personal data, and one it
+lists anyway is dropped, so `[EMAIL]` stays `[EMAIL]`.
 
 A transcript is redacted one speaker's turns at a time, read as one stream with the other speakers' short turns (up to
 400 characters) left out. The patterns are found in the stream, so a detail dictated over several turns ("my email is
@@ -159,6 +165,9 @@ public sealed class EvaluationPrivacyHandler : AIConversationPrivacyHandlerBase
 - `ApplyingAsync` runs once the details are found: redact with `context.Redact(text)`, or clear for `MetadataOnly`,
   and save.
 - `DeletingAsync` runs before a conversation is deleted.
+
+`CollectingAsync` and `ApplyingAsync` run again when the conversation goes on after the mode was applied, so they must
+accept data that is already redacted or cleared. `context.Redact` leaves its own placeholders as they are.
 
 `CrestApps.Core.AI.Documents` registers one that deletes a deleted conversation's documents.
 
