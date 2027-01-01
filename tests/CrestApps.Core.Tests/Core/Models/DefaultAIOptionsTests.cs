@@ -140,6 +140,17 @@ public sealed class DefaultAIOptionsTests
     }
 
     [Fact]
+    public void ApplySiteOverrides_WhenCacheExpirationIsTooLong_LowersItToTheMaximum()
+    {
+        var options = new DefaultAIOptions
+        {
+            DistributedCacheExpiration = TimeSpan.MaxValue,
+        };
+
+        Assert.Equal(TimeSpan.FromDays(365), options.ApplySiteOverrides(null).DistributedCacheExpiration);
+    }
+
+    [Fact]
     public void ApplySiteOverrides_KeepsTheConfiguredCacheExpiration()
     {
         var options = new DefaultAIOptions

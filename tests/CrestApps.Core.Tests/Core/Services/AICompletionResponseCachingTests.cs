@@ -1,11 +1,17 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CrestApps.Core.AI;
+using CrestApps.Core.AI.AzureAIInference;
+using CrestApps.Core.AI.AzureAIInference.Services;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Completions;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Handlers;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Ollama;
+using CrestApps.Core.AI.Ollama.Services;
+using CrestApps.Core.AI.OpenAI;
+using CrestApps.Core.AI.OpenAI.Services;
 using CrestApps.Core.AI.Services;
 using CrestApps.Core.Templates.Services;
 using Microsoft.Extensions.AI;
@@ -40,7 +46,7 @@ public sealed class AICompletionResponseCachingTests
     private readonly TestClock _clock = new();
     private readonly MemoryDistributedCache _cache;
     private readonly CountingChatClient _provider = new();
-    private readonly DefaultAIOptions _options = new();
+    private DefaultAIOptions _options = new();
 
     public AICompletionResponseCachingTests()
     {
@@ -179,6 +185,48 @@ public sealed class AICompletionResponseCachingTests
         Assert.Equal("answer 2", changed);
     }
 
+    [Fact]
+    public async Task SameRequest_AfterTheConnectionPointsToAnotherEndpoint_IsNotAnsweredFromTheCache()
+    {
+        // The deployment names its connection and stays the same when the connection is edited.
+        _provider.Endpoint = new Uri("https://one.example.com/v1");
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"));
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"));
+
+        _provider.Endpoint = new Uri("https://two.example.com/v1");
+        var changed = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"));
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 1", second);
+        Assert.Equal("answer 2", changed);
+    }
+
+    [Theory]
+    [InlineData(typeof(OpenAIClientProvider))]
+    [InlineData(typeof(OllamaAIClientProvider))]
+    [InlineData(typeof(AzureAIInferenceClientProvider))]
+    public async Task ClientOfAProviderThatCaches_ReportsTheEndpointOfItsConnection(Type providerType)
+    {
+        // The cache key takes the endpoint from here. Without it, an edited connection would keep its old answers.
+        using var services = new ServiceCollection()
+            .AddCoreAIOpenAI()
+            .AddCoreAIOllama()
+            .AddCoreAIAzureAIInference()
+            .BuildServiceProvider();
+
+        var provider = (IAIClientProvider)ActivatorUtilities.CreateInstance(services, providerType);
+        var connection = new AIProviderConnectionEntry(new Dictionary<string, object>
+        {
+            ["Endpoint"] = "https://one.example.com/v1",
+            ["ApiKey"] = "test-key",
+            ["AuthenticationType"] = "ApiKey",
+        });
+
+        using var client = await provider.GetChatClientAsync(connection, "test-model");
+
+        Assert.Equal(new Uri("https://one.example.com/v1"), client.GetService<ChatClientMetadata>()?.ProviderUri);
+    }
+
     public static TheoryData<string, bool> FailedAnswers()
     {
         var data = new TheoryData<string, bool>();
@@ -206,6 +254,21 @@ public sealed class AICompletionResponseCachingTests
         Assert.Equal("answer 2", second);
         Assert.Equal("answer 2", third);
         Assert.Equal(2, _provider.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnswerOfAConversationTheProviderKeeps_IsNotServedToAnotherSession(bool streaming)
+    {
+        _provider.FirstAnswer = CreateAnswer(ChatFinishReason.Stop, new TextContent("answer of user one"));
+        _provider.FirstAnswer.ConversationId = "conversation-of-user-one";
+
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-2"), streaming);
+
+        Assert.Equal("answer of user one", first);
+        Assert.Equal("answer 2", second);
     }
 
     [Theory]
@@ -350,6 +413,24 @@ public sealed class AICompletionResponseCachingTests
 
         Assert.Equal("answer 1", first);
         Assert.Equal("answer 2", second);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VeryLongConfiguredExpiration_StillCachesTheAnswer(bool streaming)
+    {
+        // Resolved the way the container does it, which lowers the value to one the cache can store.
+        _options = new DefaultAIOptions
+        {
+            DistributedCacheExpiration = TimeSpan.MaxValue,
+        }.ApplySiteOverrides(null);
+
+        var first = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 1", second);
     }
 
     private static AIDeployment CreateDeployment()
@@ -502,6 +583,8 @@ public sealed class AICompletionResponseCachingTests
 
         public ChatResponse FirstAnswer { get; set; }
 
+        public Uri Endpoint { get; set; }
+
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions options = null,
@@ -544,6 +627,11 @@ public sealed class AICompletionResponseCachingTests
 
         public object GetService(Type serviceType, object serviceKey = null)
         {
+            if (serviceKey is null && serviceType == typeof(ChatClientMetadata) && Endpoint is not null)
+            {
+                return new ChatClientMetadata(TestProviderMarker.ClientName, Endpoint);
+            }
+
             return serviceKey is null && serviceType.IsInstanceOfType(this)
                 ? this
                 : null;

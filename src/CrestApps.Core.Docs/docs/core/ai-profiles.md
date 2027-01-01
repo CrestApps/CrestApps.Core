@@ -101,10 +101,12 @@ These requests are never cached:
 - a request with a `ChatOptions.RawRepresentationFactory`, because the cache cannot compare what the factory adds
 
 A failed answer is not cached either, so the next request asks the model again. That is an answer with an error or a
-refusal (`ErrorContent`), one the provider's content filter stopped, and one without anything to show.
+refusal (`ErrorContent`), one the provider's content filter stopped, and one without anything to show. Nor is an answer
+with a `ConversationId`: it belongs to a conversation the provider keeps, and the next one who asks can be another user.
 
 A cached answer expires one hour after the model gave it, however often it is used. Change that for the whole host with
-`DefaultAIOptions.DistributedCacheExpiration`; a value that is not positive falls back to one hour:
+`DefaultAIOptions.DistributedCacheExpiration`; a value that is not positive falls back to one hour, and one of more than
+365 days is lowered to 365 days:
 
 ```csharp
 builder.Services.Configure<DefaultAIOptions>(options =>
@@ -115,9 +117,10 @@ builder.Services.Configure<DefaultAIOptions>(options =>
 
 A deployment that is edited starts without its old answers, whether it is stored or configured and however it is saved:
 its name, model, connection name and properties (the endpoint, the API key, the capabilities and parameters, the prices)
-are part of the comparison. Editing the connection it uses does not clear them, so they are used until they expire. Turn
-caching off for a profile whose answers must vary or stay current, or for the whole host with
-`DefaultAIOptions.EnableDistributedCaching`.
+are part of the comparison. So is the endpoint its client calls, which covers a connection that is pointed at another
+endpoint; any other edit of the connection, such as a new API key, does not clear the answers. Your own client takes part
+in this when its `IChatClient` returns a `ChatClientMetadata` with a `ProviderUri`. Turn caching off for a profile whose
+answers must vary or stay current, or for the whole host with `DefaultAIOptions.EnableDistributedCaching`.
 
 ### 4. Orchestration and tool usage
 

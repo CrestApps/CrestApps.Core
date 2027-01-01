@@ -38,7 +38,8 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
 
         // The options name no model, so without these the same request to two deployments would share one answer. The
         // properties hold the rest of what an edit can change, for example the deployment's own endpoint. The modification
-        // time alone does not cover that: only the deployment manager sets it, and a configured deployment has none.
+        // time alone does not cover that: only the deployment manager sets it, and a configured deployment has none. The
+        // endpoint the client calls is here too, because most deployments take it from their connection.
         CacheKeyAdditionalValues =
         [
             deployment.ClientName,
@@ -47,6 +48,7 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
             deployment.ModelName,
             deployment.ModifiedUtc,
             JsonSerializer.Serialize(deployment.Properties, ExtensibleEntityExtensions.JsonSerializerOptions),
+            innerClient.GetService<ChatClientMetadata>()?.ProviderUri?.ToString(),
         ];
     }
 
@@ -66,15 +68,15 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
     }
 
     /// <summary>
-    /// Stores an answer until it expires, unless it is a failed one. The base class stores every answer, without an
-    /// expiration.
+    /// Stores an answer until it expires, unless it cannot be given to others. The base class stores every answer, without
+    /// an expiration.
     /// </summary>
     /// <param name="key">The cache key.</param>
     /// <param name="value">The answer.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     protected override Task WriteCacheAsync(string key, ChatResponse value, CancellationToken cancellationToken)
     {
-        if (!IsUsableAnswer(value))
+        if (!CanBeShared(value))
         {
             return Task.CompletedTask;
         }
@@ -83,8 +85,8 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
     }
 
     /// <summary>
-    /// Stores the updates of a streamed answer until they expire, unless the answer is a failed one. The base class stores
-    /// every answer, without an expiration.
+    /// Stores the updates of a streamed answer until they expire, unless the answer cannot be given to others. The base
+    /// class stores every answer, without an expiration.
     /// </summary>
     /// <param name="key">The cache key.</param>
     /// <param name="value">The updates of the answer.</param>
@@ -94,7 +96,7 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
         IReadOnlyList<ChatResponseUpdate> value,
         CancellationToken cancellationToken)
     {
-        if (!IsUsableAnswer(value.ToChatResponse()))
+        if (!CanBeShared(value.ToChatResponse()))
         {
             return Task.CompletedTask;
         }
@@ -103,13 +105,20 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
     }
 
     /// <summary>
-    /// Determines whether an answer is worth giving to the next one who asks. A provider does not throw for every failure:
-    /// it can also return an error or a refusal as content, stop at its content filter, or return nothing to show.
+    /// Determines whether an answer can be given to the next one who asks. A failed one is not worth it, and a provider does
+    /// not throw for every failure: it can also return an error or a refusal as content, stop at its content filter, or
+    /// return nothing to show. An answer that belongs to a conversation the provider keeps is for its own user only.
     /// </summary>
     /// <param name="response">The answer of the provider.</param>
     /// <returns><see langword="true"/> when the answer can be stored.</returns>
-    private static bool IsUsableAnswer(ChatResponse response)
+    private static bool CanBeShared(ChatResponse response)
     {
+        // Whoever gets the id of a conversation can continue it, and the next one who asks can be another user.
+        if (!string.IsNullOrEmpty(response.ConversationId))
+        {
+            return false;
+        }
+
         if (response.FinishReason == ChatFinishReason.ContentFilter)
         {
             return false;
