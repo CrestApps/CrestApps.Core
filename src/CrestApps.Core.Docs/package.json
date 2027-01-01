@@ -49,7 +49,7 @@
     "css-select": "^7.0.0",
     "css-what": "^8.1.0",
     "domutils": "^4.1.2",
-    "minimatch": "^11.0.18",
+    "minimatch": "^11.0.25",
     "parse5": "^8.1.1",
     "postcss-selector-parser": "^7.1.8",
     "serialize-javascript": "^7.0.3",
