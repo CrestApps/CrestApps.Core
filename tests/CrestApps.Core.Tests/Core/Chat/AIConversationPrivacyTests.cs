@@ -1,8 +1,10 @@
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Chat;
 using CrestApps.Core.AI.Chat.Privacy;
+using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.Extensions;
 using CrestApps.Core.Models;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -412,17 +414,215 @@ public sealed class AIConversationPrivacyTests
         Assert.False(await service.DeleteAsync("missing", TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task Apply_RedactsTheStoredToolCallsAndTheAgentRuns()
+    {
+        var prompts = new InMemoryPromptStore();
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls =
+            [
+                NewToolCall(
+                    "c1",
+                    ChatTurnToolCallStatus.Completed,
+                    "{\"to\":\"dana@example.com\",\"copies\":2,\"phone\":7025550147,\"score\":0.8234567891}",
+                    "{\"sent\":[{\"dana@example.com\":true}],\"note\":\"Call 702 555 0147\"}"),
+                NewToolCall("c2", ChatTurnToolCallStatus.Failed, "{}", "No mailbox for dana@example.com."),
+            ],
+            AgentRuns =
+            [
+                new ChatTurnAgentRun
+                {
+                    CallId = "c1",
+                    ToolCalls = [NewToolCall("a1", ChatTurnToolCallStatus.Completed, "{\"q\":\"dana@example.com\"}", "[\"702 555 0147\"]")],
+                },
+            ],
+        };
+
+        var stored = await ApplyToToolCallsAsync(prompts, activity);
+
+        var call = stored.ToolCalls[0];
+        Assert.Equal("{\"to\":\"[EMAIL]\",\"copies\":2,\"phone\":\"[PHONE]\",\"score\":0.8234567891}", call.Arguments);
+        Assert.Equal("{\"sent\":[{\"[EMAIL]\":true}],\"note\":\"Call [PHONE]\"}", call.Result);
+        Assert.Equal(ChatTurnToolCallStatus.Completed, call.Status);
+        Assert.Equal("No mailbox for [EMAIL].", stored.ToolCalls[1].Result);
+
+        var agentCall = Assert.Single(Assert.Single(stored.AgentRuns).ToolCalls);
+        Assert.Equal("{\"q\":\"[EMAIL]\"}", agentCall.Arguments);
+        Assert.Equal("[\"[PHONE]\"]", agentCall.Result);
+        Assert.Equal(["p1"], prompts.Updated);
+    }
+
+    [Theory]
+    [InlineData("{\"a@example.com\":1,\"b@example.com\":2}", "{\"[EMAIL]\":1,\"[EMAIL] 2\":2}")]
+    [InlineData("{\"note\":\"\\ud800 a@example.com\"}", "{\"note\":\"\\ud800 [EMAIL]\"}")]
+    [InlineData("{\"cut\":\"a@example.com…", "{\"cut\":\"[EMAIL]…")]
+    public async Task Apply_RedactsAToolResultThatIsNotPlainJson(string result, string expected)
+    {
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls = [NewToolCall("c1", ChatTurnToolCallStatus.Completed, "{}", result)],
+        };
+
+        var stored = await ApplyToToolCallsAsync(new InMemoryPromptStore(), activity);
+
+        Assert.Equal(expected, stored.ToolCalls[0].Result);
+    }
+
+    [Fact]
+    public async Task Apply_LeavesAMessageWhoseToolCallsHoldNoPersonalData()
+    {
+        var prompts = new InMemoryPromptStore();
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls = [NewToolCall("c1", ChatTurnToolCallStatus.Completed, "{ \"pageId\": \"page-1\" }", "Done.")],
+        };
+
+        var stored = await ApplyToToolCallsAsync(prompts, activity);
+
+        Assert.Equal("{ \"pageId\": \"page-1\" }", stored.ToolCalls[0].Arguments);
+        Assert.Empty(prompts.Updated);
+    }
+
+    [Theory]
+    [InlineData(ChatTurnToolCallStatus.AwaitingApproval, false)]
+    [InlineData(ChatTurnToolCallStatus.AwaitingClient, false)]
+    [InlineData(ChatTurnToolCallStatus.Requested, true)]
+    public async Task Apply_StopsAPausedTurnWhoseCallsWouldRunWithRedactedArguments(ChatTurnToolCallStatus status, bool needsNoApproval)
+    {
+        var waiting = NewToolCall("c2", status, "{\"to\":\"dana@example.com\"}", null);
+        waiting.NeedsNoApproval = needsNoApproval;
+
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls =
+            [
+                NewToolCall("c1", ChatTurnToolCallStatus.Completed, "{}", "Found."),
+                waiting,
+                NewToolCall("c3", ChatTurnToolCallStatus.AwaitingApproval, "{\"pageId\":\"page-1\"}", null),
+            ],
+        };
+
+        var stored = await ApplyToToolCallsAsync(new InMemoryPromptStore(), activity);
+
+        Assert.False(stored.HasPendingCalls);
+        Assert.Equal(ChatTurnToolCallStatus.Completed, stored.ToolCalls[0].Status);
+        Assert.Equal(ChatTurnToolCallStatus.Stopped, stored.ToolCalls[1].Status);
+        Assert.Equal("{\"to\":\"[EMAIL]\"}", stored.ToolCalls[1].Arguments);
+        Assert.Equal(ChatTurnToolCallStatus.Stopped, stored.ToolCalls[2].Status);
+    }
+
+    [Fact]
+    public async Task Apply_StopsAPausedAgentWhoseCallWouldRunWithRedactedArguments()
+    {
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls = [NewToolCall("c1", ChatTurnToolCallStatus.AwaitingApproval, "{\"task\":\"Send the invoice.\"}", null)],
+            AgentRuns =
+            [
+                new ChatTurnAgentRun
+                {
+                    CallId = "c1",
+                    ToolCalls = [NewToolCall("a1", ChatTurnToolCallStatus.AwaitingApproval, "{\"to\":\"dana@example.com\"}", null)],
+                },
+            ],
+        };
+
+        var stored = await ApplyToToolCallsAsync(new InMemoryPromptStore(), activity);
+
+        Assert.False(stored.HasPendingCalls);
+        Assert.Equal(ChatTurnToolCallStatus.Stopped, stored.ToolCalls[0].Status);
+        Assert.Empty(stored.AgentRuns);
+    }
+
+    [Fact]
+    public async Task Apply_KeepsAPausedTurnWaiting_WhenWhatItWouldRunHoldsNoPersonalData()
+    {
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls =
+            [
+                NewToolCall("c1", ChatTurnToolCallStatus.Completed, "{}", "Written by dana@example.com."),
+                NewToolCall("c2", ChatTurnToolCallStatus.AwaitingApproval, "{\"pageId\":\"page-1\"}", null),
+            ],
+        };
+
+        var stored = await ApplyToToolCallsAsync(new InMemoryPromptStore(), activity);
+
+        Assert.True(stored.HasPendingCalls);
+        Assert.Equal("Written by [EMAIL].", stored.ToolCalls[0].Result);
+        Assert.Equal(ChatTurnToolCallStatus.AwaitingApproval, stored.ToolCalls[1].Status);
+    }
+
+    [Fact]
+    public async Task Apply_AsksForTheDetailsThatOnlyAToolCallHolds()
+    {
+        string asked = null;
+        var chatClient = new Mock<IChatClient>();
+        chatClient
+            .Setup(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .Callback((IEnumerable<ChatMessage> messages, ChatOptions _, CancellationToken _) => asked = messages.Last().Text)
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant, "{\"items\":[{\"text\":\"Jordan Reyes\",\"kind\":\"name\"}]}")));
+        var activity = new ChatTurnToolActivity
+        {
+            ToolCalls = [NewToolCall("c1", ChatTurnToolCallStatus.Completed, "{\"id\":\"page-1\"}", "{\"owner\":\"Jordan Reyes\"}")],
+        };
+
+        var stored = await ApplyToToolCallsAsync(new InMemoryPromptStore(), activity, chatClient.Object);
+
+        Assert.Contains("Jordan Reyes", asked);
+        Assert.Equal("{\"owner\":\"[NAME]\"}", stored.ToolCalls[0].Result);
+    }
+
+    private static ChatTurnToolCall NewToolCall(string callId, ChatTurnToolCallStatus status, string arguments, string result)
+    {
+        return new ChatTurnToolCall
+        {
+            CallId = callId,
+            Name = "send_message",
+            Arguments = arguments,
+            Result = result,
+            Status = status,
+        };
+    }
+
+    private static async Task<ChatTurnToolActivity> ApplyToToolCallsAsync(
+        InMemoryPromptStore prompts,
+        ChatTurnToolActivity activity,
+        IChatClient utilityClient = null)
+    {
+        var sessions = new InMemorySessionStore();
+        var session = new AIChatSession { SessionId = "s1", ProfileId = "profile1", Status = ChatSessionStatus.Closed };
+        sessions.Add(session);
+
+        var prompt = new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Role = ChatRole.Assistant };
+        prompt.Put(activity);
+        prompts.Add(prompt);
+
+        var service = NewService(sessions, prompts, [], utilityClient: utilityClient);
+
+        Assert.True(await service.ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+        Assert.True(prompts.Prompts["p1"].TryGet<ChatTurnToolActivity>(out var stored));
+
+        return stored;
+    }
+
     private static AIConversationPrivacyService NewService(
         InMemorySessionStore sessions,
         InMemoryPromptStore prompts,
         IEnumerable<IAIConversationPrivacyHandler> privacyHandlers,
-        IEnumerable<IAIChatSessionHandler> sessionHandlers = null)
+        IEnumerable<IAIChatSessionHandler> sessionHandlers = null,
+        IChatClient utilityClient = null)
     {
         // Without a utility deployment only the patterns are used, so no model is asked.
+        var clientFactory = new Mock<IAIClientFactory>();
+        clientFactory
+            .Setup(factory => factory.CreateChatClientAsync(It.IsAny<AIDeployment>(), It.IsAny<Action<ChatClientBuilder>>()))
+            .ReturnsAsync(utilityClient);
         var deploymentManager = new Mock<IAIDeploymentManager>();
         deploymentManager
             .Setup(manager => manager.ResolveSlotAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((AIDeployment)null);
+            .ReturnsAsync(utilityClient is null ? null : new AIDeployment { ItemId = "utility" });
 
         return new AIConversationPrivacyService(
             sessions,
@@ -430,7 +630,7 @@ public sealed class AIConversationPrivacyTests
             sessionHandlers ?? [],
             privacyHandlers,
             deploymentManager.Object,
-            null,
+            clientFactory.Object,
             Options.Create(new AIConversationPrivacyOptions()),
             new FixedTimeProvider(new DateTimeOffset(_now)),
             NullLogger<AIConversationPrivacyService>.Instance);

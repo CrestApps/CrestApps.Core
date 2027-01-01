@@ -14,7 +14,7 @@ Each AI profile chooses a storage mode and an optional retention in `AIProfileDa
 | Setting | Values | Meaning |
 | --- | --- | --- |
 | `StorageMode` | `Everything` (default) | The transcript, summaries and extracted fields are kept as they were. |
-| | `RedactPersonalData` | Names, addresses, phone numbers, email addresses, card and identity numbers are replaced with placeholders such as `[NAME]` and `[EMAIL]` in the transcript, the title, the post-session results and the extracted fields. |
+| | `RedactPersonalData` | Names, addresses, phone numbers, email addresses, card and identity numbers are replaced with placeholders such as `[NAME]` and `[EMAIL]` in the transcript, the arguments and results of the [stored tool calls](#tool-calls), the title, the post-session results and the extracted fields. |
 | | `MetadataOnly` | The transcript is deleted, and the title, post-session results and extracted values are cleared. Times, status, outcomes and scores are kept. |
 | `StorageModeSinceUtc` | a time | When the mode was chosen. Conversations active before it are left as they were. |
 | `RetentionDays` | a number of days, or `null` | Conversations with no activity for this long are deleted. |
@@ -86,6 +86,9 @@ text at once, so a name given in the first message is also taken out of the summ
 full name is redacted on its own too. Without a utility deployment only the patterns are used. The request is metered
 with the `AIUsagePurposes.PersonalDataRedaction` purpose.
 
+The utility deployment is asked about the first 24,000 characters: the transcript and the other texts first, then what
+the tool calls hold. The patterns are applied to all of it, however long.
+
 The names in `NamesToKeep` are told to the utility deployment as not personal data, and are dropped from what it
 returns even when it lists one anyway. A handler can add the names it knows (for example the persona's assistant name)
 to `context.NamesToKeep` while collecting, and `ApplyAsync(session, mode, namesToKeep, ct)` takes them directly.
@@ -102,6 +105,21 @@ pronoun is not.
 
 `AIPersonalDataRedactor.Redact(text, terms)` can be used on its own for any text, and `RedactConversation(speakers, turns, terms)` for
 a whole transcript.
+
+## Tool calls
+
+An assistant message keeps the tool calls it made, and the calls of an [agent](./agents.md) that paused, with their
+arguments and results. `RedactPersonalData` redacts both:
+
+- A JSON object or array is redacted value by value, keys included, so it stays JSON. A whole number that reads as a
+  phone or card number becomes a placeholder string; other numbers are left as they are. Any other text is redacted as
+  text.
+- A turn that still waits for an approval or for the client's result is **stopped**, and cannot be resumed, when the
+  arguments of a call it would still run were changed: a tool never runs with a placeholder where a value was. Its
+  waiting calls show as stopped and the paused agent runs are removed. A waiting turn whose arguments are unchanged
+  still waits.
+
+`MetadataOnly` deletes the messages, and their tool calls with them.
 
 ## Data kept elsewhere
 

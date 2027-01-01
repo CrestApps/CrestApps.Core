@@ -212,8 +212,13 @@ public sealed class AIConversationPrivacyService
         else
         {
             // Everything is read first and the details found in all of it at once, so a name the customer gave in
-            // the first turn is also taken out of the summary written from it.
-            context.Terms = await FindPersonalDataAsync(CollectText(session, prompts, context.Texts), context.NamesToKeep, cancellationToken);
+            // the first turn is also taken out of the summary written from it. What the tool calls hold comes last,
+            // so a long tool result never pushes the transcript out of the text the model is asked about.
+            var toolTexts = prompts.SelectMany(prompt => prompt.TryGet<ChatTurnToolActivity>(out var activity)
+                ? AIToolActivityRedactor.GetTexts(activity)
+                : []);
+
+            context.Terms = await FindPersonalDataAsync(CollectText(session, prompts, context.Texts.Concat(toolTexts)), context.NamesToKeep, cancellationToken);
 
             // A detail dictated over several turns of one speaker ("mike at", a short line of the assistant, then
             // "example.com") is found in the speaker's turns read as one stream, and replaced in each of them.
@@ -224,9 +229,23 @@ public sealed class AIConversationPrivacyService
 
             for (var i = 0; i < transcript.Count; i++)
             {
+                var isChanged = false;
+
                 if (!string.Equals(redacted[i], transcript[i].Content, StringComparison.Ordinal))
                 {
                     transcript[i].Content = redacted[i];
+                    isChanged = true;
+                }
+
+                if (transcript[i].TryGet<ChatTurnToolActivity>(out var activity) &&
+                    AIToolActivityRedactor.Redact(activity, context.Redact) is { } redactedActivity)
+                {
+                    transcript[i].Put(redactedActivity);
+                    isChanged = true;
+                }
+
+                if (isChanged)
+                {
                     await _promptStore.UpdateAsync(transcript[i], cancellationToken);
                 }
             }
