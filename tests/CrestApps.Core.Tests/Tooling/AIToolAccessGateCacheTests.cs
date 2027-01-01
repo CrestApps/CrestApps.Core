@@ -153,7 +153,7 @@ public sealed class AIToolAccessGateCacheTests
             .WithAccessCheck(AIToolAccessSubject.Create(AIToolAccessSubjectType.ToolInstance, "delete_item", null, AIToolAccessRule.SignedInUser, AIToolKind.Destructive, requiresApproval: true));
 
         // Act
-        var refused = await ToolApprovalAccessCheckChatClient.IsRefusedAsync(services, new FunctionCallContent("c1", "delete_item"), [tool], TestContext.Current.CancellationToken);
+        var (refused, _) = await ToolApprovalAccessCheckChatClient.CheckAsync(services, new FunctionCallContent("c1", "delete_item"), [tool], TestContext.Current.CancellationToken);
 
         // Assert
         Assert.True(refused);

@@ -235,6 +235,19 @@ public sealed class ChatHistoryPageBuilderTests
         Assert.Equal("""{"field":"Title"}""", call.Arguments);
     }
 
+    [Fact]
+    public void Build_CallWithoutDetails_KeepsTheSentenceThePersonWasAskedWith()
+    {
+        var stored = Call("allowed", ChatTurnToolCallStatus.Approved, """{"id":1}""", _longText);
+        stored.ApprovalSummary = "Delete the page \"Holiday schedule\"";
+        AIChatSessionPrompt[] prompts = [User("q1"), Assistant("a1", calls: stored), User("q2"), Assistant("a2")];
+
+        var message = Build(prompts, 10).Messages[1];
+
+        Assert.Equal(["allowed"], message.ToolCallsWithoutDetails);
+        Assert.Equal(stored.ApprovalSummary, Assert.Single(message.ToolCalls).ApprovalSummary);
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("[1,2]")]

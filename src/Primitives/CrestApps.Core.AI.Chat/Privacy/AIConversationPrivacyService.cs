@@ -27,6 +27,7 @@ public sealed class AIConversationPrivacyService
         street address or part of one, a date of birth, or an account, member, policy, driver's license, passport or
         other identity number. Do not list the business, its products, its staff's first names, the assistant's own
         name, cities or countries on their own, order numbers, prices or dates that are not a date of birth.
+        A placeholder such as [NAME] or [EMAIL] stands for a detail that was already taken out, so never list it.
         Copy each detail exactly as it appears in the text.
         Answer only with JSON: {"items": [{"text": "", "kind": "name|address|birthdate|id"}]}.
         """;
@@ -160,7 +161,8 @@ public sealed class AIConversationPrivacyService
     }
 
     /// <summary>
-    /// Applies a storage mode to a conversation. A conversation it was applied to already is left alone.
+    /// Applies a storage mode to a conversation. A conversation without activity since a mode was applied to it is left
+    /// alone; one the user continued gets the mode again.
     /// </summary>
     /// <param name="session">The conversation.</param>
     /// <param name="mode">The mode.</param>
@@ -173,7 +175,8 @@ public sealed class AIConversationPrivacyService
     }
 
     /// <summary>
-    /// Applies a storage mode to a conversation, keeping some names. A conversation it was applied to already is left alone.
+    /// Applies a storage mode to a conversation, keeping some names. A conversation without activity since a mode was
+    /// applied to it is left alone; one the user continued gets the mode again.
     /// </summary>
     /// <param name="session">The conversation.</param>
     /// <param name="mode">The mode.</param>
@@ -186,7 +189,10 @@ public sealed class AIConversationPrivacyService
     {
         ArgumentNullException.ThrowIfNull(session);
 
-        if (mode == AIDataStorageMode.Everything || session.TryGet<AIConversationPrivacyMetadata>(out _))
+        // Whatever is added to an ended conversation moves its last activity, and the conversation gets the mode again.
+        var isApplied = session.TryGet<AIConversationPrivacyMetadata>(out var applied) && session.LastActivityUtc <= applied.AppliedUtc;
+
+        if (mode == AIDataStorageMode.Everything || isApplied)
         {
             return false;
         }
@@ -211,9 +217,12 @@ public sealed class AIConversationPrivacyService
         }
         else
         {
+            // The text the details are found in is cut, so what was added since the mode was last applied comes first.
+            var addedFirst = prompts.OrderByDescending(prompt => prompt.CreatedUtc > applied?.AppliedUtc);
+
             // Everything is read first and the details found in all of it at once, so a name the customer gave in
             // the first turn is also taken out of the summary written from it.
-            context.Terms = await FindPersonalDataAsync(CollectText(session, prompts, context.Texts), context.NamesToKeep, cancellationToken);
+            context.Terms = await FindPersonalDataAsync(CollectText(session, addedFirst, context.Texts), context.NamesToKeep, cancellationToken);
 
             // A detail dictated over several turns of one speaker ("mike at", a short line of the assistant, then
             // "example.com") is found in the speaker's turns read as one stream, and replaced in each of them.
@@ -224,7 +233,15 @@ public sealed class AIConversationPrivacyService
 
             for (var i = 0; i < transcript.Count; i++)
             {
-                if (!string.Equals(redacted[i], transcript[i].Content, StringComparison.Ordinal))
+                var isChanged = !string.Equals(redacted[i], transcript[i].Content, StringComparison.Ordinal);
+
+                if (transcript[i].TryGet<ChatTurnToolActivity>(out var toolActivity) && ChatToolCallRedactor.Redact(toolActivity, context.Redact))
+                {
+                    transcript[i].Put(toolActivity);
+                    isChanged = true;
+                }
+
+                if (isChanged)
                 {
                     transcript[i].Content = redacted[i];
                     await _promptStore.UpdateAsync(transcript[i], cancellationToken);
@@ -332,7 +349,9 @@ public sealed class AIConversationPrivacyService
             _jsonOptions,
             cancellationToken: cancellationToken);
 
-        return WithoutKeptNames(WithNameParts(response.Result?.Items ?? []), keep);
+        var found = (response.Result?.Items ?? []).Where(term => !AIPersonalDataRedactor.IsPlaceholder(term?.Text));
+
+        return WithoutKeptNames(WithNameParts(found), keep);
     }
 
     /// <summary>
@@ -439,6 +458,12 @@ public sealed class AIConversationPrivacyService
         }
 
         foreach (var text in texts ?? [])
+        {
+            Append(builder, text);
+        }
+
+        // Last, because the text is cut and tool results can be long.
+        foreach (var text in ChatToolCallRedactor.GetTexts(prompts ?? []))
         {
             Append(builder, text);
         }

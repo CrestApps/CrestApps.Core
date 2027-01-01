@@ -1,9 +1,13 @@
+using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Chat;
+using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Chat.Privacy;
+using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Deployments;
 using CrestApps.Core.AI.Models;
 using CrestApps.Core.Models;
+using CrestApps.Core.Tests.Support;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -336,6 +340,244 @@ public sealed class AIConversationPrivacyTests
     }
 
     [Fact]
+    public async Task Apply_RedactsTheToolCallsOfAMessageAndOfItsAgents()
+    {
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1");
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(NewToolPrompt("p1", new ChatTurnToolActivity
+        {
+            ToolCalls =
+            [
+                new ChatTurnToolCall
+                {
+                    CallId = "c1",
+                    Name = "find_customer",
+                    Arguments = """{"email":"dana@example.com","limit":5}""",
+                    ApprovalSummary = "Look up dana@example.com",
+                    Result = "Found +1 702 555 0147.",
+                    Status = ChatTurnToolCallStatus.Completed,
+                },
+            ],
+            AgentRuns =
+            [
+                new ChatTurnAgentRun
+                {
+                    CallId = "c2",
+                    AgentName = "orders",
+                    ToolCalls =
+                    [
+                        new ChatTurnToolCall
+                        {
+                            CallId = "c3",
+                            Name = "find_order",
+                            Arguments = """{"email":"dana@example.com"}""",
+                            ApprovalSummary = "Look up the order of dana@example.com",
+                            Result = """{"phone":"+1 702 555 0147"}""",
+                            Status = ChatTurnToolCallStatus.Completed,
+                        },
+                    ],
+                },
+            ],
+        }));
+        prompts.Add(NewToolPrompt("p2", new ChatTurnToolActivity
+        {
+            ToolCalls = [new ChatTurnToolCall { CallId = "c4", Name = "get_time", Arguments = "{ }", Result = """{ "zone": "caf\u00e9" }""", Status = ChatTurnToolCallStatus.Completed }],
+        }));
+
+        Assert.True(await NewService(sessions, prompts, []).ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        // Only the tool calls of the first message held personal details; the text of neither did.
+        Assert.Equal(["p1"], prompts.Updated);
+        Assert.True(prompts.Prompts["p1"].TryGet<ChatTurnToolActivity>(out var activity));
+
+        var call = Assert.Single(activity.ToolCalls);
+        Assert.Equal("""{"email":"[EMAIL]","limit":5}""", call.Arguments);
+        Assert.Equal("Look up [EMAIL]", call.ApprovalSummary);
+        Assert.Equal("Found [PHONE].", call.Result);
+        Assert.Equal(ChatTurnToolCallStatus.Completed, call.Status);
+
+        var agentCall = Assert.Single(Assert.Single(activity.AgentRuns).ToolCalls);
+        Assert.Equal("""{"email":"[EMAIL]"}""", agentCall.Arguments);
+        Assert.Equal("Look up the order of [EMAIL]", agentCall.ApprovalSummary);
+        Assert.Equal("""{"phone":"[PHONE]"}""", agentCall.Result);
+
+        Assert.True(prompts.Prompts["p2"].TryGet<ChatTurnToolActivity>(out var untouched));
+        Assert.Equal("""{ "zone": "caf\u00e9" }""", Assert.Single(untouched.ToolCalls).Result);
+    }
+
+    [Fact]
+    public async Task Apply_FindsADetailThatIsOnlyInAToolCall()
+    {
+        var sessions = new InMemorySessionStore();
+        var session = new AIChatSession { SessionId = "s1", Status = ChatSessionStatus.Closed };
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Role = ChatRole.User, Content = "Who ordered this? Marcus should know." });
+        prompts.Add(NewToolPrompt("p2", new ChatTurnToolActivity
+        {
+            ToolCalls = [new ChatTurnToolCall { CallId = "c1", Name = "find_order", Arguments = """{"id":"4471"}""", Result = """{"customer":"Marcus O\u0027Neil"}""", Status = ChatTurnToolCallStatus.Completed }],
+        }));
+
+        var utilityModel = new Mock<IChatClient>();
+        string searchedText = null;
+        utilityModel
+            .Setup(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .Callback((IEnumerable<ChatMessage> messages, ChatOptions _, CancellationToken _) => searchedText = messages.Last(message => message.Role == ChatRole.User).Text)
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant, """{"items":[{"text":"Marcus O'Neil","kind":"name"}]}""")));
+
+        Assert.True(await NewService(sessions, prompts, [], utilityModel: utilityModel.Object).ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        // The model reads the name as it is, not as it is escaped in the JSON.
+        Assert.Contains("Marcus O'Neil", searchedText);
+        Assert.Equal("Who ordered this? [NAME] should know.", prompts.Prompts["p1"].Content);
+        Assert.True(prompts.Prompts["p2"].TryGet<ChatTurnToolActivity>(out var activity));
+        Assert.Equal("""{"customer":"[NAME]"}""", Assert.Single(activity.ToolCalls).Result);
+    }
+
+    [Fact]
+    public void Privacy_CollectsLongToolResultsAfterEverythingElse()
+    {
+        var session = NewSession("s1");
+        var longResult = new string('x', 30_000);
+        var prompt = NewToolPrompt("p1", new ChatTurnToolActivity
+        {
+            ToolCalls =
+            [
+                new ChatTurnToolCall { CallId = "c1", Arguments = """{"a":"first arguments"}""", Result = longResult },
+                new ChatTurnToolCall { CallId = "c2", Arguments = """{"a":"second arguments"}""", ApprovalSummary = "second summary" },
+            ],
+            AgentRuns = [new ChatTurnAgentRun { ToolCalls = [new ChatTurnToolCall { CallId = "c3", Arguments = """{"a":"agent arguments"}""" }] }],
+        });
+        prompt.Content = "the answer";
+
+        var text = AIConversationPrivacyService.CollectText(session, [prompt, new AIChatSessionPrompt { Content = "the last message" }], ["a handler's note"]);
+        var beforeTheResult = text[..text.IndexOf(longResult, StringComparison.Ordinal)];
+
+        Assert.All(
+            ["Dana Smith", "the answer", "the last message", "wants a refund", "+1 702 555 0147", "a handler's note", "first arguments", "second summary", "second arguments", "agent arguments"],
+            expected => Assert.Contains(expected, beforeTheResult));
+        Assert.True(beforeTheResult.IndexOf("a handler's note", StringComparison.Ordinal) < beforeTheResult.IndexOf("first arguments", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    // JSON stays JSON, and is not written again when nothing in it is personal.
+    [InlineData("""{"note":"Say \"hi\" to Dana Smith","limit":5,"ok":true,"none":null}""", """{"note":"Say \"hi\" to [NAME]","limit":5,"ok":true,"none":null}""")]
+    [InlineData("""[ "Jos\u00e9", "caf\u00e9" ]""", """["[NAME]","café"]""")]
+    [InlineData("""{ "note": "caf\u00e9", "limit": 5 }""", """{ "note": "caf\u00e9", "limit": 5 }""")]
+    [InlineData("""{"dana@example.com":{"Dana Smith":1}}""", """{"[EMAIL]":{"[NAME]":1}}""")]
+    [InlineData("""{"phone":7025550147,"member":55120,"score":0.87654321098765,"count":12}""", """{"phone":"[PHONE]","member":"[ID NUMBER]","score":0.87654321098765,"count":12}""")]
+    // JSON inside a string.
+    [InlineData("""{"body":"{\"name\":\"Jos\\u00e9\",\"phone\":7025550147}"}""", """{"body":"{\"name\":\"[NAME]\",\"phone\":\"[PHONE]\"}"}""")]
+    // Text, also when it is a JSON number.
+    [InlineData("Dana Smith was found.", "[NAME] was found.")]
+    [InlineData("7025550147", "[PHONE]")]
+    [InlineData("[Dana Smith] was found.", "[[NAME]] was found.")]
+    [InlineData("""Saved in C:\new for Dana Smith.""", """Saved in C:\new for [NAME].""")]
+    // A long result is cut when it is stored, so its JSON can't be read.
+    [InlineData("""{"phone":7025550147,"note":"\"Call\" Dana Smith","mo…""", """{"phone":[PHONE],"note":"\"Call\" [NAME]","mo…""")]
+    [InlineData("""{"note":"Hi\nDana Smith","mo…""", "{\"note\":\"Hi\n[NAME]\",\"mo…")]
+    [InlineData("""{"note":"Jos\u00e9","mo…""", "{\"note\":\"[NAME]\",\"mo…")]
+    [InlineData("""{"text":"{\"note\":\"Hi\\nDana Smith\",\"mo…""", "{\"text\":\"{\"note\":\"Hi\n[NAME]\",\"mo…")]
+    [InlineData("""{"email":"jane.doe\u002Borders@example.com","mo…""", """{"email":"[EMAIL]","mo…""")]
+    [InlineData("""{"email":"jos\u00e9.garcia@example.com","mo…""", """{"email":"[EMAIL]","mo…""")]
+    [InlineData("""{"path":"C:\\Users\\nancy","mo…""", """{"path":"C:\\Users\\[NAME]","mo…""")]
+    // Half of an emoji can't be read as JSON either.
+    [InlineData("""{"note":"\ud83d Dana Smith"}""", """{"note":"\ud83d [NAME]"}""")]
+    [InlineData("", "")]
+    [InlineData(null, null)]
+    public void ToolCalls_AreRedactedAsJsonOrAsText(string text, string expected)
+    {
+        var terms = new[]
+        {
+            new AIPersonalDataTerm { Text = "Dana Smith", Kind = "name" },
+            new AIPersonalDataTerm { Text = "José", Kind = "name" },
+            new AIPersonalDataTerm { Text = "Nancy", Kind = "name" },
+            new AIPersonalDataTerm { Text = "55120", Kind = "id" },
+        };
+
+        Assert.Equal(expected, ChatToolCallRedactor.RedactText(text, value => AIPersonalDataRedactor.Redact(value, terms)));
+    }
+
+    [Fact]
+    public async Task Apply_StopsTheToolCallsThatStillWait()
+    {
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1");
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(NewToolPrompt("p1", new ChatTurnToolActivity
+        {
+            ToolCalls =
+            [
+                new ChatTurnToolCall { CallId = "approval", ApprovalRequestId = "a1", Status = ChatTurnToolCallStatus.AwaitingApproval },
+                new ChatTurnToolCall { CallId = "round", NeedsNoApproval = true, Status = ChatTurnToolCallStatus.Requested },
+                new ChatTurnToolCall { CallId = "client", Status = ChatTurnToolCallStatus.AwaitingClient },
+                new ChatTurnToolCall { CallId = "approved", ApprovalRequestId = "a2", Status = ChatTurnToolCallStatus.Approved },
+                new ChatTurnToolCall { CallId = "failed", Result = "Not found.", Status = ChatTurnToolCallStatus.Failed },
+            ],
+            AgentRuns = [new ChatTurnAgentRun { CallId = "agent", ToolCalls = [new ChatTurnToolCall { CallId = "c1", ApprovalRequestId = "a3", Status = ChatTurnToolCallStatus.AwaitingApproval }] }],
+        }));
+
+        Assert.True(await NewService(sessions, prompts, []).ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        Assert.Equal(["p1"], prompts.Updated);
+        Assert.True(prompts.Prompts["p1"].TryGet<ChatTurnToolActivity>(out var activity));
+        Assert.False(activity.HasPendingCalls);
+        Assert.False(Assert.Single(activity.AgentRuns).HasPendingCalls);
+        Assert.Equal(
+            [ChatTurnToolCallStatus.Stopped, ChatTurnToolCallStatus.Stopped, ChatTurnToolCallStatus.Stopped, ChatTurnToolCallStatus.Approved, ChatTurnToolCallStatus.Failed],
+            activity.ToolCalls.Select(call => call.Status));
+
+        // Only the client may have run its call.
+        Assert.Equal([null, null, StoppedAnswer.InterruptedResult, null, "Not found."], activity.ToolCalls.Select(call => call.Result));
+    }
+
+    [Fact]
+    public async Task Apply_LeavesNothingToResumeInAFinishedConversation()
+    {
+        await using var host = new ChatTurnTestHost();
+        var events = host.Run("Email dana@example.com.", TestContext.Current.CancellationToken);
+        var answer = await host.NextAnswerAsync(TestContext.Current.CancellationToken);
+
+#pragma warning disable MEAI001 // Tool approvals are a preview API of Microsoft.Extensions.AI.
+        answer.Write(ChatRole.Assistant, new ToolApprovalRequestContent("a1", new FunctionCallContent("c1", "send_email", new Dictionary<string, object> { ["to"] = "dana@example.com" })));
+#pragma warning restore MEAI001
+        answer.Complete();
+        await ChatTurnTestHost.ReadToEndAsync(events, TestContext.Current.CancellationToken);
+
+        Assert.True(host.SavedPrompts[^1].TryGet<ChatTurnToolActivity>(out var activity));
+        Assert.True(activity.HasPendingCalls);
+
+        // The hub resumes a call whatever the status of its conversation is, so an ended one alone would still run it.
+        host.Session.Status = ChatSessionStatus.Closed;
+
+        var prompts = new InMemoryPromptStore();
+
+        foreach (var prompt in host.SavedPrompts)
+        {
+            prompts.Add(prompt);
+        }
+
+        Assert.True(await NewService(new InMemorySessionStore(), prompts, []).ApplyAsync(host.Session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        var resumed = host.CreateHub().RunAgent(host.CreateInput(new
+        {
+            resume = new[] { new { interruptId = "a1", status = "resolved", payload = new { approved = true } } },
+        }), TestContext.Current.CancellationToken);
+        var resumedEvents = await ChatTurnTestHost.ReadToEndAsync(resumed, TestContext.Current.CancellationToken);
+
+        var error = Assert.Single(resumedEvents, evt => evt.GetProperty("type").GetString() == "RUN_ERROR");
+        Assert.Equal("There is nothing waiting for an answer in this chat.", error.GetProperty("message").GetString());
+        Assert.True(host.SavedPrompts[^1].TryGet(out activity));
+        Assert.Equal("""{"to":"[EMAIL]"}""", Assert.Single(activity.ToolCalls).Arguments);
+    }
+
+    [Fact]
     public async Task Apply_MetadataOnly_DeletesTheTranscriptAndClearsWhatHandlersKeep()
     {
         var sessions = new InMemorySessionStore();
@@ -389,6 +631,172 @@ public sealed class AIConversationPrivacyTests
         Assert.Null((await service.ProcessAsync(profile, result.Cursor, TestContext.Current.CancellationToken)).Cursor);
     }
 
+    [Theory]
+    [InlineData(AIDataStorageMode.RedactPersonalData)]
+    [InlineData(AIDataStorageMode.MetadataOnly)]
+    public async Task Process_AppliesTheModeAgainToAConversationThatWentOn(AIDataStorageMode mode)
+    {
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1", lastActivityUtc: _now.AddHours(-1));
+        session.Put(new AIConversationPrivacyMetadata { Mode = mode, AppliedUtc = _now.AddHours(-3) });
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Content = "Email me at [EMAIL]", CreatedUtc = _now.AddHours(-4) });
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p2", SessionId = "s1", Content = "Or at dana@example.com", CreatedUtc = _now.AddHours(-1) });
+
+        var handler = new NotesHandler("Agent noted [EMAIL] and dana@example.com.");
+        var service = NewService(sessions, prompts, [handler]);
+        var profile = new AIProfile { ItemId = "profile1" };
+        profile.AlterSettings<AIProfileDataPrivacySettings>(settings => settings.StorageMode = mode);
+
+        // The cursor is the last activity the conversation had when the mode was applied to it.
+        var result = await service.ProcessAsync(profile, _now.AddHours(-4), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result.Applied);
+        Assert.Equal(_now.AddHours(-1), result.Cursor);
+        Assert.True(session.TryGet<AIConversationPrivacyMetadata>(out var metadata));
+        Assert.Equal(_now, metadata.AppliedUtc);
+
+        if (mode == AIDataStorageMode.MetadataOnly)
+        {
+            Assert.Empty(prompts.Prompts);
+            Assert.Null(session.Title);
+            Assert.Null(handler.Notes);
+        }
+        else
+        {
+            Assert.Equal("Email me at [EMAIL]", prompts.Prompts["p1"].Content);
+            Assert.Equal("Or at [EMAIL]", prompts.Prompts["p2"].Content);
+            Assert.Equal(["p2"], prompts.Updated);
+            Assert.Equal("Dana Smith ([EMAIL]) wants a refund.", session.PostSessionResults["Summary"].Value);
+            Assert.Equal("Agent noted [EMAIL] and [EMAIL].", handler.Notes);
+        }
+
+        // Nothing was added since, so there is nothing to do.
+        Assert.False(await service.ApplyAsync(session, mode, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_RedactsWhatTheHubAddsToAnEndedConversation(bool continuesOnNextPage)
+    {
+        await using var host = new ChatTurnTestHost
+        {
+            TimeProvider = new FixedTimeProvider(_now.AddHours(-1)),
+        };
+
+        var message = new { messages = new[] { new { id = "u", role = "user", content = "Where can I write to you?" } } };
+
+        await AnswerAsync(message, "I open the contact page.");
+        host.Session.Status = ChatSessionStatus.Closed;
+
+        Assert.True(await ApplyAsync());
+        Assert.False(await ApplyAsync());
+
+        host.TimeProvider = new FixedTimeProvider(_now.AddHours(1));
+
+        if (continuesOnNextPage)
+        {
+            // A page tool opened another page, where the turn goes on. The conversation stays closed.
+            host.SavedPrompts[^1].Put(new ChatTurnToolActivity { ContinuesOnNextPage = true });
+
+            await AnswerAsync(new { forwardedProps = new { profileId = host.Profile.ItemId, continueRun = true } }, "Write to dana@example.com.");
+            Assert.Equal(ChatSessionStatus.Closed, host.Session.Status);
+        }
+        else
+        {
+            await AnswerAsync(message, "Write to dana@example.com.");
+            Assert.Equal(ChatSessionStatus.Active, host.Session.Status);
+        }
+
+        Assert.True(await ApplyAsync());
+        Assert.Equal("Write to [EMAIL].", host.SavedPrompts[^1].Content);
+
+        Task<bool> ApplyAsync()
+        {
+            var prompts = new InMemoryPromptStore();
+
+            foreach (var prompt in host.SavedPrompts)
+            {
+                prompts.Add(prompt);
+            }
+
+            return NewService(new InMemorySessionStore(), prompts, []).ApplyAsync(host.Session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken);
+        }
+
+        async Task AnswerAsync(object input, string text)
+        {
+            var events = host.CreateHub().RunAgent(host.CreateInput(input), TestContext.Current.CancellationToken);
+            var answer = await host.NextAnswerAsync(TestContext.Current.CancellationToken);
+
+            answer.Write(text);
+            answer.Complete();
+            await ChatTurnTestHost.ReadToEndAsync(events, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task Apply_KeepsThePlaceholdersTheModelTakesForPersonalDetails()
+    {
+        const string redacted = "My name is [NAME], write to [EMAIL]. Member [ID NUMBER].";
+
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1");
+        session.Put(new AIConversationPrivacyMetadata { Mode = AIDataStorageMode.RedactPersonalData, AppliedUtc = _now.AddHours(-3) });
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Content = redacted, CreatedUtc = _now.AddHours(-4) });
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p2", SessionId = "s1", Content = "Orson Card is my name too.", CreatedUtc = _now.AddHours(-1) });
+
+        var utilityModel = new Mock<IChatClient>();
+        utilityModel
+            .Setup(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ChatResponse(new ChatMessage(ChatRole.Assistant,
+                """
+                {"items":[
+                    {"text":"[NAME]","kind":"name"},
+                    {"text":"NAME","kind":"name"},
+                    {"text":"[EMAIL]","kind":"id"},
+                    {"text":"[ID NUMBER]","kind":"name"},
+                    {"text":"Orson Card","kind":"name"}
+                ]}
+                """)));
+
+        Assert.True(await NewService(sessions, prompts, [], utilityModel: utilityModel.Object).ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        Assert.Equal(redacted, prompts.Prompts["p1"].Content);
+        Assert.Equal("[NAME] is my name too.", prompts.Prompts["p2"].Content);
+    }
+
+    [Fact]
+    public async Task Apply_LooksForDetailsInTheNewMessagesOfALongConversationFirst()
+    {
+        var sessions = new InMemorySessionStore();
+        var session = NewSession("s1");
+        session.Put(new AIConversationPrivacyMetadata { Mode = AIDataStorageMode.RedactPersonalData, AppliedUtc = _now.AddHours(-3) });
+        sessions.Add(session);
+
+        var prompts = new InMemoryPromptStore();
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p1", SessionId = "s1", Content = new string('x', 30_000), CreatedUtc = _now.AddHours(-4) });
+        prompts.Add(new AIChatSessionPrompt { ItemId = "p2", SessionId = "s1", Content = "Marcus is new here.", CreatedUtc = _now.AddHours(-1) });
+
+        var utilityModel = new Mock<IChatClient>();
+        utilityModel
+            .Setup(client => client.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<ChatMessage> messages, ChatOptions _, CancellationToken _) => new ChatResponse(new ChatMessage(
+                ChatRole.Assistant,
+                messages.Any(message => message.Text.Contains("Marcus"))
+                    ? """{"items":[{"text":"Marcus","kind":"name"}]}"""
+                    : """{"items":[]}""")));
+
+        Assert.True(await NewService(sessions, prompts, [], utilityModel: utilityModel.Object).ApplyAsync(session, AIDataStorageMode.RedactPersonalData, TestContext.Current.CancellationToken));
+
+        Assert.Equal("[NAME] is new here.", prompts.Prompts["p2"].Content);
+    }
+
     [Fact]
     public async Task Process_DeletesConversationsPastTheRetention()
     {
@@ -416,13 +824,19 @@ public sealed class AIConversationPrivacyTests
         InMemorySessionStore sessions,
         InMemoryPromptStore prompts,
         IEnumerable<IAIConversationPrivacyHandler> privacyHandlers,
-        IEnumerable<IAIChatSessionHandler> sessionHandlers = null)
+        IEnumerable<IAIChatSessionHandler> sessionHandlers = null,
+        IChatClient utilityModel = null)
     {
         // Without a utility deployment only the patterns are used, so no model is asked.
         var deploymentManager = new Mock<IAIDeploymentManager>();
         deploymentManager
             .Setup(manager => manager.ResolveSlotAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((AIDeployment)null);
+            .ReturnsAsync(utilityModel is null ? null : new AIDeployment());
+
+        var clientFactory = new Mock<IAIClientFactory>();
+        clientFactory
+            .Setup(factory => factory.CreateChatClientAsync(It.IsAny<AIDeployment>(), It.IsAny<Action<ChatClientBuilder>>()))
+            .ReturnsAsync(utilityModel);
 
         return new AIConversationPrivacyService(
             sessions,
@@ -430,7 +844,7 @@ public sealed class AIConversationPrivacyTests
             sessionHandlers ?? [],
             privacyHandlers,
             deploymentManager.Object,
-            null,
+            clientFactory.Object,
             Options.Create(new AIConversationPrivacyOptions()),
             new FixedTimeProvider(new DateTimeOffset(_now)),
             NullLogger<AIConversationPrivacyService>.Instance);
@@ -450,6 +864,15 @@ public sealed class AIConversationPrivacyTests
         session.ExtractedData["Phone"] = new ExtractedFieldState { Values = ["evenings", "+1 702 555 0147"] };
 
         return session;
+    }
+
+    // Read back from JSON, as a store returns it.
+    private static AIChatSessionPrompt NewToolPrompt(string itemId, ChatTurnToolActivity activity)
+    {
+        var prompt = new AIChatSessionPrompt { ItemId = itemId, SessionId = "s1", Role = ChatRole.Assistant };
+        prompt.Put(activity);
+
+        return JsonSerializer.Deserialize<AIChatSessionPrompt>(JsonSerializer.Serialize(prompt));
     }
 
     private sealed class FixedTimeProvider : TimeProvider

@@ -27,7 +27,9 @@ namespace CrestApps.Core.AI.Tooling;
 /// <see cref="ToolApprovalRequests.RefusedReason"/>), so a refused call is never shown to a person as an approval card.
 /// </para>
 /// <para>
-/// A call the gate allows is asked about as before, and the gate decides it again when it runs after the approval.
+/// A call the gate allows is asked about as before, and the gate decides it again when it runs after the approval. The
+/// request carries the sentence its tool writes for the person, when it writes one (see
+/// <see cref="AIToolBuilder{TTool}.WithApprovalSummary"/>).
 /// </para>
 /// </remarks>
 internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
@@ -199,10 +201,20 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
                 ToolApprovalRequests.SetTool(request, subject);
             }
 
-            if (!ToolApprovalRequests.NeedsNoApproval(request) &&
-                await IsRefusedAsync(request, tools, cancellationToken))
+            if (ToolApprovalRequests.NeedsNoApproval(request))
+            {
+                continue;
+            }
+
+            var check = await CheckAsync(_services, request.ToolCall as FunctionCallContent, tools, cancellationToken);
+
+            if (check.IsRefused)
             {
                 refused.Add(request);
+            }
+            else if (check.Summary is not null)
+            {
+                ToolApprovalRequests.SetSummary(request, check.Summary);
             }
         }
 
@@ -303,44 +315,41 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
         }
     }
 
-    private Task<bool> IsRefusedAsync(ToolApprovalRequestContent request, IList<AITool> tools, CancellationToken cancellationToken)
-    {
-        return request.ToolCall is FunctionCallContent call
-            ? IsRefusedAsync(_services, call, tools, cancellationToken)
-            : Task.FromResult(false);
-    }
-
     /// <summary>
-    /// Determines whether the gate would refuse a call, and audits the refusal. Only a call to a function whose access
-    /// check is known is checked; any other call is left to the person and to the checks that run after the approval.
-    /// A client that runs its own tool loop asks it before it asks a person to approve a round of calls.
+    /// Determines whether the gate would refuse a call, and audits the refusal; for an allowed call a person is about to
+    /// be asked about, gets the sentence the tool writes for them (see
+    /// <see cref="AIToolDefinitionEntry.ApprovalSummaryWriter"/>). Only a call to a function whose access check is known
+    /// is checked; any other call is left to the person and to the checks that run after the approval. A client that
+    /// runs its own tool loop asks it before it asks a person to approve a round of calls.
     /// </summary>
     /// <param name="services">The services of the request.</param>
     /// <param name="call">The call.</param>
     /// <param name="tools">The tools the request offers.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns><see langword="true"/> when the call is refused.</returns>
-    internal static async Task<bool> IsRefusedAsync(IServiceProvider services, FunctionCallContent call, IEnumerable<AITool> tools, CancellationToken cancellationToken)
+    /// <returns>Whether the call is refused, and the sentence for the person when it is not and its tool wrote one.</returns>
+    internal static async Task<(bool IsRefused, string Summary)> CheckAsync(IServiceProvider services, FunctionCallContent call, IEnumerable<AITool> tools, CancellationToken cancellationToken)
     {
         if (call is null || tools is null)
         {
-            return false;
+            return default;
         }
 
-        if (GetCheckedTool(call, tools) is not { } subject)
+        if (GetCheckedFunction(call, tools) is not { Subject: { } subject } function)
         {
-            return false;
-        }
-
-        if (subject.Rule?.IsAnonymousSafe == true)
-        {
-            return false;
+            return default;
         }
 
         var logger = services?.GetService<ILoggerFactory>()?.CreateLogger<ToolApprovalAccessCheckChatClient>() ?? (ILogger)NullLogger.Instance;
+
+        if (subject.Rule?.IsAnonymousSafe == true)
+        {
+            return (false, await WriteSummaryAsync(services, call, function, authorizedRecord: null, logger, cancellationToken));
+        }
+
         var caller = AIToolCaller.From(services?.GetService<IUserAccessor>());
         var arguments = new AIFunctionArguments(call.Arguments) { Services = services };
         string reason = null;
+        object authorizedRecord = null;
 
         if (subject.Rule is null)
         {
@@ -361,6 +370,10 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
                 {
                     reason = "call_access";
                 }
+                else
+                {
+                    authorizedRecord = decision.Record;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -375,7 +388,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
 
         if (reason is null)
         {
-            return false;
+            return (false, await WriteSummaryAsync(services, call, function, authorizedRecord, logger, cancellationToken));
         }
 
         if (logger.IsEnabled(LogLevel.Information))
@@ -387,19 +400,75 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
 
         await AIToolAuditor.RecordCallAsync(services, subject, caller, AIToolAuditOutcome.Denied, reason, arguments, logger, cancellationToken);
 
-        return true;
+        return (true, null);
     }
 
     /// <summary>
-    /// Gets the tool a call is for, or <see langword="null"/> when its access check is not known. A name more than one
-    /// tool shares is left alone: which of them answers the call is not known here.
+    /// Gets the sentence a tool writes for the person who is asked to approve an allowed call, or
+    /// <see langword="null"/> when the call needs no approval, or the tool writes none. A function that fails leaves the
+    /// card as it is without one: the person is still asked, with the arguments of the call.
+    /// </summary>
+    /// <param name="services">The services of the request.</param>
+    /// <param name="call">The call.</param>
+    /// <param name="function">The function the call is for.</param>
+    /// <param name="authorizedRecord">The record the access check authorized, or <see langword="null"/>.</param>
+    /// <param name="logger">The logger.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    private static async Task<string> WriteSummaryAsync(
+        IServiceProvider services,
+        FunctionCallContent call,
+        AccessCheckedAIFunction function,
+        object authorizedRecord,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        if (function.Subject.Definition?.ApprovalSummaryWriter is not { } writer || function.GetService<ApprovalRequiredAIFunction>() is null)
+        {
+            return null;
+        }
+
+        // The function gets arguments of its own, so it cannot change the call the person is asked about.
+        var arguments = new AIFunctionArguments(call.Arguments is null ? null : new Dictionary<string, object>(call.Arguments))
+        {
+            Services = services,
+        };
+
+        arguments.SetAuthorizedRecord(authorizedRecord);
+
+        try
+        {
+            return await writer(arguments, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The approval summary of a call of the AI tool '{ToolName}' could not be written, so the person is asked with the arguments alone.", function.Subject.Name);
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Gets the tool a call is for, or <see langword="null"/> when its access check is not known.
     /// </summary>
     private static AIToolAccessSubject GetCheckedTool(FunctionCallContent call, IEnumerable<AITool> tools)
     {
+        return GetCheckedFunction(call, tools)?.Subject;
+    }
+
+    /// <summary>
+    /// Gets the function a call is for, or <see langword="null"/> when its access check is not known. A name more than
+    /// one tool shares is left alone: which of them answers the call is not known here.
+    /// </summary>
+    private static AccessCheckedAIFunction GetCheckedFunction(FunctionCallContent call, IEnumerable<AITool> tools)
+    {
         var namedTools = tools.Where(tool => string.Equals(tool.Name, call.Name, StringComparison.Ordinal)).Take(2).ToArray();
 
-        return namedTools.Length == 1 && namedTools[0] is AccessCheckedAIFunction { Subject: { } subject }
-            ? subject
+        return namedTools.Length == 1 && namedTools[0] is AccessCheckedAIFunction { Subject: not null } function
+            ? function
             : null;
     }
 

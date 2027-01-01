@@ -1,3 +1,5 @@
+using Microsoft.Extensions.AI;
+
 namespace CrestApps.Core.AI.Tooling;
 
 /// <summary>
@@ -129,6 +131,16 @@ public sealed class AIToolDefinitionEntry
     /// profile's approval policy never lets the tool run without asking.
     /// </summary>
     public bool? RequiresApprovalExplicit => _requiresApproval;
+
+    /// <summary>
+    /// Gets or sets the function that writes the approval summary of a call: one plain sentence, shown on the approval
+    /// card above the arguments, that says what the call would do, such as <c>Delete the page "Holiday schedule"</c>.
+    /// <see langword="null"/>, the default, shows the arguments alone.
+    /// </summary>
+    /// <remarks>
+    /// See <see cref="AIToolBuilder{TTool}.WithApprovalSummary"/> for when the function runs and what it must check.
+    /// </remarks>
+    public Func<AIFunctionArguments, CancellationToken, ValueTask<string>> ApprovalSummaryWriter { get; set; }
 
     /// <summary>
     /// Gets the registered tool dependencies that should be included when this tool is selected.

@@ -688,6 +688,26 @@ test('the title of a card without details still names the field', async () => {
     assert.match(chat.app.messages[1].htmlContent, /Filling in a field: Title/);
 });
 
+test('the sentence a user was asked with is on the card after a reload, with or without its details', async () => {
+    const call = { name: 'delete_page', approvalRequestId: 'r1', approvalSummary: 'Delete the page "Holiday schedule"' };
+    const chat = await startChat({
+        hub: sessionHub([
+            user('u'),
+            assistant('answered', [{ ...call, callId: 'call-1', status: 4 }], ['call-1']),
+            assistant('waiting', [{ ...call, callId: 'call-2', status: 2, arguments: '{"pageId":"4x8k2m"}' }]),
+        ]),
+    });
+
+    for (const message of chat.app.messages.slice(1)) {
+        const card = chat.window.document.createElement('div');
+        card.innerHTML = message.htmlContent;
+
+        assert.strictEqual(card.querySelector('.ai-chat-agui-tool-approval-summary').textContent, call.approvalSummary);
+    }
+
+    assert.match(chat.app.messages[2].htmlContent, /4x8k2m/);
+});
+
 test('the card of an allowed call loads its result from the message that made the call again', async () => {
     const chat = await startChat({
         hub: sessionHub([

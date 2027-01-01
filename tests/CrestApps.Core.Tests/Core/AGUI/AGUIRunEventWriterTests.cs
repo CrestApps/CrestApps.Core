@@ -85,6 +85,32 @@ public sealed class AGUIRunEventWriterTests
         Assert.Equal("delete_item", interrupt.Metadata.Value.GetProperty("toolName").GetString());
     }
 
+    [Theory]
+    [InlineData("Delete the page \"Holiday schedule\"")]
+    [InlineData(null)]
+    public async Task WriteUpdateAsync_TheInterruptAndTheStoredCall_HaveTheSentenceTheToolWrote(string summary)
+    {
+        var writer = CreateWriter([]);
+        var request = new ToolApprovalRequestContent("approval-1", new FunctionCallContent("c2", "delete_page", new Dictionary<string, object> { ["id"] = "42" }));
+
+        ToolApprovalRequests.SetSummary(request, summary);
+
+        await writer.WriteUpdateAsync(new ChatResponseUpdate(ChatRole.Assistant, [request]), "m1", TestContext.Current.CancellationToken);
+
+        var metadata = Assert.Single(writer.Interrupts).Metadata.Value;
+        var record = Assert.Single(writer.ToolCalls);
+
+        Assert.Equal(summary, record.ApprovalSummary);
+        Assert.Equal(summary, metadata.TryGetProperty("approvalSummary", out var value) ? value.GetString() : null);
+        Assert.Equal("42", metadata.GetProperty("arguments").GetProperty("id").GetString());
+
+        // It comes back from the store, and a call without one is stored as before.
+        var stored = JsonSerializer.Serialize(record);
+
+        Assert.Equal(summary, JsonSerializer.Deserialize<ChatTurnToolCall>(stored).ApprovalSummary);
+        Assert.Equal(summary is not null, stored.Contains(nameof(ChatTurnToolCall.ApprovalSummary), StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task WriteUpdateAsync_AsksOnlyAboutTheCallThatRequiresApproval_InARoundWithACallThatNeedsNone()
     {
