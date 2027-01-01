@@ -625,8 +625,7 @@ body:not(:has([data-webmcp-highlight])) .ai-chat-agui-actions:has([data-agui-cle
 }
 
 .ai-chat-widget-messages {
-    flex: 1;
-    min-height: 6rem;
+    flex: 1 1 6rem;
     overflow-y: auto;
     padding: 0.75rem;
     font-size: 0.9rem;
@@ -1038,9 +1037,10 @@ img.medium-zoom-image--opened {
 }
 
 /* In the widget the cards are above the row of the message box, not in it, so they keep its distance to the sides. They give
-   way when the panel is too low for them, a message box that has grown and the messages. */
+   way, and the messages only after them, when the panel is too low for everything and a message box that has grown. The send
+   button stays in the panel that way. */
 .ai-chat-queue:has(+ .ai-chat-widget-input) {
-    flex-shrink: 1;
+    flex-shrink: 1000;
     margin-bottom: 0;
     padding: 0.5rem 0.75rem;
     border-top: 1px solid var(--bs-border-color, #dee2e6);
@@ -1079,6 +1079,11 @@ img.medium-zoom-image--opened {
     min-height: 36px;
     line-height: 1.4;
     outline: none;
+}
+
+/* A placeholder that wraps would make an empty box more than one line high. */
+.ai-chat-widget-input textarea::placeholder {
+    white-space: nowrap;
 }
 
 .ai-chat-widget-input textarea:focus {

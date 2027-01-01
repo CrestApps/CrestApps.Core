@@ -817,6 +817,7 @@
 						historyRequest: 0,
 						hasScrolledUp: false,
 						lastScrollTop: 0,
+						lastClientHeight: 0,
 						notifications: [],
 						prompt: "",
 						documents: config.existingDocuments || [],
@@ -1615,12 +1616,14 @@
 						this.historyObserver.observe(this.historyElement);
 					},
 					onHistoryScrolled() {
-						const scrollTop = this.chatContainer.scrollTop;
-						if (scrollTop < this.lastScrollTop && !this.hasScrolledUp) {
+						const { scrollTop, clientHeight } = this.chatContainer;
+						const hasMoreRoom = clientHeight > this.lastClientHeight;
+						if (scrollTop < this.lastScrollTop && !hasMoreRoom && !this.hasScrolledUp) {
 							this.hasScrolledUp = true;
 							this.watchForEarlierMessages();
 						}
 						this.lastScrollTop = scrollTop;
+						this.lastClientHeight = clientHeight;
 					},
 					resetHistory(isLoaded) {
 						this.historyRequest++;

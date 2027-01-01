@@ -408,6 +408,11 @@ body:not(:has([data-webmcp-highlight])) .ai-chat-agui-actions:has([data-agui-cle
         resize: none;
     }
 
+    /* A placeholder that wraps would make an empty box more than one line high. */
+    .ai-chat-input::placeholder {
+        white-space: nowrap;
+    }
+
     /* The cards of the messages that wait are above it, and together they must leave room for the send button. */
     .ai-chat-queue:not([hidden]) + * > .ai-chat-input {
         max-height: min(12rem, 15vh);

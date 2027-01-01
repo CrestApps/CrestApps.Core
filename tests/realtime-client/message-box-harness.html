@@ -10,19 +10,25 @@
         * { box-sizing: border-box; }
         #page-row { display: flex; align-items: flex-end; }
         #page-input { width: 100%; min-height: 38px; padding: 6px 12px; border: 1px solid; font-size: 16px; line-height: 24px; }
+        #widget-documents div { height: 24px; }
         #panel { --ai-widget-width: 380px; --ai-widget-height: 420px; }
     </style>
 </head>
 <body>
     <!-- The message boxes of the AI chat page and of the widget, with the real styles and no server or conversation. -->
     <div id="page-composer">
-        <div id="page-row"><textarea id="page-input" class="ai-chat-input" rows="1"></textarea><button id="page-send">Send</button></div>
+        <div id="page-row"><textarea id="page-input" class="ai-chat-input" rows="1" placeholder="Type a message..."></textarea><button id="page-send">Send</button></div>
     </div>
     <div id="panel" class="ai-chat-widget-container open">
         <div class="ai-chat-widget-header"><span class="title">AI Chat</span></div>
         <div id="widget-messages" class="ai-chat-widget-messages"></div>
         <div id="widget-queue" class="ai-chat-queue" hidden></div>
-        <div class="ai-chat-widget-input"><textarea id="widget-input" rows="1"></textarea><button id="widget-send">Send</button></div>
+        <div class="ai-chat-widget-input">
+            <div id="widget-documents" class="ai-chat-doc-bar" hidden><div>one.pdf</div><div>two.pdf</div><div>three.pdf</div></div>
+            <textarea id="widget-input" rows="1" placeholder="Type a message..."></textarea>
+            <button id="widget-voice" hidden>End Conversation</button>
+            <button id="widget-send">Send</button>
+        </div>
     </div>
     <script>
         document.getElementById('widget-queue').innerHTML = '<div class="ai-chat-queue-card">A message that waits</div>'.repeat(12);

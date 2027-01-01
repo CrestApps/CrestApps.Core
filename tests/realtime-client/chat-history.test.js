@@ -283,6 +283,30 @@ test('short messages that leave the top close by do not load older ones until th
     assert.strictEqual(chat.calls[1][0], 'LoadEarlierMessages');
 });
 
+test('messages that move because the message box got smaller do not count as the user scrolling up', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(30)) });
+    let height = 250;
+
+    Object.defineProperty(chat.container, 'scrollHeight', { get: () => 600 });
+    Object.defineProperty(chat.container, 'clientHeight', { get: () => height });
+    chat.container.scrollTop = 350;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+
+    // The message box is emptied: the messages get its room, and the end of them is at a smaller scrollTop.
+    height = 400;
+    chat.container.scrollTop = 200;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+    chat.scrollToTop();
+    await settle();
+    assert.strictEqual(chat.calls.length, 1);
+
+    chat.container.scrollTop = 150;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+    chat.scrollToTop();
+    await settle();
+    assert.strictEqual(chat.calls.length, 2);
+});
+
 test('reaching the top twice before the messages arrive asks for them once', async () => {
     const chat = await startChat({ hub: sessionHub(turns(30)) });
 

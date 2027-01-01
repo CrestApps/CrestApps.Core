@@ -50,6 +50,29 @@ test.describe('message box', () => {
         const send = await page.locator('#widget-send').boundingBox();
 
         expect(send.y + send.height).toBeLessThan(panel.y + panel.height);
-        expect(await heightOf(page.locator('#widget-messages'))).toBe(96);
+        expect(await heightOf(page.locator('#widget-messages'))).toBeCloseTo(96, 0);
+    });
+
+    test('documents on top of that take room from the conversation, not from the send button', async ({ page }) => {
+        await page.locator('#widget-queue').evaluate(element => { element.hidden = false; });
+        await page.locator('#widget-documents').evaluate(element => { element.hidden = false; });
+        await page.locator('#widget-input').fill(lines(60));
+
+        const panel = await page.locator('#panel').boundingBox();
+        const send = await page.locator('#widget-send').boundingBox();
+
+        expect(send.y + send.height).toBeLessThan(panel.y + panel.height);
+        expect(await heightOf(page.locator('#widget-messages'))).toBeGreaterThan(0);
+    });
+
+    test('an empty box is one line high, however little room its placeholder has', async ({ page }) => {
+        const oneLine = await heightOf(page.locator('#widget-input'));
+
+        await page.locator('#widget-voice').evaluate(element => { element.hidden = false; });
+        await page.locator('#page-row').evaluate(element => { element.style.width = '120px'; });
+
+        expect((await page.locator('#widget-input').boundingBox()).width).toBeLessThan(150);
+        expect(await heightOf(page.locator('#widget-input'))).toBe(oneLine);
+        expect(await heightOf(page.locator('#page-input'))).toBe(38);
     });
 });
