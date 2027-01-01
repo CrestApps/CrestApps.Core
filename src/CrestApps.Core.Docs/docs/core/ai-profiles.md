@@ -100,6 +100,9 @@ These requests are never cached:
   not support [tool calling](./ai-model-capabilities.md#features)
 - a request with a `ChatOptions.RawRepresentationFactory`, because the cache cannot compare what the factory adds
 
+A failed answer is not cached either, so the next request asks the model again. That is an answer with an error or a
+refusal (`ErrorContent`), one the provider's content filter stopped, and one without anything to show.
+
 A cached answer expires one hour after the model gave it, however often it is used. Change that for the whole host with
 `DefaultAIOptions.DistributedCacheExpiration`; a value that is not positive falls back to one hour:
 
@@ -110,9 +113,11 @@ builder.Services.Configure<DefaultAIOptions>(options =>
 });
 ```
 
-A stored deployment that is edited starts without its old answers. Editing the connection it uses does not clear them, so
-they are used until they expire. Turn caching off for a profile whose answers must vary or stay current, or for the whole
-host with `DefaultAIOptions.EnableDistributedCaching`.
+A deployment that is edited starts without its old answers, whether it is stored or configured and however it is saved:
+its name, model, connection name and properties (the endpoint, the API key, the capabilities and parameters, the prices)
+are part of the comparison. Editing the connection it uses does not clear them, so they are used until they expire. Turn
+caching off for a profile whose answers must vary or stay current, or for the whole host with
+`DefaultAIOptions.EnableDistributedCaching`.
 
 ### 4. Orchestration and tool usage
 

@@ -37,7 +37,8 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
         _expiration = expiration;
 
         // The options name no model, so without these the same request to two deployments would share one answer. The
-        // modification time drops the answers of a deployment that was edited since, for example its own endpoint.
+        // properties hold the rest of what an edit can change, for example the deployment's own endpoint. The modification
+        // time alone does not cover that: only the deployment manager sets it, and a configured deployment has none.
         CacheKeyAdditionalValues =
         [
             deployment.ClientName,
@@ -45,6 +46,7 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
             deployment.Name,
             deployment.ModelName,
             deployment.ModifiedUtc,
+            JsonSerializer.Serialize(deployment.Properties, ExtensibleEntityExtensions.JsonSerializerOptions),
         ];
     }
 
@@ -64,18 +66,25 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
     }
 
     /// <summary>
-    /// Stores an answer until it expires. The base class stores it without an expiration.
+    /// Stores an answer until it expires, unless it is a failed one. The base class stores every answer, without an
+    /// expiration.
     /// </summary>
     /// <param name="key">The cache key.</param>
     /// <param name="value">The answer.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     protected override Task WriteCacheAsync(string key, ChatResponse value, CancellationToken cancellationToken)
     {
+        if (!IsUsableAnswer(value))
+        {
+            return Task.CompletedTask;
+        }
+
         return StoreAsync(key, value, cancellationToken);
     }
 
     /// <summary>
-    /// Stores the updates of a streamed answer until they expire. The base class stores them without an expiration.
+    /// Stores the updates of a streamed answer until they expire, unless the answer is a failed one. The base class stores
+    /// every answer, without an expiration.
     /// </summary>
     /// <param name="key">The cache key.</param>
     /// <param name="value">The updates of the answer.</param>
@@ -85,7 +94,46 @@ internal sealed class DeploymentResponseCachingChatClient : DistributedCachingCh
         IReadOnlyList<ChatResponseUpdate> value,
         CancellationToken cancellationToken)
     {
+        if (!IsUsableAnswer(value.ToChatResponse()))
+        {
+            return Task.CompletedTask;
+        }
+
         return StoreAsync(key, value, cancellationToken);
+    }
+
+    /// <summary>
+    /// Determines whether an answer is worth giving to the next one who asks. A provider does not throw for every failure:
+    /// it can also return an error or a refusal as content, stop at its content filter, or return nothing to show.
+    /// </summary>
+    /// <param name="response">The answer of the provider.</param>
+    /// <returns><see langword="true"/> when the answer can be stored.</returns>
+    private static bool IsUsableAnswer(ChatResponse response)
+    {
+        if (response.FinishReason == ChatFinishReason.ContentFilter)
+        {
+            return false;
+        }
+
+        var contents = response.Messages.SelectMany(static message => message.Contents).ToList();
+
+        return !contents.Any(static content => content is ErrorContent) && contents.Any(HasAnswer);
+    }
+
+    /// <summary>
+    /// Determines whether a content is part of an answer. Reasoning alone is not one, for example when the model used up
+    /// its output tokens before it answered.
+    /// </summary>
+    /// <param name="content">The content.</param>
+    /// <returns><see langword="true"/> when the content is part of an answer.</returns>
+    private static bool HasAnswer(AIContent content)
+    {
+        return content switch
+        {
+            TextReasoningContent => false,
+            TextContent text => !string.IsNullOrWhiteSpace(text.Text),
+            _ => true,
+        };
     }
 
     /// <summary>

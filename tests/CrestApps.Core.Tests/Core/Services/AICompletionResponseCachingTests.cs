@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using CrestApps.Core.AI;
 using CrestApps.Core.AI.Clients;
 using CrestApps.Core.AI.Completions;
@@ -10,6 +11,7 @@ using CrestApps.Core.Templates.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,6 +27,16 @@ namespace CrestApps.Core.Tests.Core.Services;
 /// </summary>
 public sealed class AICompletionResponseCachingTests
 {
+    private static readonly Dictionary<string, ChatResponse> _failedAnswers = new()
+    {
+        ["error"] = CreateAnswer(null, new ErrorContent("The server had an error.")),
+        ["error after text"] = CreateAnswer(ChatFinishReason.Stop, new TextContent("I am"), new ErrorContent("The server had an error.")),
+        ["content filter"] = CreateAnswer(ChatFinishReason.ContentFilter, new TextContent("I am")),
+        ["no content"] = CreateAnswer(ChatFinishReason.Stop),
+        ["blank text"] = CreateAnswer(ChatFinishReason.Stop, new TextContent(" ")),
+        ["reasoning only"] = CreateAnswer(ChatFinishReason.Length, new TextReasoningContent("thinking")),
+    };
+
     private readonly TestClock _clock = new();
     private readonly MemoryDistributedCache _cache;
     private readonly CountingChatClient _provider = new();
@@ -103,6 +115,110 @@ public sealed class AICompletionResponseCachingTests
 
         Assert.Equal("answer 1", first);
         Assert.Equal("answer 2", second);
+    }
+
+    [Theory]
+    [InlineData("Endpoint", "https://other.example.com/")]
+    [InlineData("ApiKey", "other-key")]
+    [InlineData("AddedProperty", "value")]
+    public async Task SameRequest_ToADeploymentEditedWithoutAModificationTime_IsNotAnsweredFromTheCache(string property, string value)
+    {
+        // The sample hosts save through the store, which does not set the modification time.
+        var deployment = CreateDeploymentWithProperties();
+        var edited = CreateDeploymentWithProperties();
+        edited.Properties[property] = value;
+
+        var first = await AskAsync(deployment, CreateOrchestratedContext("session-1"));
+        var second = await AskAsync(edited, CreateOrchestratedContext("session-1"));
+
+        Assert.Null(edited.ModifiedUtc);
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    [Fact]
+    public async Task SameRequest_ToADeploymentWithAnotherCapability_IsNotAnsweredFromTheCache()
+    {
+        var deployment = CreateDeploymentWithProperties();
+        var edited = CreateDeploymentWithProperties();
+        edited.Put(new AIDeploymentMetadata
+        {
+            Features = [AIDeploymentFeatureNames.TextGeneration, AIDeploymentFeatureNames.Streaming],
+        });
+
+        var first = await AskAsync(deployment, CreateOrchestratedContext("session-1"));
+        var second = await AskAsync(edited, CreateOrchestratedContext("session-1"));
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 2", second);
+    }
+
+    [Fact]
+    public async Task SameRequest_ToADeploymentReadBackFromAStore_IsAnsweredFromTheCache()
+    {
+        // The properties are typed objects when they are set and JSON nodes when they are read back.
+        var deployment = CreateDeploymentWithProperties();
+        var stored = JsonSerializer.Deserialize<AIDeployment>(JsonSerializer.Serialize(deployment));
+
+        var first = await AskAsync(deployment, CreateOrchestratedContext("session-1"));
+        var second = await AskAsync(stored, CreateOrchestratedContext("session-1"));
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 1", second);
+    }
+
+    [Fact]
+    public async Task SameRequest_ToAConfiguredDeployment_IsAnsweredFromTheCacheUntilItsConfigurationChanges()
+    {
+        var first = await AskAsync(await ReadConfiguredDeploymentAsync("https://one.example.com/"), CreateOrchestratedContext("session-1"));
+        var second = await AskAsync(await ReadConfiguredDeploymentAsync("https://one.example.com/"), CreateOrchestratedContext("session-1"));
+        var changed = await AskAsync(await ReadConfiguredDeploymentAsync("https://two.example.com/"), CreateOrchestratedContext("session-1"));
+
+        Assert.Equal("answer 1", first);
+        Assert.Equal("answer 1", second);
+        Assert.Equal("answer 2", changed);
+    }
+
+    public static TheoryData<string, bool> FailedAnswers()
+    {
+        var data = new TheoryData<string, bool>();
+
+        foreach (var failure in _failedAnswers.Keys)
+        {
+            data.Add(failure, true);
+            data.Add(failure, false);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(FailedAnswers))]
+    public async Task FailedAnswer_IsNotServedToTheNextRequest(string failure, bool streaming)
+    {
+        _provider.FirstAnswer = _failedAnswers[failure];
+
+        await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+        var second = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-2"), streaming);
+        var third = await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-3"), streaming);
+
+        // The provider recovered, and its first usable answer is the one that is cached.
+        Assert.Equal("answer 2", second);
+        Assert.Equal("answer 2", third);
+        Assert.Equal(2, _provider.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnswerWithReasoningOrWithoutText_IsAnsweredFromTheCache(bool streaming)
+    {
+        _provider.FirstAnswer = CreateAnswer(ChatFinishReason.Stop, new TextReasoningContent("thinking"), new DataContent("data:image/png;base64,AAAA"));
+
+        await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-1"), streaming);
+        await AskAsync(CreateDeployment(), CreateOrchestratedContext("session-2"), streaming);
+
+        Assert.Equal(1, _provider.Calls);
     }
 
     [Theory]
@@ -248,6 +364,54 @@ public sealed class AICompletionResponseCachingTests
         };
     }
 
+    private static AIDeployment CreateDeploymentWithProperties()
+    {
+        var deployment = CreateDeployment();
+        deployment.ModifiedUtc = null;
+        deployment.Properties["Endpoint"] = "https://one.example.com/";
+        deployment.Properties["ApiKey"] = "test-key";
+        deployment.Put(new AIDeploymentMetadata
+        {
+            Features = [AIDeploymentFeatureNames.TextGeneration],
+        });
+
+        return deployment;
+    }
+
+    private static async Task<AIDeployment> ReadConfiguredDeploymentAsync(string endpoint)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string>
+            {
+                ["CrestApps:AI:Deployments:0:ClientName"] = TestProviderMarker.ClientName,
+                ["CrestApps:AI:Deployments:0:Name"] = "configured-deployment",
+                ["CrestApps:AI:Deployments:0:Purpose"] = "Chat",
+                ["CrestApps:AI:Deployments:0:Endpoint"] = endpoint,
+            })
+            .Build();
+
+        var aiOptions = new AIOptions();
+        aiOptions.AddDeploymentProvider(TestProviderMarker.ClientName);
+
+        var source = new ConfigurationAIDeploymentSource(
+            configuration,
+            TimeProvider.System,
+            Options.Create(aiOptions),
+            Options.Create(new AIDeploymentCatalogOptions()),
+            Options.Create(new AIProviderConnectionCatalogOptions()),
+            NullLogger<ConfigurationAIDeploymentSource>.Instance);
+
+        return Assert.Single(await source.GetEntriesAsync([], TestContext.Current.CancellationToken));
+    }
+
+    private static ChatResponse CreateAnswer(ChatFinishReason? finishReason, params AIContent[] contents)
+    {
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents))
+        {
+            FinishReason = finishReason,
+        };
+    }
+
     private static AICompletionContext CreateOrchestratedContext(string sessionId)
     {
         var context = new AICompletionContext
@@ -336,6 +500,8 @@ public sealed class AICompletionResponseCachingTests
 
         public ChatOptions LastOptions { get; private set; }
 
+        public ChatResponse FirstAnswer { get; set; }
+
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions options = null,
@@ -343,6 +509,11 @@ public sealed class AICompletionResponseCachingTests
         {
             Calls++;
             LastOptions = options;
+
+            if (Calls == 1 && FirstAnswer is not null)
+            {
+                return Task.FromResult(FirstAnswer);
+            }
 
             return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, $"answer {Calls}")));
         }
@@ -356,6 +527,16 @@ public sealed class AICompletionResponseCachingTests
             LastOptions = options;
 
             await Task.Yield();
+
+            if (Calls == 1 && FirstAnswer is not null)
+            {
+                foreach (var update in FirstAnswer.ToChatResponseUpdates())
+                {
+                    yield return update;
+                }
+
+                yield break;
+            }
 
             yield return new ChatResponseUpdate(ChatRole.Assistant, "answer ");
             yield return new ChatResponseUpdate(ChatRole.Assistant, $"{Calls}");
