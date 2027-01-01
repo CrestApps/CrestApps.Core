@@ -521,7 +521,10 @@
    */
   function guardPicker(picker) {
     function isList(answer) {
-      return Array.isArray(answer) && answer.every(Boolean);
+      // Without a value, every choice would pass for the same one, and the card would miss a change.
+      return Array.isArray(answer) && answer.every(function (choice) {
+        return !!choice && typeof choice.value === 'string' && (typeof choice.text === 'string' || choice.text === null);
+      });
     }
 
     function ask(member, isUsable) {
@@ -1351,9 +1354,14 @@
     /** @type {{ hasTried: boolean, form: any }} */
     var own = { hasTried: false, form: null };
     var isUserActing = false;
+    // The form whose button the user pressed. The page may check it first, and submit it a moment later.
+    var userForm = null;
 
     function noticeUser(event) {
       if (event.isTrusted) {
+        var button = event.type === 'click' ? event.target.closest(selectors.submit) : null;
+
+        userForm = (button && /^(submit|image)$/.test(button.type) && button.form) || userForm;
         isUserActing = true;
         setTimeout(function () { isUserActing = false; });
       }
@@ -1367,7 +1375,7 @@
     // the one the page answers.
     function isAnswer(form) {
       // A page can keep the submit() below and call it after release().
-      if (isUserActing || submitStops.indexOf(own) < 0 || !stops(own, form)) {
+      if (isUserActing || (!!form && form === userForm) || submitStops.indexOf(own) < 0 || !stops(own, form)) {
         return false;
       }
 
@@ -1728,6 +1736,12 @@
 
     if (!result.isHeld) {
       throw new Error('The field "' + label + '" did not take the value, and what it held before ' + (await putBack() ? 'was put back' : 'may be lost') + '. Outline it with page_highlight_field, and tell the user to select it.');
+    }
+
+    // A picker can hold a choice after its field is gone. A change the user allowed may itself open another address, as a
+    // filter does.
+    if (!field.isConnected || (!call.isAllowed && !call.isSamePage())) {
+      requirePresent(field, label, call, true);
     }
 
     outline(shownField(field, null));

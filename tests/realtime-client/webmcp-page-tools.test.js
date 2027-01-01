@@ -2627,6 +2627,67 @@ describe('a picker, whose choices load while the user types', () => {
         assert.strictEqual(input.value, '');
     });
 
+    it('is not reported as set when its field or its page is gone, whatever the picker still holds', async () => {
+        const gone = pickerPage();
+        const select = gone.picker.select;
+
+        gone.picker.select = (choice) => {
+            select(choice);
+            gone.doc.querySelector('.field').remove();
+        };
+        await assert.rejects(run(gone.list.page_set_form_field, { field: 'Category', value: 'Refunds' }), /took the field "Category" away while "Category" was being set, so its value may have changed/);
+
+        for (const name of ['page_set_form_field', 'page_set_live_field']) {
+            const moved = pickerPage();
+            const loc = { href: 'https://site.test/edit/1', origin: 'https://site.test' };
+            const set = pageTools.createPageTools({ doc: moved.doc, loc }).find((tool) => tool.name === name);
+            const selectMoved = moved.picker.select;
+
+            moved.picker.select = (choice) => {
+                selectMoved(choice);
+                loc.href = 'https://site.test/edit/1?category=2';
+            };
+
+            const call = run(set, { field: 'Category', value: 'Refunds', page: loc.href });
+
+            // A filter the user allowed opens another address by itself.
+            await (name === 'page_set_live_field' ? call : assert.rejects(call, /The user opened another page while "Category" was being set/));
+            assert.strictEqual(moved.input.value, '2');
+        }
+    });
+
+    it('lets the user save the form, also when the page checks it first', async () => {
+        for (const [button, expected] of [['Save', ['own']], ['Preview', []]]) {
+            const { doc, list } = pickerPage({ later: 300, before: '<button type="button">Preview</button>' });
+            const view = doc.defaultView;
+            const listen = view.addEventListener;
+            const submitted = [];
+            const heard = [];
+
+            view.HTMLFormElement.prototype.submit = () => submitted.push('own');
+            view.addEventListener = function (type, listener, ...rest) {
+                if (type === 'click') {
+                    heard.push(listener);
+                }
+
+                return listen.call(view, type, listener, ...rest);
+            };
+
+            const call = run(list.page_set_form_field, { field: 'Category', value: 'Refunds' });
+
+            await new Promise((resolve) => setTimeout(resolve, 180));
+
+            // A test cannot press a button as the user does: the browser marks its event as the page's own.
+            const target = [...doc.querySelectorAll('button')].find((element) => element.textContent === button);
+
+            heard.forEach((listener) => listener({ type: 'click', isTrusted: true, target }));
+            setTimeout(() => doc.querySelector('form').submit(), 50);
+
+            await (expected.length ? call : assert.rejects(call, /so the value was put back/));
+            assert.deepStrictEqual(submitted, expected, button);
+        }
+    });
+
     it('is cleared by an empty value, and not by one that is missing', async () => {
         const { doc, list, input } = pickerPage({ value: '2' });
 
@@ -2754,6 +2815,7 @@ describe('a picker, whose choices load while the user types', () => {
             ['throws', { selected: broken }],
             ['answers nothing', { selected: () => undefined }],
             ['answers a hole', { selected: () => [undefined] }],
+            ['answers choices of another shape', { selected: () => [{ id: '1', name: 'Billing' }] }],
             ['cannot say whether it takes several', { isMultiple: broken }],
         ]) {
             it(`stops no other field when it ${what}, and is not set itself`, async (t) => {

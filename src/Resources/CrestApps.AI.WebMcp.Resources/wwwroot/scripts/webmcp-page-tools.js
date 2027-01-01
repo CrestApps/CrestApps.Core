@@ -409,7 +409,9 @@
 		*/
 		function guardPicker(picker) {
 			function isList(answer) {
-				return Array.isArray(answer) && answer.every(Boolean);
+				return Array.isArray(answer) && answer.every(function(choice) {
+					return !!choice && typeof choice.value === "string" && (typeof choice.text === "string" || choice.text === null);
+				});
 			}
 			function ask(member, isUsable) {
 				return function(field) {
@@ -976,8 +978,11 @@
 				form: null
 			};
 			var isUserActing = false;
+			var userForm = null;
 			function noticeUser(event) {
 				if (event.isTrusted) {
+					var button = event.type === "click" ? event.target.closest(selectors.submit) : null;
+					userForm = button && /^(submit|image)$/.test(button.type) && button.form || userForm;
 					isUserActing = true;
 					setTimeout(function() {
 						isUserActing = false;
@@ -988,7 +993,7 @@
 				return !other.form || other.form === form;
 			}
 			function isAnswer(form) {
-				if (isUserActing || submitStops.indexOf(own) < 0 || !stops(own, form)) return false;
+				if (isUserActing || !!form && form === userForm || submitStops.indexOf(own) < 0 || !stops(own, form)) return false;
 				submitStops.filter(function(other) {
 					return stops(other, form);
 				}).pop().hasTried = true;
@@ -1246,6 +1251,7 @@
 			});
 			if (result.hasSubmitted) throw new Error("The page submits this form as soon as \"" + label + "\" changes, " + (await putBack() ? "so the value was put back" : "and what it held before may be lost: tell the user to check it") + ". Use page_set_live_field, which asks the user first.");
 			if (!result.isHeld) throw new Error("The field \"" + label + "\" did not take the value, and what it held before " + (await putBack() ? "was put back" : "may be lost") + ". Outline it with page_highlight_field, and tell the user to select it.");
+			if (!field.isConnected || !call.isAllowed && !call.isSamePage()) requirePresent(field, label, call, true);
 			outline(shownField(field, null));
 			return {
 				field: describeField(field),
