@@ -44,16 +44,25 @@ internal static class StoppedAnswer
                 continue;
             }
 
-            toolCall.Status = ChatTurnToolCallStatus.Stopped;
-
-            // A call that waited for a person, or for another call of its round that did, never ran.
-            if (toolCall.ApprovalRequestId is null && !toolCall.NeedsNoApproval)
-            {
-                toolCall.Result = InterruptedResult;
-            }
+            Stop(toolCall);
         }
 
         return activity;
+    }
+
+    /// <summary>
+    /// Marks a call that has no result as stopped, so it cannot be resumed. A call that may have run says so in its result.
+    /// </summary>
+    /// <param name="toolCall">The tool call.</param>
+    public static void Stop(ChatTurnToolCall toolCall)
+    {
+        toolCall.Status = ChatTurnToolCallStatus.Stopped;
+
+        // A call that waited for a person, or for another call of its round that did, never ran.
+        if (toolCall.ApprovalRequestId is null && !toolCall.NeedsNoApproval)
+        {
+            toolCall.Result = InterruptedResult;
+        }
     }
 
     /// <summary>

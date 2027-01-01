@@ -14,7 +14,7 @@ Each AI profile chooses a storage mode and an optional retention in `AIProfileDa
 | Setting | Values | Meaning |
 | --- | --- | --- |
 | `StorageMode` | `Everything` (default) | The transcript, summaries and extracted fields are kept as they were. |
-| | `RedactPersonalData` | Names, addresses, phone numbers, email addresses, card and identity numbers are replaced with placeholders such as `[NAME]` and `[EMAIL]` in the transcript, the title, the post-session results and the extracted fields. |
+| | `RedactPersonalData` | Names, addresses, phone numbers, email addresses, card and identity numbers are replaced with placeholders such as `[NAME]` and `[EMAIL]` in the transcript, its [tool calls](#tool-calls), the title, the post-session results and the extracted fields. |
 | | `MetadataOnly` | The transcript is deleted, and the title, post-session results and extracted values are cleared. Times, status, outcomes and scores are kept. |
 | `StorageModeSinceUtc` | a time | When the mode was chosen. Conversations active before it are left as they were. |
 | `RetentionDays` | a number of days, or `null` | Conversations with no activity for this long are deleted. |
@@ -102,6 +102,23 @@ pronoun is not.
 
 `AIPersonalDataRedactor.Redact(text, terms)` can be used on its own for any text, and `RedactConversation(speakers, turns, terms)` for
 a whole transcript.
+
+## Tool calls
+
+The tool calls stored with a message (`ChatTurnToolActivity`) are redacted with the details found in the whole
+conversation: the arguments, the result and the approval summary of each call, also of the calls in a paused agent run.
+
+- **JSON stays valid.** Its values and property names are redacted one by one, also in JSON inside a string. A whole
+  number that is a personal detail, such as a phone number, becomes a placeholder string.
+- **Anything else is redacted as text.** A long result is cut when it is stored, so its JSON can't be read anymore. When
+  an escape sequence hides a detail in it (`\nDana`), the escape sequences are replaced by what they stand for.
+- **A call that still waits is stopped.** The chat hub resumes a call that waits for an approval or for the client even
+  after the conversation ended, with the arguments that are stored. Such a call gets the status `Stopped`, so it never
+  runs with placeholders, and answering it reports that nothing is waiting.
+
+The utility deployment reads at most 24,000 characters of a conversation. Tool calls come last, and their results after
+their arguments, so they never take the place of the transcript. A name that is only in a tool call past that limit is
+not found; email addresses, phone numbers and the other patterns still are.
 
 ## Data kept elsewhere
 
