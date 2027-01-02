@@ -8,7 +8,7 @@
 
 			Core service implementations for CrestApps.Core. Framework-independent, usable in any ASP.NET Core application.
 		</Description>
-		<PackageTags>$(PackageTags) foundation dependency-injection catalogs utilities</PackageTags>
+		<PackageTags>$(PackageTags) foundation dependency-injection catalogs utilities ai rag mcp</PackageTags>
 	</PropertyGroup>
 
 	<ItemGroup>
