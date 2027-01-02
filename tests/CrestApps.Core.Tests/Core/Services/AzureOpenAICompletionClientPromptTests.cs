@@ -1233,7 +1233,7 @@ public sealed class AzureOpenAICompletionClientPromptTests
         var definition = new AIToolDefinitionEntry(typeof(PausingAgentProbe))
         {
             AccessRule = AIToolAccessRule.SignedInUser,
-            ApprovalSummaryWriter = (_, _) => ValueTask.FromResult("Delete the item \"Holiday schedule\""),
+            ApprovalSummaryWriter = (_, _) => ValueTask.FromResult<ToolApprovalSummary>("Delete the item \"Holiday schedule\""),
         };
         using var clientContext = CreateCompletionClient(
             streaming,

@@ -374,7 +374,7 @@ internal sealed class AgentToolApprovals
                     },
                 };
 
-                ToolApprovalRequests.SetSummary(request, call.ApprovalSummary);
+                ToolApprovalRequests.SetSummary(request, ToolApprovalSummary.Parse(call.ApprovalSummary));
                 requests.Add(request);
             }
 

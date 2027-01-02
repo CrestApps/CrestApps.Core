@@ -189,6 +189,22 @@ public sealed class AIToolBuilder<TTool>
     {
         ArgumentNullException.ThrowIfNull(writer);
 
+        return WithApprovalSummary(WriteAsync);
+
+        async ValueTask<ToolApprovalSummary> WriteAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+            => await writer(arguments, cancellationToken);
+    }
+
+    /// <summary>
+    /// Sets the function that writes the approval summary of a call about several records: one plain sentence, such as
+    /// <c>Send 3 reminders</c>, and a line for each record, which the approval card lists below it. It runs, and checks,
+    /// as the function of the other overload, which writes a sentence alone.
+    /// </summary>
+    /// <param name="writer">The function that writes the sentence and the lines.</param>
+    public AIToolBuilder<TTool> WithApprovalSummary(Func<AIFunctionArguments, CancellationToken, ValueTask<ToolApprovalSummary>> writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+
         _entry.ApprovalSummaryWriter = writer;
 
         return this;

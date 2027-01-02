@@ -871,13 +871,13 @@ omit optional fields, or split the operation into multiple smaller calls.
     /// <param name="functions">The functions the request offers.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The ids of the refused calls and the sentences by the id of their call, each <see langword="null"/> when there is none.</returns>
-    private async Task<(HashSet<string> RefusedCalls, Dictionary<string, string> Summaries)> CheckCallsAsync(
+    private async Task<(HashSet<string> RefusedCalls, Dictionary<string, ToolApprovalSummary> Summaries)> CheckCallsAsync(
         IEnumerable<ChatToolCall> toolCalls,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
         CancellationToken cancellationToken)
     {
         HashSet<string> refused = null;
-        Dictionary<string, string> summaries = null;
+        Dictionary<string, ToolApprovalSummary> summaries = null;
 
         foreach (var call in toolCalls)
         {
@@ -894,7 +894,7 @@ omit optional fields, or split the operation into multiple smaller calls.
             }
             else if (summary is not null)
             {
-                (summaries ??= new Dictionary<string, string>(StringComparer.Ordinal))[call.Id] = summary;
+                (summaries ??= new Dictionary<string, ToolApprovalSummary>(StringComparer.Ordinal))[call.Id] = summary;
             }
         }
 
@@ -915,7 +915,7 @@ omit optional fields, or split the operation into multiple smaller calls.
         IEnumerable<ChatToolCall> toolCalls,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
         HashSet<string> refusedCalls = null,
-        Dictionary<string, string> summaries = null)
+        Dictionary<string, ToolApprovalSummary> summaries = null)
     {
         var requests = toolCalls
             .Select(call => (Microsoft.Extensions.AI.AIContent)new Microsoft.Extensions.AI.ToolApprovalRequestContent($"ficc_{call.Id}", ToFunctionCallContent(call)))
@@ -965,7 +965,7 @@ omit optional fields, or split the operation into multiple smaller calls.
         IEnumerable<ChatToolCall> toolCalls,
         IEnumerable<Microsoft.Extensions.AI.AIFunction> functions,
         HashSet<string> refusedCalls = null,
-        Dictionary<string, string> summaries = null)
+        Dictionary<string, ToolApprovalSummary> summaries = null)
     {
         return new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, CreateApprovalRequests(toolCalls, functions, refusedCalls, summaries));
     }

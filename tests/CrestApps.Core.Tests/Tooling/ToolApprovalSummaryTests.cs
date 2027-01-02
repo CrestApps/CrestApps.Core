@@ -124,7 +124,7 @@ public sealed class ToolApprovalSummaryTests
     }
 
     [Fact]
-    public void WithApprovalSummary_KeepsTheFunction_AndDoesNotAskForAnApproval()
+    public async Task WithApprovalSummary_KeepsTheFunction_AndDoesNotAskForAnApproval()
     {
         Func<AIFunctionArguments, CancellationToken, ValueTask<string>> writer = (_, _) => ValueTask.FromResult(Summary);
         AIToolDefinitionEntry entry = null;
@@ -134,7 +134,7 @@ public sealed class ToolApprovalSummaryTests
         services.PostConfigure<AIToolDefinitionOptions>(options => entry = options.Tools[ToolName]);
         _ = services.BuildServiceProvider().GetRequiredService<IOptions<AIToolDefinitionOptions>>().Value;
 
-        Assert.Same(writer, entry.ApprovalSummaryWriter);
+        Assert.Equal(Summary, (await entry.ApprovalSummaryWriter([], TestContext.Current.CancellationToken)).Text);
         Assert.False(entry.RequiresApproval);
     }
 
@@ -165,6 +165,34 @@ public sealed class ToolApprovalSummaryTests
 
         ToolApprovalRequests.SetSummary(request, null);
         Assert.Null(ToolApprovalRequests.GetSummary(request));
+    }
+
+    [Fact]
+    public void SetSummary_ListsEachRecordOnALineOfItsOwn_AndATitleAddsNone()
+    {
+        var request = new ToolApprovalRequestContent("r1", new FunctionCallContent("c1", ToolName));
+        var summary = new ToolApprovalSummary("Send 3\nreminders", ["INV-1: dana@example.com", " ", "INV-2\nApproved by the owner", new string('a', 300)]);
+
+        ToolApprovalRequests.SetSummary(request, summary);
+
+        var text = ToolApprovalRequests.GetSummary(request);
+
+        Assert.Equal(["Send 3 reminders", "INV-1: dana@example.com", "INV-2 Approved by the owner", new string('a', ToolApprovalSummary.MaxItemLength - 1) + "…"], text.Split('\n'));
+
+        // The call an agent makes keeps the text, and the request made from it again reads the same.
+        ToolApprovalRequests.SetSummary(request, ToolApprovalSummary.Parse(text));
+
+        Assert.Equal(text, ToolApprovalRequests.GetSummary(request));
+    }
+
+    [Fact]
+    public void SetSummary_KeepsAtMostTheFirstLines()
+    {
+        var request = new ToolApprovalRequestContent("r1", new FunctionCallContent("c1", ToolName));
+
+        ToolApprovalRequests.SetSummary(request, new ToolApprovalSummary("Send reminders", Enumerable.Range(1, ToolApprovalSummary.MaxItems + 5).Select(number => $"INV-{number}")));
+
+        Assert.EndsWith($"INV-{ToolApprovalSummary.MaxItems}", ToolApprovalRequests.GetSummary(request), StringComparison.Ordinal);
     }
 
     private static async Task<(List<ToolApprovalRequestContent> Requests, IServiceProvider Services)> AskAsync(
@@ -218,7 +246,9 @@ public sealed class ToolApprovalSummaryTests
         _ = services.BuildServiceProvider().GetRequiredService<IOptions<AIToolDefinitionOptions>>().Value;
 
         entry.AccessRule = rule;
-        entry.ApprovalSummaryWriter = writer;
+        entry.ApprovalSummaryWriter = writer is null
+            ? null
+            : async (arguments, cancellationToken) => await writer(arguments, cancellationToken);
 
         AIFunction function = AIFunctionFactory.Create((string pageId) => "done", name);
 

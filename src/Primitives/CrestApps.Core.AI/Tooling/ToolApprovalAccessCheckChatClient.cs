@@ -29,7 +29,7 @@ namespace CrestApps.Core.AI.Tooling;
 /// <para>
 /// A call the gate allows is asked about as before, and the gate decides it again when it runs after the approval. The
 /// request carries the sentence its tool writes for the person, when it writes one (see
-/// <see cref="AIToolBuilder{TTool}.WithApprovalSummary"/>).
+/// <see cref="AIToolBuilder{TTool}.WithApprovalSummary(Func{AIFunctionArguments, CancellationToken, ValueTask{ToolApprovalSummary}})"/>).
 /// </para>
 /// </remarks>
 internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
@@ -327,7 +327,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
     /// <param name="tools">The tools the request offers.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>Whether the call is refused, and the sentence for the person when it is not and its tool wrote one.</returns>
-    internal static async Task<(bool IsRefused, string Summary)> CheckAsync(IServiceProvider services, FunctionCallContent call, IEnumerable<AITool> tools, CancellationToken cancellationToken)
+    internal static async Task<(bool IsRefused, ToolApprovalSummary Summary)> CheckAsync(IServiceProvider services, FunctionCallContent call, IEnumerable<AITool> tools, CancellationToken cancellationToken)
     {
         if (call is null || tools is null)
         {
@@ -414,7 +414,7 @@ internal sealed class ToolApprovalAccessCheckChatClient : DelegatingChatClient
     /// <param name="authorizedRecord">The record the access check authorized, or <see langword="null"/>.</param>
     /// <param name="logger">The logger.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    private static async Task<string> WriteSummaryAsync(
+    private static async Task<ToolApprovalSummary> WriteSummaryAsync(
         IServiceProvider services,
         FunctionCallContent call,
         AccessCheckedAIFunction function,

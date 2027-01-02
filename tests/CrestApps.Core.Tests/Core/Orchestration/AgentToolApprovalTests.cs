@@ -194,7 +194,7 @@ public sealed class AgentToolApprovalTests
     public async Task TheApprovalRequestOfAnAgentsCall_HasTheSentenceItsToolWrote()
     {
         using var harness = new AgentApprovalTestHarness(configure: services => services.PostConfigure<AIToolDefinitionOptions>(options =>
-            options.Tools[DeleteToolName].ApprovalSummaryWriter = (arguments, _) => ValueTask.FromResult($"Delete the item \"{arguments["id"]}\"")));
+            options.Tools[DeleteToolName].ApprovalSummaryWriter = (arguments, _) => ValueTask.FromResult<ToolApprovalSummary>($"Delete the item \"{arguments["id"]}\"")));
         var paused = await RunFirstTurnAsync(harness);
 
         var outcome = Assert.IsType<RunFinishedInterruptOutcome>(Assert.IsType<RunFinishedEvent>(paused.Events[^1]).Outcome);

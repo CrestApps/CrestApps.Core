@@ -134,13 +134,14 @@ public sealed class AIToolDefinitionEntry
 
     /// <summary>
     /// Gets or sets the function that writes the approval summary of a call: one plain sentence, shown on the approval
-    /// card above the arguments, that says what the call would do, such as <c>Delete the page "Holiday schedule"</c>.
+    /// card above the arguments, that says what the call would do, such as <c>Delete the page "Holiday schedule"</c>, and,
+    /// for a call about several records, a line for each of them.
     /// <see langword="null"/>, the default, shows the arguments alone.
     /// </summary>
     /// <remarks>
-    /// See <see cref="AIToolBuilder{TTool}.WithApprovalSummary"/> for when the function runs and what it must check.
+    /// See <see cref="AIToolBuilder{TTool}.WithApprovalSummary(Func{AIFunctionArguments, CancellationToken, ValueTask{ToolApprovalSummary}})"/> for when the function runs and what it must check.
     /// </remarks>
-    public Func<AIFunctionArguments, CancellationToken, ValueTask<string>> ApprovalSummaryWriter { get; set; }
+    public Func<AIFunctionArguments, CancellationToken, ValueTask<ToolApprovalSummary>> ApprovalSummaryWriter { get; set; }
 
     /// <summary>
     /// Gets the registered tool dependencies that should be included when this tool is selected.

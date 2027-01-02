@@ -210,6 +210,18 @@ services.AddCoreAITool<DeleteArticleTool>(DeleteArticleTool.TheName)
 - **What it must check.** Write the sentence from your data, not from text the model sent. When the access rule does not look at the record, the function must check that the user may see it, as the tool does before it acts on it, and return `null` when they may not: the user reads what it returns.
 - **When there is no sentence.** A tool without a function, and a function that returns nothing or throws, keep the card with the arguments alone. An exception is logged, and the person is still asked.
 - **How it is shown.** As text, never as HTML or Markdown, on one line, cut at 500 characters (`ToolApprovalRequests.MaxSummaryLength`). The function can return text in the user's language, with an `IStringLocalizer` from `arguments.Services`. The model never reads the sentence.
+- **A call about several records.** Return a `ToolApprovalSummary` instead of a text: the sentence, such as `Send 3 reminders`, and a line for each record, which the card lists below it. At most 100 lines of 200 characters are shown, so say in the sentence how many records there are. Each part is shown on one line whatever it holds, so a title another user wrote cannot add a line of its own.
+
+  ```csharp
+  .WithApprovalSummary(async (arguments, cancellationToken) =>
+  {
+      var reminders = await ReadRemindersAsync(arguments, cancellationToken);
+
+      return new ToolApprovalSummary(
+          $"Send {reminders.Count} reminders",
+          reminders.Select(reminder => $"{reminder.Invoice}: {reminder.Email}"));
+  });
+  ```
 - **Titles in the sentence.** Put a record's title in quotation marks, and shorten a long one before you put it in the sentence. The cut is made at the end, so a long title, which another user may have written, can push off the words after it, such as "and all its child pages".
 - **Where it is kept.** The interrupt has it as `approvalSummary` in its `metadata`, and `ChatTurnToolCall.ApprovalSummary` keeps it with the message, so it shows after a reload too. It works in the same way for a call an [agent](#tools-inside-an-agent) makes.
 

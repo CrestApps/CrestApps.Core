@@ -68,6 +68,8 @@
     color: var(--bs-body-color, #212529);
     font-size: 0.875rem;
     font-weight: 600;
+    /* A call about several records lists them one per line. */
+    white-space: pre-line;
     word-break: break-word;
 }
 

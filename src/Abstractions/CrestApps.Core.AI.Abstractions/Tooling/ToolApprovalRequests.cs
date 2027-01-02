@@ -80,7 +80,7 @@ public static class ToolApprovalRequests
     private const string SummaryProperty = "crestapps.approval_summary";
 
     /// <summary>
-    /// The most characters of an approval summary that are kept.
+    /// The most characters of the sentence of an approval summary that are kept.
     /// </summary>
     public const int MaxSummaryLength = 500;
 
@@ -361,18 +361,18 @@ public static class ToolApprovalRequests
 
     /// <summary>
     /// Keeps with an approval request the sentence that tells the person what the call would do (see
-    /// <see cref="AIToolBuilder{TTool}.WithApprovalSummary"/>). It is kept as one line of at most
-    /// <see cref="MaxSummaryLength"/> characters. A sentence with nothing to read removes the one the request had.
+    /// <see cref="ToolApprovalSummary"/>). The sentence is kept as one line of at most <see cref="MaxSummaryLength"/>
+    /// characters, and each line below it as one line too. A sentence with nothing to read removes the one the request had.
     /// </summary>
     /// <param name="request">The tool approval request.</param>
-    /// <param name="summary">The sentence, as plain text, or <see langword="null"/>.</param>
-    public static void SetSummary(ToolApprovalRequestContent request, string summary)
+    /// <param name="summary">The sentence and the lines below it, as plain text, or <see langword="null"/>.</param>
+    public static void SetSummary(ToolApprovalRequestContent request, ToolApprovalSummary summary)
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        summary = ToSingleLine(summary);
+        var text = ToSingleLine(summary?.Text, MaxSummaryLength);
 
-        if (summary is null)
+        if (text is null)
         {
             request.AdditionalProperties?.Remove(SummaryProperty);
 
@@ -380,14 +380,19 @@ public static class ToolApprovalRequests
         }
 
         request.AdditionalProperties ??= [];
-        request.AdditionalProperties[SummaryProperty] = summary;
+        request.AdditionalProperties[SummaryProperty] = string.Join('\n', summary.Items
+            .Take(ToolApprovalSummary.MaxItems)
+            .Select(item => ToSingleLine(item, ToolApprovalSummary.MaxItemLength))
+            .Where(item => item is not null)
+            .Prepend(text));
     }
 
     /// <summary>
     /// Gets the sentence that tells the person what the call of an approval request would do.
     /// </summary>
     /// <param name="request">The tool approval request.</param>
-    /// <returns>The sentence, as plain text, or <see langword="null"/> when the request has none.</returns>
+    /// <returns>The sentence, as plain text, with each line below it after a line break, or <see langword="null"/> when the
+    /// request has none.</returns>
     public static string GetSummary(ToolApprovalRequestContent request)
     {
         return request?.AdditionalProperties is { } properties && properties.TryGetValue(SummaryProperty, out var value)
@@ -401,8 +406,9 @@ public static class ToolApprovalRequests
     /// marks some languages are written with stay (see <see cref="RemoteToolText.SanitizeContent"/>).
     /// </summary>
     /// <param name="summary">The summary.</param>
+    /// <param name="maxLength">The most characters to keep.</param>
     /// <returns>The line, cut and marked when it is too long, or <see langword="null"/> when nothing is left.</returns>
-    private static string ToSingleLine(string summary)
+    private static string ToSingleLine(string summary, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(summary))
         {
@@ -429,12 +435,12 @@ public static class ToolApprovalRequests
 
             builder.Append(character);
 
-            if (builder.Length > MaxSummaryLength)
+            if (builder.Length > maxLength)
             {
                 // The mark takes the place of the last character, and a character made of two is never cut in half.
-                builder.Length = char.IsHighSurrogate(builder[MaxSummaryLength - 2])
-                    ? MaxSummaryLength - 2
-                    : MaxSummaryLength - 1;
+                builder.Length = char.IsHighSurrogate(builder[maxLength - 2])
+                    ? maxLength - 2
+                    : maxLength - 1;
                 builder.Append('…');
 
                 break;
