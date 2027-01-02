@@ -183,7 +183,7 @@ Approvals happen only where someone can answer them. A tool that requires an app
 
 ### Saying what a call does
 
-The approval card shows the arguments of the call. When a tool takes only an ID, they do not tell a person what they allow. `.WithApprovalSummary()` gives the tool a function that writes one plain sentence for the card, which is shown above the arguments:
+The approval card shows the arguments of the call. When a tool takes only an ID, they do not tell a person what they allow. `.WithApprovalSummary()` gives the tool a function that writes one plain sentence for the card, which is shown right above **Allow** and **Deny**, and above the arguments once the person answered:
 
 ```csharp
 services.AddCoreAITool<DeleteArticleTool>(DeleteArticleTool.TheName)

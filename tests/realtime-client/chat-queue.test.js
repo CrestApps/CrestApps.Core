@@ -440,7 +440,19 @@ test('the card that asks shows the sentence the server wrote, as text, above the
 
     assert.strictEqual(sentence.textContent, summary);
     assert.strictEqual(sentence.children.length, 0);
-    assert.match(sentence.nextElementSibling.textContent, /Page id.*4x8k2m/);
+    assert.match(page.querySelector('.ai-chat-agui-tool-fields').textContent, /Page id.*4x8k2m/);
+
+    // It is part of the question, so the arguments are above it and never push it out of view.
+    const question = sentence.parentElement;
+
+    assert.ok(question.classList.contains('ai-chat-agui-approval'));
+    assert.strictEqual(question.getAttribute('role'), 'group');
+    assert.strictEqual(question.getAttribute('aria-label'), 'Allow this action?');
+    assert.ok([...question.querySelectorAll('button')].every(button => button.parentElement === question));
+
+    // A screen reader hears what waits for an answer.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.strictEqual(chat.document.querySelector('.ai-chat-announcer[role="status"]').textContent, `Waiting for your answer: ${summary}, Delete file`);
 
     // A tool that writes none keeps the card with its arguments alone.
     assert.strictEqual(file.querySelector('.ai-chat-agui-tool-approval-summary'), null);

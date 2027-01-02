@@ -505,7 +505,8 @@
 					icon = "fa-solid fa-hand";
 					state = defaultConfig.aguiWaitingLabel;
 				}
-				let details = call.approvalSummary ? "<div class=\"ai-chat-agui-tool-section ai-chat-agui-tool-approval-summary\">" + escapeHtmlText(call.approvalSummary) + "</div>" : "";
+				const isAsking = status === "awaitingApproval" && Boolean(call.interruptId);
+				let details = call.approvalSummary && !isAsking ? "<div class=\"ai-chat-agui-tool-section ai-chat-agui-tool-approval-summary\">" + escapeHtmlText(call.approvalSummary) + "</div>" : "";
 				if (call.detailsOmitted) details += "<div class=\"ai-chat-agui-tool-section\" role=\"status\">" + escapeHtmlText(call.detailsFailed ? defaultConfig.aguiDetailsFailedLabel : defaultConfig.aguiLoadingDetailsLabel) + "</div>";
 				else if (call.arguments && call.arguments !== "{}") {
 					const inputLimit = status === "awaitingApproval" ? 1e400 : 2e3;
@@ -521,9 +522,9 @@
 				const summary = "<i class=\"" + icon + "\" aria-hidden=\"true\"></i> <span class=\"ai-chat-agui-tool-name\">" + escapeHtmlText(describeToolCall(call)) + "</span>" + (agentLabel ? " <span class=\"ai-chat-agui-tool-agent\">" + escapeHtmlText(String(defaultConfig.aguiAgentLabel).replace("{0}", () => agentLabel)) + "</span>" : "") + (state ? " <span class=\"ai-chat-agui-tool-state\">" + escapeHtmlText(state) + "</span>" : "");
 				let html = "<div class=\"ai-chat-agui-tool ai-chat-agui-tool-" + escapeHtmlText(status) + "\" data-agui-tool-call=\"" + escapeHtmlText(call.id) + "\">";
 				html += details ? "<details" + (status === "awaitingApproval" || call.isOpen ? " open" : "") + "><summary>" + summary + "</summary>" + details + "</details>" : "<div class=\"ai-chat-agui-tool-summary\">" + summary + "</div>";
-				if (status === "awaitingApproval" && call.interruptId) {
+				if (isAsking) {
 					const approvalPrompt = call.agentName ? String(defaultConfig.aguiAgentApprovalPrompt).replace("{0}", () => agentLabel) : defaultConfig.aguiApprovalPrompt;
-					html += "<div class=\"ai-chat-agui-approval\"><span>" + escapeHtmlText(approvalPrompt) + "</span><button type=\"button\" class=\"btn btn-sm btn-primary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"true\">" + escapeHtmlText(defaultConfig.aguiAllowLabel) + "</button><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"false\">" + escapeHtmlText(defaultConfig.aguiDenyLabel) + "</button></div>";
+					html += "<div class=\"ai-chat-agui-approval\" role=\"group\" aria-label=\"" + escapeHtmlText(approvalPrompt) + "\">" + (call.approvalSummary ? "<div class=\"ai-chat-agui-tool-approval-summary\">" + escapeHtmlText(call.approvalSummary) + "</div>" : "") + "<span>" + escapeHtmlText(approvalPrompt) + "</span><button type=\"button\" class=\"btn btn-sm btn-primary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"true\">" + escapeHtmlText(defaultConfig.aguiAllowLabel) + "</button><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"false\">" + escapeHtmlText(defaultConfig.aguiDenyLabel) + "</button></div>";
 				}
 				html += "</div>";
 				parts.push(html);
@@ -1568,6 +1569,20 @@
 						}
 						this.refreshAllFeedbackIcons();
 					},
+					announce(text) {
+						if (!this.chatContainer) return;
+						if (!this.announcerElement) {
+							this.announcerElement = document.createElement("div");
+							this.announcerElement.className = "ai-chat-announcer";
+							this.announcerElement.setAttribute("role", "status");
+							this.chatContainer.after(this.announcerElement);
+						}
+						this.announcerElement.textContent = "";
+						clearTimeout(this.announcerTimer);
+						this.announcerTimer = setTimeout(() => {
+							this.announcerElement.textContent = text;
+						}, 100);
+					},
 					addHistoryElement() {
 						this.historyElement = document.createElement("div");
 						this.historyElement.className = "ai-chat-history d-none";
@@ -2443,6 +2458,7 @@
 							case "RUN_FINISHED": {
 								const outcome = evt.outcome || {};
 								if (outcome.type === "interrupt" && Array.isArray(outcome.interrupts)) {
+									const questions = [];
 									for (const interrupt of outcome.interrupts) {
 										const call = interrupt && run.toolCalls[interrupt.toolCallId];
 										if (call) {
@@ -2460,9 +2476,11 @@
 													agentCall.displayText = agentCall.displayText || call.agentDisplayText;
 												}
 											}
+											questions.push(call.approvalSummary || describeToolCall(call));
 										}
 									}
 									this.refreshAGUIMessage(run);
+									if (questions.length) this.announce(defaultConfig.aguiWaitingLabel + ": " + questions.join(", "));
 								}
 								break;
 							}
@@ -3648,6 +3666,9 @@
 					this.messageQueue = null;
 					clearTimeout(this.pageStaysTimer);
 					clearTimeout(this.pageClosesTimer);
+					clearTimeout(this.announcerTimer);
+					this.announcerElement?.remove();
+					this.announcerElement = null;
 					window.removeEventListener("beforeunload", this.handleBeforeUnload);
 					window.removeEventListener("crestapps-webmcp-page-closing", this.handlePageClosing);
 					window.removeEventListener("pagehide", this.handlePageHide);

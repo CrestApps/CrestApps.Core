@@ -170,17 +170,43 @@ body:not(:has([data-webmcp-highlight])) .ai-chat-agui-actions:has([data-agui-cle
     display: none;
 }
 
+/* A long question takes more lines, so Allow and Deny stay side by side in a narrow chat. */
 .ai-chat-agui-approval span {
-    margin-inline-end: auto;
+    flex: 1 1 9rem;
+    min-width: 0;
+}
+
+/* The sentence has a row of its own above the question. */
+.ai-chat-agui-approval .ai-chat-agui-tool-approval-summary {
+    flex: 1 0 100%;
+}
+
+/* The secondary color is too pale on the card's background. */
+.ai-chat-agui-approval .btn-outline-secondary {
+    --bs-btn-color: var(--bs-body-color, #212529);
+}
+
+/* Read by screen readers only. */
+.ai-chat-announcer {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    border: 0;
+    white-space: nowrap;
 }
 
 /* While a call waits for an answer, the message's buttons (copy, read aloud) stay hidden: they sit at the
-   bottom right of the message, on top of Deny, and would take the click meant for it. */
+   bottom right of the message, on top of Deny, and would take the click meant for it. They take no focus either. */
 .ai-chat-messages .ai-chat-message-item:has(.ai-chat-agui-approval) .message-buttons-container,
 .ai-chat-messages .ai-chat-message-item:has(.ai-chat-agui-approval):hover .message-buttons-container,
 .ai-chat-messages .ai-chat-message-item:has(.ai-chat-agui-approval):focus-within .message-buttons-container {
     opacity: 0;
     pointer-events: none;
+    visibility: hidden;
 }
 /* The line above the messages of a chat that loads its history in pages. It offers the older messages, and while some
    are loading it is a badge that stays at the top of the chat, wherever the user has scrolled to. */

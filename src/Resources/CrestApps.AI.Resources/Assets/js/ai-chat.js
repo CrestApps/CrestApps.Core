@@ -795,8 +795,10 @@ window.coreAIChatManager = function () {
                 state = defaultConfig.aguiWaitingLabel;
             }
 
-            // What the call does, in the tool's own words, above the arguments it is made with.
-            let details = call.approvalSummary
+            // What the call does, in the tool's own words. It is part of the question while the call waits for an answer,
+            // right above the buttons, so the arguments never push it out of view. Afterwards it is above the arguments.
+            const isAsking = status === 'awaitingApproval' && Boolean(call.interruptId);
+            let details = call.approvalSummary && !isAsking
                 ? '<div class="ai-chat-agui-tool-section ai-chat-agui-tool-approval-summary">' + escapeHtmlText(call.approvalSummary) + '</div>'
                 : '';
 
@@ -839,13 +841,15 @@ window.coreAIChatManager = function () {
                 ? '<details' + (status === 'awaitingApproval' || call.isOpen ? ' open' : '') + '><summary>' + summary + '</summary>' + details + '</details>'
                 : '<div class="ai-chat-agui-tool-summary">' + summary + '</div>';
 
-            if (status === 'awaitingApproval' && call.interruptId) {
+            if (isAsking) {
                 // A call an agent made names the agent, so the user knows who asks.
                 const approvalPrompt = call.agentName
                     ? String(defaultConfig.aguiAgentApprovalPrompt).replace('{0}', () => agentLabel)
                     : defaultConfig.aguiApprovalPrompt;
 
-                html += '<div class="ai-chat-agui-approval"><span>' + escapeHtmlText(approvalPrompt) + '</span>' +
+                html += '<div class="ai-chat-agui-approval" role="group" aria-label="' + escapeHtmlText(approvalPrompt) + '">' +
+                    (call.approvalSummary ? '<div class="ai-chat-agui-tool-approval-summary">' + escapeHtmlText(call.approvalSummary) + '</div>' : '') +
+                    '<span>' + escapeHtmlText(approvalPrompt) + '</span>' +
                     '<button type="button" class="btn btn-sm btn-primary" data-agui-interrupt="' + escapeHtmlText(call.interruptId) + '" data-agui-approved="true">' + escapeHtmlText(defaultConfig.aguiAllowLabel) + '</button>' +
                     '<button type="button" class="btn btn-sm btn-outline-secondary" data-agui-interrupt="' + escapeHtmlText(call.interruptId) + '" data-agui-approved="false">' + escapeHtmlText(defaultConfig.aguiDenyLabel) + '</button></div>';
             }
@@ -2475,6 +2479,26 @@ window.coreAIChatManager = function () {
 
                     this.refreshAllFeedbackIcons();
                 },
+                // Tells a screen reader what the page shows without moving the focus, such as a question that waits for an
+                // answer. The text is set after the element is on the page, or it would not be read.
+                announce(text) {
+                    if (!this.chatContainer) {
+                        return;
+                    }
+
+                    if (!this.announcerElement) {
+                        this.announcerElement = document.createElement('div');
+                        this.announcerElement.className = 'ai-chat-announcer';
+                        this.announcerElement.setAttribute('role', 'status');
+                        this.chatContainer.after(this.announcerElement);
+                    }
+
+                    this.announcerElement.textContent = '';
+                    clearTimeout(this.announcerTimer);
+                    this.announcerTimer = setTimeout(() => {
+                        this.announcerElement.textContent = text;
+                    }, 100);
+                },
                 // Adds the line above the messages that says that older ones are loading, or offers to load them.
                 addHistoryElement() {
                     this.historyElement = document.createElement('div');
@@ -3779,6 +3803,8 @@ window.coreAIChatManager = function () {
                             const outcome = evt.outcome || {};
 
                             if (outcome.type === 'interrupt' && Array.isArray(outcome.interrupts)) {
+                                const questions = [];
+
                                 for (const interrupt of outcome.interrupts) {
                                     const call = interrupt && run.toolCalls[interrupt.toolCallId];
 
@@ -3804,10 +3830,16 @@ window.coreAIChatManager = function () {
                                                 agentCall.displayText = agentCall.displayText || call.agentDisplayText;
                                             }
                                         }
+
+                                        questions.push(call.approvalSummary || describeToolCall(call));
                                     }
                                 }
 
                                 this.refreshAGUIMessage(run);
+
+                                if (questions.length) {
+                                    this.announce(defaultConfig.aguiWaitingLabel + ': ' + questions.join(', '));
+                                }
                             }
 
                             break;
@@ -5643,6 +5675,9 @@ window.coreAIChatManager = function () {
                 this.messageQueue = null;
                 clearTimeout(this.pageStaysTimer);
                 clearTimeout(this.pageClosesTimer);
+                clearTimeout(this.announcerTimer);
+                this.announcerElement?.remove();
+                this.announcerElement = null;
                 window.removeEventListener('beforeunload', this.handleBeforeUnload);
                 window.removeEventListener('crestapps-webmcp-page-closing', this.handlePageClosing);
                 window.removeEventListener('pagehide', this.handlePageHide);
