@@ -1,5 +1,8 @@
 # CrestApps.Core
 
+[![NuGet](https://img.shields.io/nuget/v/CrestApps.Core)](https://www.nuget.org/packages/CrestApps.Core/)
+[![Downloads](https://img.shields.io/nuget/dt/CrestApps.Core)](https://www.nuget.org/packages/CrestApps.Core/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/MikeAlhayek)
 
 ![CrestApps.Core for .NET](src/CrestApps.Core.Docs/static/img/docs/crestapps.core-dotnet-project.png)
@@ -57,9 +60,9 @@ See the full use-case guide at **[core.crestapps.com](https://core.crestapps.com
 ```powershell
 git clone https://github.com/CrestApps/CrestApps.Core.git
 cd CrestApps.Core
-dotnet build .\CrestApps.Core.slnx -c Release /p:NuGetAudit=false
-dotnet test .\tests\CrestApps.Core.Tests\CrestApps.Core.Tests.csproj -c Release /p:NuGetAudit=false
-dotnet run --project .\src\Startup\CrestApps.Core.Mvc.Web\CrestApps.Core.Mvc.Web.csproj
+dotnet build ./CrestApps.Core.slnx -c Release /p:NuGetAudit=false
+dotnet test ./tests/CrestApps.Core.Tests/CrestApps.Core.Tests.csproj -c Release /p:NuGetAudit=false
+dotnet run --project ./src/Startup/CrestApps.Core.Mvc.Web/CrestApps.Core.Mvc.Web.csproj
 ```
 
 The MVC sample is the quickest way to see the full stack working together: AI connections, deployments, agent profiles, Chat Interactions, document processing, MCP, A2A, storage, and SignalR.
@@ -157,4 +160,4 @@ This project is free and open source, built and maintained alongside full-time w
 
 ## License
 
-MIT
+[MIT](LICENSE)
