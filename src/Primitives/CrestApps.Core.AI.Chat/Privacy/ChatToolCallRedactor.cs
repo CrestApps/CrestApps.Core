@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CrestApps.Core.AI.Chat.Hubs;
 using CrestApps.Core.AI.Models;
+using CrestApps.Core.AI.Tooling;
 
 namespace CrestApps.Core.AI.Chat.Privacy;
 
@@ -20,11 +21,12 @@ internal static partial class ChatToolCallRedactor
     };
 
     /// <summary>
-    /// Gets the text of the tool calls, to find personal details in. The results come last, because they can be long and
-    /// the text the details are found in is cut.
+    /// Gets the text of the tool calls, to find personal details in. The results come late, because they can be long and the
+    /// text the details are found in is cut. The lines of the approval summaries come last: there can be many of them, and
+    /// most of what they say is in the arguments or a result too.
     /// </summary>
     /// <param name="prompts">The messages of the conversation.</param>
-    /// <returns>The approval summaries and arguments of every call, and then the results.</returns>
+    /// <returns>The approval sentence and the arguments of every call, then the results, and then the lines below the approval sentences.</returns>
     public static IEnumerable<string> GetTexts(IEnumerable<AIChatSessionPrompt> prompts)
     {
         var calls = prompts
@@ -33,8 +35,9 @@ internal static partial class ChatToolCallRedactor
 
         // A detail is replaced where it reads exactly as it was found, so it is not looked for in escaped text.
         return calls
-            .SelectMany(call => new[] { call.ApprovalSummary, call.Arguments })
+            .SelectMany(call => new[] { ToolApprovalSummary.Parse(call.ApprovalSummary)?.Text, call.Arguments })
             .Concat(calls.Select(call => call.Result))
+            .Concat(calls.SelectMany(call => ToolApprovalSummary.Parse(call.ApprovalSummary)?.Items ?? []))
             .Select(text => Unescape(UnescapeUnicode(text)));
     }
 

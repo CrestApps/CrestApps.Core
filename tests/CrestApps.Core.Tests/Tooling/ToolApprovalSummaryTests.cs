@@ -190,7 +190,7 @@ public sealed class ToolApprovalSummaryTests
     {
         var request = new ToolApprovalRequestContent("r1", new FunctionCallContent("c1", ToolName));
 
-        ToolApprovalRequests.SetSummary(request, new ToolApprovalSummary("Send reminders", Enumerable.Range(1, ToolApprovalSummary.MaxItems + 5).Select(number => $"INV-{number}")));
+        ToolApprovalRequests.SetSummary(request, new ToolApprovalSummary("Send reminders", Enumerable.Range(1, ToolApprovalSummary.MaxItems + 5).Select(number => $"INV-{number}").Prepend(" ")));
 
         Assert.EndsWith($"INV-{ToolApprovalSummary.MaxItems}", ToolApprovalRequests.GetSummary(request), StringComparison.Ordinal);
     }

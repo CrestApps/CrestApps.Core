@@ -122,8 +122,9 @@ conversation: the arguments, the result and the approval summary of each call, a
   after the conversation ended, with the arguments that are stored. Such a call gets the status `Stopped`, so it never
   runs with placeholders, and answering it reports that nothing is waiting.
 
-The utility deployment reads at most 24,000 characters of a conversation. Tool calls come last, and their results after
-their arguments, so they never take the place of the transcript. A name that is only in a tool call past that limit is
+The utility deployment reads at most 24,000 characters of a conversation. Tool calls come last: first the sentence each
+approval asked with and the arguments, then the results, and then the records an approval listed. So they never take the
+place of the transcript, or a long list that of the arguments. A name that is only in a tool call past that limit is
 not found; email addresses, phone numbers and the other patterns still are.
 
 ## Data kept elsewhere

@@ -448,7 +448,7 @@ public sealed class AIConversationPrivacyTests
             ToolCalls =
             [
                 new ChatTurnToolCall { CallId = "c1", Arguments = """{"a":"first arguments"}""", Result = longResult },
-                new ChatTurnToolCall { CallId = "c2", Arguments = """{"a":"second arguments"}""", ApprovalSummary = "second summary" },
+                new ChatTurnToolCall { CallId = "c2", Arguments = """{"a":"second arguments"}""", ApprovalSummary = "second summary\nthe first record\nthe second record" },
             ],
             AgentRuns = [new ChatTurnAgentRun { ToolCalls = [new ChatTurnToolCall { CallId = "c3", Arguments = """{"a":"agent arguments"}""" }] }],
         });
@@ -460,6 +460,8 @@ public sealed class AIConversationPrivacyTests
         Assert.All(
             ["Dana Smith", "the answer", "the last message", "wants a refund", "+1 702 555 0147", "a handler's note", "first arguments", "second summary", "second arguments", "agent arguments"],
             expected => Assert.Contains(expected, beforeTheResult));
+        Assert.EndsWith("the first record\nthe second record", text.ReplaceLineEndings("\n").TrimEnd(), StringComparison.Ordinal);
+        Assert.DoesNotContain("the first record", beforeTheResult, StringComparison.Ordinal);
         Assert.True(beforeTheResult.IndexOf("a handler's note", StringComparison.Ordinal) < beforeTheResult.IndexOf("first arguments", StringComparison.Ordinal));
     }
 

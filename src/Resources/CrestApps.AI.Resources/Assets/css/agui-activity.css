@@ -68,9 +68,16 @@
     color: var(--bs-body-color, #212529);
     font-size: 0.875rem;
     font-weight: 600;
-    /* A call about several records lists them one per line. */
-    white-space: pre-line;
     word-break: break-word;
+}
+
+/* The records a call is about, one per line. A long list scrolls, so the sentence above it stays in view. */
+.ai-chat-agui-tool-approval-items {
+    max-height: 12rem;
+    margin: 0.25rem 0 0;
+    padding-inline-start: 1.25rem;
+    overflow: auto;
+    font-weight: 400;
 }
 
 .ai-chat-agui-tool-section pre,
@@ -178,8 +185,9 @@ body:not(:has([data-webmcp-highlight])) .ai-chat-agui-actions:has([data-agui-cle
     min-width: 0;
 }
 
-/* The sentence has a row of its own above the question. */
-.ai-chat-agui-approval .ai-chat-agui-tool-approval-summary {
+/* The sentence and the list of records each have a row of their own above the question. */
+.ai-chat-agui-approval .ai-chat-agui-tool-approval-summary,
+.ai-chat-agui-approval .ai-chat-agui-tool-approval-items {
     flex: 1 0 100%;
 }
 

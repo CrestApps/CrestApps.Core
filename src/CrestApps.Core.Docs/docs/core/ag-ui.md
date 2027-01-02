@@ -223,7 +223,7 @@ services.AddCoreAITool<DeleteArticleTool>(DeleteArticleTool.TheName)
   });
   ```
 - **Titles in the sentence.** Put a record's title in quotation marks, and shorten a long one before you put it in the sentence. The cut is made at the end, so a long title, which another user may have written, can push off the words after it, such as "and all its child pages".
-- **Where it is kept.** The interrupt has it as `approvalSummary` in its `metadata`, and `ChatTurnToolCall.ApprovalSummary` keeps it with the message, so it shows after a reload too. It works in the same way for a call an [agent](#tools-inside-an-agent) makes.
+- **Where it is kept.** The interrupt has it as `approvalSummary` in its `metadata`, and `ChatTurnToolCall.ApprovalSummary` keeps it with the message, so it shows after a reload too. A client of your own reads the sentence up to the first line break (`\n`), and then one line for each record: show them as a list of their own, which can have a hundred lines. It works in the same way for a call an [agent](#tools-inside-an-agent) makes.
 
 The function does not make a tool require an approval; the tool's kind or `.RequireApproval()` does.
 

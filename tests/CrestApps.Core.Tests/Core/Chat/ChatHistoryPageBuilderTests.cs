@@ -103,6 +103,23 @@ public sealed class ChatHistoryPageBuilderTests
     }
 
     [Fact]
+    public void Build_ListsThePersonWasAskedWithAreVeryLong_DropsTheOldestTurns()
+    {
+        var calls = Enumerable.Range(1, 3).Select(number => Call("c" + number, ChatTurnToolCallStatus.Approved, "{}", "ok")).ToArray();
+
+        foreach (var call in calls)
+        {
+            call.ApprovalSummary = "Send reminders\n" + new string('a', ChatHistoryPageBuilder.MaxPageLength / 2);
+        }
+
+        AIChatSessionPrompt[] prompts = [User("q1"), Assistant("a1", calls: calls[0]), User("q2"), Assistant("a2", calls: calls[1]), User("q3"), Assistant("a3", calls: calls[2])];
+
+        var page = Build(prompts, 10);
+
+        Assert.Equal(["q3", "a3"], page.Messages.Select(message => message.Id));
+    }
+
+    [Fact]
     public void Build_NewestTurnAloneIsTooLong_KeepsItWhole()
     {
         var content = new string('a', ChatHistoryPageBuilder.MaxPageLength);

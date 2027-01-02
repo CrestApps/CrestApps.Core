@@ -459,6 +459,29 @@ test('the card that asks shows the sentence the server wrote, as text, above the
     assert.match(file.textContent, /File id.*9q3w6t/);
 });
 
+test('the card of a call about several records lists them in an element of its own, and only the sentence is announced', async () => {
+    const chat = await startChat();
+
+    await chat.send('first');
+    chat.runs[0].write('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'send_reminders', parentMessageId: 'a1' });
+    await chat.runs[0].finish({
+        type: 'interrupt',
+        interrupts: [{ id: 'i1', toolCallId: 'c1', metadata: { approvalSummary: 'Send 2 reminders\nINV-1: <b>Dana</b>\nINV-2: Omar' } }],
+    });
+
+    const card = chat.document.createElement('div');
+    card.innerHTML = chat.app.messages[1].htmlContent;
+    const list = card.querySelector('.ai-chat-agui-approval > .ai-chat-agui-tool-approval-items');
+
+    assert.strictEqual(card.querySelector('.ai-chat-agui-tool-approval-summary').textContent, 'Send 2 reminders');
+    assert.deepStrictEqual([...list.children].map(item => item.textContent), ['INV-1: <b>Dana</b>', 'INV-2: Omar']);
+    assert.strictEqual(list.getAttribute('tabindex'), '0');
+    assert.strictEqual(list.getAttribute('aria-label'), 'Send 2 reminders');
+
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.strictEqual(chat.document.querySelector('.ai-chat-announcer[role="status"]').textContent, 'Waiting for your answer: Send 2 reminders');
+});
+
 test('the queue is paused by an answer that failed', async () => {
     for (const fail of [
         run => run.fail(),

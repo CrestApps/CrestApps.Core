@@ -452,6 +452,15 @@
 				return null;
 			}
 		}
+		function getApprovalSentence(summary) {
+			return String(summary || "").split("\n", 1)[0];
+		}
+		function renderApprovalSummary(summary) {
+			const sentence = getApprovalSentence(summary);
+			const items = summary.split("\n").slice(1);
+			const html = "<div class=\"ai-chat-agui-tool-approval-summary\">" + escapeHtmlText(sentence) + "</div>";
+			return items.length ? html + "<ul class=\"ai-chat-agui-tool-approval-items\" tabindex=\"0\" aria-label=\"" + escapeHtmlText(sentence) + "\">" + items.map((item) => "<li>" + escapeHtmlText(item) + "</li>").join("") + "</ul>" : html;
+		}
 		function describeToolCall(call) {
 			let label = Object.assign({}, aguiDefaultToolLabels, defaultConfig.aguiToolLabels || {})[call.name] || call.displayText;
 			if (!label) label = humanizeName(call.name || "tool");
@@ -506,7 +515,7 @@
 					state = defaultConfig.aguiWaitingLabel;
 				}
 				const isAsking = status === "awaitingApproval" && Boolean(call.interruptId);
-				let details = call.approvalSummary && !isAsking ? "<div class=\"ai-chat-agui-tool-section ai-chat-agui-tool-approval-summary\">" + escapeHtmlText(call.approvalSummary) + "</div>" : "";
+				let details = call.approvalSummary && !isAsking ? "<div class=\"ai-chat-agui-tool-section\">" + renderApprovalSummary(call.approvalSummary) + "</div>" : "";
 				if (call.detailsOmitted) details += "<div class=\"ai-chat-agui-tool-section\" role=\"status\">" + escapeHtmlText(call.detailsFailed ? defaultConfig.aguiDetailsFailedLabel : defaultConfig.aguiLoadingDetailsLabel) + "</div>";
 				else if (call.arguments && call.arguments !== "{}") {
 					const inputLimit = status === "awaitingApproval" ? 1e400 : 2e3;
@@ -524,7 +533,7 @@
 				html += details ? "<details" + (status === "awaitingApproval" || call.isOpen ? " open" : "") + "><summary>" + summary + "</summary>" + details + "</details>" : "<div class=\"ai-chat-agui-tool-summary\">" + summary + "</div>";
 				if (isAsking) {
 					const approvalPrompt = call.agentName ? String(defaultConfig.aguiAgentApprovalPrompt).replace("{0}", () => agentLabel) : defaultConfig.aguiApprovalPrompt;
-					html += "<div class=\"ai-chat-agui-approval\" role=\"group\" aria-label=\"" + escapeHtmlText(approvalPrompt) + "\">" + (call.approvalSummary ? "<div class=\"ai-chat-agui-tool-approval-summary\">" + escapeHtmlText(call.approvalSummary) + "</div>" : "") + "<span>" + escapeHtmlText(approvalPrompt) + "</span><button type=\"button\" class=\"btn btn-sm btn-primary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"true\">" + escapeHtmlText(defaultConfig.aguiAllowLabel) + "</button><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"false\">" + escapeHtmlText(defaultConfig.aguiDenyLabel) + "</button></div>";
+					html += "<div class=\"ai-chat-agui-approval\" role=\"group\" aria-label=\"" + escapeHtmlText(approvalPrompt) + "\">" + (call.approvalSummary ? renderApprovalSummary(call.approvalSummary) : "") + "<span>" + escapeHtmlText(approvalPrompt) + "</span><button type=\"button\" class=\"btn btn-sm btn-primary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"true\">" + escapeHtmlText(defaultConfig.aguiAllowLabel) + "</button><button type=\"button\" class=\"btn btn-sm btn-outline-secondary\" data-agui-interrupt=\"" + escapeHtmlText(call.interruptId) + "\" data-agui-approved=\"false\">" + escapeHtmlText(defaultConfig.aguiDenyLabel) + "</button></div>";
 				}
 				html += "</div>";
 				parts.push(html);
@@ -2476,7 +2485,7 @@
 													agentCall.displayText = agentCall.displayText || call.agentDisplayText;
 												}
 											}
-											questions.push(call.approvalSummary || describeToolCall(call));
+											questions.push(getApprovalSentence(call.approvalSummary) || describeToolCall(call));
 										}
 									}
 									this.refreshAGUIMessage(run);

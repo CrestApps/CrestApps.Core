@@ -381,9 +381,9 @@ public static class ToolApprovalRequests
 
         request.AdditionalProperties ??= [];
         request.AdditionalProperties[SummaryProperty] = string.Join('\n', summary.Items
-            .Take(ToolApprovalSummary.MaxItems)
             .Select(item => ToSingleLine(item, ToolApprovalSummary.MaxItemLength))
             .Where(item => item is not null)
+            .Take(ToolApprovalSummary.MaxItems)
             .Prepend(text));
     }
 

@@ -189,7 +189,7 @@ internal static class ChatHistoryPageBuilder
 
         for (var i = messages.Length - 1; i >= 0; i--)
         {
-            length += (messages[i].Content?.Length ?? 0) + (messages[i].ToolCalls?.Sum(GetDetailsLength) ?? 0);
+            length += (messages[i].Content?.Length ?? 0) + (messages[i].ToolCalls?.Sum(GetSentLength) ?? 0);
 
             if (length > MaxPageLength && firstMessage < messages.Length)
             {
@@ -234,6 +234,17 @@ internal static class ChatHistoryPageBuilder
     private static int GetDetailsLength(ChatTurnToolCall toolCall)
     {
         return (toolCall.Arguments?.Length ?? 0) + (toolCall.Result?.Length ?? 0);
+    }
+
+    /// <summary>
+    /// Gets the length of everything a page holds of a tool call: its input and result, and the sentence and lines the
+    /// person was asked with, which are never left out.
+    /// </summary>
+    /// <param name="toolCall">The tool call.</param>
+    /// <returns>The number of characters.</returns>
+    private static int GetSentLength(ChatTurnToolCall toolCall)
+    {
+        return GetDetailsLength(toolCall) + (toolCall.ApprovalSummary?.Length ?? 0);
     }
 
     /// <summary>

@@ -699,6 +699,23 @@ window.coreAIChatManager = function () {
         }
     }
 
+    // What a call does, in the tool's own words: a sentence, and a line below it for each record the call is about.
+    function getApprovalSentence(summary) {
+        return String(summary || '').split('\n', 1)[0];
+    }
+
+    // The records are a list of their own that scrolls, so a long one never pushes the sentence out of view.
+    function renderApprovalSummary(summary) {
+        const sentence = getApprovalSentence(summary);
+        const items = summary.split('\n').slice(1);
+        const html = '<div class="ai-chat-agui-tool-approval-summary">' + escapeHtmlText(sentence) + '</div>';
+
+        return items.length
+            ? html + '<ul class="ai-chat-agui-tool-approval-items" tabindex="0" aria-label="' + escapeHtmlText(sentence) + '">' +
+                items.map(item => '<li>' + escapeHtmlText(item) + '</li>').join('') + '</ul>'
+            : html;
+    }
+
     function describeToolCall(call) {
         const labels = Object.assign({}, aguiDefaultToolLabels, defaultConfig.aguiToolLabels || {});
         let label = labels[call.name] || call.displayText;
@@ -799,7 +816,7 @@ window.coreAIChatManager = function () {
             // right above the buttons, so the arguments never push it out of view. Afterwards it is above the arguments.
             const isAsking = status === 'awaitingApproval' && Boolean(call.interruptId);
             let details = call.approvalSummary && !isAsking
-                ? '<div class="ai-chat-agui-tool-section ai-chat-agui-tool-approval-summary">' + escapeHtmlText(call.approvalSummary) + '</div>'
+                ? '<div class="ai-chat-agui-tool-section">' + renderApprovalSummary(call.approvalSummary) + '</div>'
                 : '';
 
             if (call.detailsOmitted) {
@@ -848,7 +865,7 @@ window.coreAIChatManager = function () {
                     : defaultConfig.aguiApprovalPrompt;
 
                 html += '<div class="ai-chat-agui-approval" role="group" aria-label="' + escapeHtmlText(approvalPrompt) + '">' +
-                    (call.approvalSummary ? '<div class="ai-chat-agui-tool-approval-summary">' + escapeHtmlText(call.approvalSummary) + '</div>' : '') +
+                    (call.approvalSummary ? renderApprovalSummary(call.approvalSummary) : '') +
                     '<span>' + escapeHtmlText(approvalPrompt) + '</span>' +
                     '<button type="button" class="btn btn-sm btn-primary" data-agui-interrupt="' + escapeHtmlText(call.interruptId) + '" data-agui-approved="true">' + escapeHtmlText(defaultConfig.aguiAllowLabel) + '</button>' +
                     '<button type="button" class="btn btn-sm btn-outline-secondary" data-agui-interrupt="' + escapeHtmlText(call.interruptId) + '" data-agui-approved="false">' + escapeHtmlText(defaultConfig.aguiDenyLabel) + '</button></div>';
@@ -3831,7 +3848,8 @@ window.coreAIChatManager = function () {
                                             }
                                         }
 
-                                        questions.push(call.approvalSummary || describeToolCall(call));
+                                        // The sentence alone: a list of up to a hundred records would be read to its end.
+                                        questions.push(getApprovalSentence(call.approvalSummary) || describeToolCall(call));
                                     }
                                 }
 
