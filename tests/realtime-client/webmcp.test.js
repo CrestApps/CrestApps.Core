@@ -250,6 +250,23 @@ describe('runPageTool with the page tools CrestApps registered', () => {
         assert.deepStrictEqual(await webMcp.runPageTool(modelContext, 'nothing', '{}', { findOwnTool }), { text: '', isError: false });
     });
 
+    it('lets one that waits ask whether the user stopped the answer meanwhile', async () => {
+        const modelContext = createFakeModelContext();
+        let isStopped = false;
+
+        await modelContext.registerTool(siteTool('page_set_form_field', {
+            execute: async (input, client) => {
+                const before = client.isStopped();
+
+                isStopped = true;
+
+                return [before, client.isStopped()];
+            },
+        }));
+
+        assert.deepStrictEqual(await webMcp.runPageTool(modelContext, 'page_set_form_field', '{}', { findOwnTool: ownTools(modelContext, ['page_set_form_field']), isStopped: () => isStopped }), { text: '[false,true]', isError: false });
+    });
+
     it('leaves the tools other scripts registered on executeTool, the standard way to run them', async () => {
         const modelContext = createFakeModelContext();
         const executeTool = mock.method(modelContext, 'executeTool');

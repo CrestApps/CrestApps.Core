@@ -95,6 +95,8 @@ window.coreAIChatManager = function () {
         aguiOnLabel: 'On',
         aguiOffLabel: 'Off',
         aguiEmptyLabel: 'empty',
+        // Shown in place of a value the page failed to tell, such as that of a picker whose script is broken.
+        aguiUnreadableLabel: 'could not be read',
         // Removes the outlines the agent put on the page, by pointing at something or by filling in a field.
         aguiClearHighlightLabel: 'Clear highlight',
         aguiAllowedLabel: 'Allowed',
@@ -667,14 +669,14 @@ window.coreAIChatManager = function () {
         const problemLabels = { otherPage: defaultConfig.aguiNotOnPageLabel, readOnly: defaultConfig.aguiReadOnlyLabel, cannotFill: defaultConfig.aguiCannotFillLabel };
         const show = value => typeof value === 'boolean'
             ? escapeHtmlText(value ? defaultConfig.aguiOnLabel : defaultConfig.aguiOffLabel)
-            : value ? escapeHtmlText(value) : '<em>' + escapeHtmlText(defaultConfig.aguiEmptyLabel) + '</em>';
+            : value ? escapeHtmlText(value) : '<em>' + escapeHtmlText(value === null ? defaultConfig.aguiUnreadableLabel : defaultConfig.aguiEmptyLabel) + '</em>';
         let content = problem
             ? line(problemLabels[problem] || defaultConfig.aguiNoMatchLabel)
             : !changes.length
                 ? line(defaultConfig.aguiNoChangesLabel)
                 : '<table class="ai-chat-agui-tool-fields ai-chat-agui-tool-changes"><tbody>' + changes.map(change =>
                     '<tr><th scope="row">' + escapeHtmlText(change.label) + '</th><td><div class="ai-chat-agui-tool-value">' +
-                    show(change.before) + ' → <strong>' + show(change.after) + '</strong></div></td></tr>').join('') + '</tbody></table>';
+                    (change.before === null && change.after === null ? show(null) : show(change.before) + ' → <strong>' + show(change.after) + '</strong>') + '</div></td></tr>').join('') + '</tbody></table>';
 
         if (inForm && call.name === 'page_set_live_field') {
             content += line(defaultConfig.aguiMaySubmitLabel);
