@@ -121,6 +121,47 @@ public sealed class DefaultAIOptionsTests
     }
 
     [Fact]
+    public void New_WhenNothingIsConfigured_ExpiresCachedAnswersAfterAnHour()
+    {
+        Assert.Equal(TimeSpan.FromHours(1), new DefaultAIOptions().DistributedCacheExpiration);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void ApplySiteOverrides_WhenCacheExpirationIsNotPositive_ResetsToDefault(int minutes)
+    {
+        var options = new DefaultAIOptions
+        {
+            DistributedCacheExpiration = TimeSpan.FromMinutes(minutes),
+        };
+
+        Assert.Equal(TimeSpan.FromHours(1), options.ApplySiteOverrides(null).DistributedCacheExpiration);
+    }
+
+    [Fact]
+    public void ApplySiteOverrides_WhenCacheExpirationIsTooLong_LowersItToTheMaximum()
+    {
+        var options = new DefaultAIOptions
+        {
+            DistributedCacheExpiration = TimeSpan.MaxValue,
+        };
+
+        Assert.Equal(TimeSpan.FromDays(365), options.ApplySiteOverrides(null).DistributedCacheExpiration);
+    }
+
+    [Fact]
+    public void ApplySiteOverrides_KeepsTheConfiguredCacheExpiration()
+    {
+        var options = new DefaultAIOptions
+        {
+            DistributedCacheExpiration = TimeSpan.FromMinutes(5),
+        };
+
+        Assert.Equal(TimeSpan.FromMinutes(5), options.ApplySiteOverrides(new GeneralAIOptions()).DistributedCacheExpiration);
+    }
+
+    [Fact]
     public void New_WhenNothingIsConfigured_KeepsPromptsOutOfTelemetry()
     {
         Assert.False(new DefaultAIOptions().EnableSensitiveData);

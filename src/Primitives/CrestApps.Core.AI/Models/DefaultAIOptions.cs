@@ -5,6 +5,10 @@ namespace CrestApps.Core.AI.Models;
 /// </summary>
 public sealed class DefaultAIOptions
 {
+    private static readonly TimeSpan _defaultDistributedCacheExpiration = TimeSpan.FromHours(1);
+
+    private static readonly TimeSpan _maximumDistributedCacheExpiration = TimeSpan.FromDays(365);
+
     /// <summary>
     /// Gets or sets the temperature.
     /// </summary>
@@ -65,6 +69,13 @@ public sealed class DefaultAIOptions
     public bool EnableDistributedCaching { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets how long a cached answer is used, counted from when the model gave it. Using the answer does not
+    /// extend it. The default is one hour, which also replaces a value that is not positive; to cache nothing, turn
+    /// <see cref="EnableDistributedCaching"/> off. The maximum is 365 days, which replaces a longer value.
+    /// </summary>
+    public TimeSpan DistributedCacheExpiration { get; set; } = _defaultDistributedCacheExpiration;
+
+    /// <summary>
     /// Normalizes the operation.
     /// </summary>
     public DefaultAIOptions Normalize()
@@ -80,6 +91,17 @@ public sealed class DefaultAIOptions
         }
 
         MaximumIterationsPerRequest = Math.Min(MaximumIterationsPerRequest, AbsoluteMaximumIterationsPerRequest);
+
+        if (DistributedCacheExpiration <= TimeSpan.Zero)
+        {
+            DistributedCacheExpiration = _defaultDistributedCacheExpiration;
+        }
+
+        // A cache adds the expiration to the current time, which throws for a value such as TimeSpan.MaxValue.
+        if (DistributedCacheExpiration > _maximumDistributedCacheExpiration)
+        {
+            DistributedCacheExpiration = _maximumDistributedCacheExpiration;
+        }
 
         return this;
     }
@@ -103,6 +125,7 @@ public sealed class DefaultAIOptions
             EnableOpenTelemetry = EnableOpenTelemetry,
             EnableSensitiveData = EnableSensitiveData,
             EnableDistributedCaching = EnableDistributedCaching,
+            DistributedCacheExpiration = DistributedCacheExpiration,
         }.Normalize();
 
         if (settings is null)

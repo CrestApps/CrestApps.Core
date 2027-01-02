@@ -80,8 +80,47 @@ Profiles can define:
 - prompt templates
 - one optional [AI persona](./ai-personas.md): a reusable character with its own instructions, name and voice
 - completion settings such as temperature, top-p, penalties, token limits, and past-message depth
+- response caching (`AIProfileMetadata.UseCaching`), on by default
 
 This is where you shape tone, constraints, and conversation style.
+
+#### Response caching
+
+With response caching on, a request that repeats an earlier one is answered from the host's `IDistributedCache` without
+calling the model. It applies to OpenAI, Azure AI Inference and Ollama deployments, and to your own clients that derive
+from `NamedAICompletionClient`. The Azure OpenAI client and the Claude and Copilot orchestrators do not cache answers.
+
+Two requests are the same when their messages (the system message included), their completion settings and their
+deployment are the same. The session and the user are not compared, so two users who start a chat with the same question
+get the same answer. Anything about the user in the system message or the conversation makes the request a different one.
+
+These requests are never cached:
+
+- a request that sends tools, so in practice the cache answers chats without tools and chats on a deployment that does
+  not support [tool calling](./ai-model-capabilities.md#features)
+- a request with a `ChatOptions.RawRepresentationFactory`, because the cache cannot compare what the factory adds
+
+A failed answer is not cached either, so the next request asks the model again. That is an answer with an error or a
+refusal (`ErrorContent`), one the provider's content filter stopped, and one without anything to show. Nor is an answer
+with a `ConversationId`: it belongs to a conversation the provider keeps, and the next one who asks can be another user.
+
+A cached answer expires one hour after the model gave it, however often it is used. Change that for the whole host with
+`DefaultAIOptions.DistributedCacheExpiration`; a value that is not positive falls back to one hour, and one of more than
+365 days is lowered to 365 days:
+
+```csharp
+builder.Services.Configure<DefaultAIOptions>(options =>
+{
+    options.DistributedCacheExpiration = TimeSpan.FromMinutes(10);
+});
+```
+
+A deployment that is edited starts without its old answers, whether it is stored or configured and however it is saved:
+its name, model, connection name and properties (the endpoint, the API key, the capabilities and parameters, the prices)
+are part of the comparison. So is the endpoint its client calls, which covers a connection that is pointed at another
+endpoint; any other edit of the connection, such as a new API key, does not clear the answers. Your own client takes part
+in this when its `IChatClient` returns a `ChatClientMetadata` with a `ProviderUri`. Turn caching off for a profile whose
+answers must vary or stay current, or for the whole host with `DefaultAIOptions.EnableDistributedCaching`.
 
 ### 4. Orchestration and tool usage
 
