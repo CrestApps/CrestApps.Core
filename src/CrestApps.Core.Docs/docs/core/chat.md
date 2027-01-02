@@ -1135,6 +1135,23 @@ The panel is `420px` wide by default; set the `--ai-widget-offcanvas-width` CSS 
 
 The MVC and Blazor sample hosts expose this as **Settings > Admin widget > Display style**.
 
+### Message box size
+
+The message box starts at one line and grows with the message, whether it is typed, pasted or dictated. It stops at `12rem` or 30% of the height of the window, whichever is less, and scrolls from there. It is one line again once the message is sent. A user at the end of the conversation keeps seeing the end while the box grows; a page with a script of its own gets this from `CoreAIChatSurface.keepEndInView(container)` in `chat-markers.js`.
+
+The widget does this for a `<textarea>` inside `.ai-chat-widget-input`. On a page of your own, give the `<textarea>` the class `ai-chat-input` and load `ai-chat.css`:
+
+```html
+<div class="d-flex align-items-end gap-2">
+  <textarea id="chat-input" class="form-control ai-chat-input" rows="1"></textarea>
+  <button type="button" id="send-btn" class="btn btn-primary">Send</button>
+</div>
+```
+
+To let the box grow further, set a `max-height` of your own on it.
+
+This is CSS alone (`field-sizing: content`), which needs Chrome or Edge 123, Safari 26.2 or Firefox 152. In an older browser the box keeps the height of its `rows`: a page's box can still be dragged larger, and the widget's scrolls.
+
 ### Messages sent while the AI answers
 
 Load `chat-queue.js` before `ai-chat.js` or `chat-interaction.js`, and the user can go on typing while the AI answers. The styles are part of `ai-chat.css` and `chat-widget.css`.

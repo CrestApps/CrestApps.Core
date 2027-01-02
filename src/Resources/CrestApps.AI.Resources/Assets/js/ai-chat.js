@@ -1396,6 +1396,7 @@ window.coreAIChatManager = function () {
                     historyRequest: 0,
                     hasScrolledUp: false,
                     lastScrollTop: 0,
+                    lastClientHeight: 0,
                     notifications: [],
                     prompt: '',
                     documents: config.existingDocuments || [],
@@ -2544,15 +2545,18 @@ window.coreAIChatManager = function () {
                     this.historyObserver.observe(this.historyElement);
                 },
                 onHistoryScrolled() {
-                    const scrollTop = this.chatContainer.scrollTop;
+                    const { scrollTop, clientHeight } = this.chatContainer;
+                    // Messages at their end move by themselves when they get more room, such as when the message box is emptied.
+                    const hasMoreRoom = clientHeight > this.lastClientHeight;
 
-                    if (scrollTop < this.lastScrollTop && !this.hasScrolledUp) {
+                    if (scrollTop < this.lastScrollTop && !hasMoreRoom && !this.hasScrolledUp) {
                         this.hasScrolledUp = true;
                         // The top can have been close all along, which is not reported again.
                         this.watchForEarlierMessages();
                     }
 
                     this.lastScrollTop = scrollTop;
+                    this.lastClientHeight = clientHeight;
                 },
                 // Forgets which part of a session is loaded. What is still being loaded is no longer wanted.
                 resetHistory(isLoaded) {
@@ -5222,6 +5226,8 @@ window.coreAIChatManager = function () {
                         const atBottom = this.chatContainer.scrollHeight - this.chatContainer.clientHeight - this.chatContainer.scrollTop <= threshold;
                         this.autoScroll = atBottom;
                     });
+
+                    window.CoreAIChatSurface.keepEndInView(this.chatContainer);
 
                     this.inputElement.addEventListener('keydown', event => {
 

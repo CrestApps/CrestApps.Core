@@ -124,11 +124,11 @@ else
                 <div id="chat-document-bar" class="border-top bg-light @(_allowSessionDocuments || _allowImageUploads ? string.Empty : "d-none")"></div>
 
                 <div class="border-top p-3 flex-shrink-0">
-                    <div class="d-flex gap-2">
+                    <div class="d-flex align-items-end gap-2">
                         @* Typing stays available whatever the voice toggle is doing: a typed message ends the
                            voice session and is sent as an ordinary text turn into the same thread. *@
                         <textarea id="chat-input"
-                                  class="form-control"
+                                  class="form-control ai-chat-input"
                                   rows="1"
                                   placeholder="Type a message..."
                                   data-session-id="@_sessionId"

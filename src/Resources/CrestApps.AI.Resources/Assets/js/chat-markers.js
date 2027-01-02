@@ -1062,7 +1062,30 @@ window.CoreAIChatSurface = window.CoreAIChatSurface || (function () {
         return queryPageElements(selector, scope)[0] || null;
     }
 
+    /*
+     * Keeps the end of a conversation in view when its messages get less room, such as when the message box grows. A user
+     * who scrolled up is not moved.
+     */
+    function keepEndInView(container) {
+        if (!window.ResizeObserver) {
+            return;
+        }
+
+        let height = container.clientHeight;
+
+        new ResizeObserver(function () {
+            const wasAtEnd = container.scrollHeight - height - container.scrollTop <= 30;
+
+            height = container.clientHeight;
+
+            if (wasAtEnd) {
+                container.scrollTop = container.scrollHeight;
+            }
+        }).observe(container);
+    }
+
     return {
+        keepEndInView: keepEndInView,
         registerRoot: registerRoot,
         isInsideRenderedMessage: isInsideRenderedMessage,
         queryPageElements: queryPageElements,

@@ -283,6 +283,30 @@ test('short messages that leave the top close by do not load older ones until th
     assert.strictEqual(chat.calls[1][0], 'LoadEarlierMessages');
 });
 
+test('messages that move because the message box got smaller do not count as the user scrolling up', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(30)) });
+    let height = 250;
+
+    Object.defineProperty(chat.container, 'scrollHeight', { get: () => 600 });
+    Object.defineProperty(chat.container, 'clientHeight', { get: () => height });
+    chat.container.scrollTop = 350;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+
+    // The message box is emptied: the messages get its room, and the end of them is at a smaller scrollTop.
+    height = 400;
+    chat.container.scrollTop = 200;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+    chat.scrollToTop();
+    await settle();
+    assert.strictEqual(chat.calls.length, 1);
+
+    chat.container.scrollTop = 150;
+    chat.container.dispatchEvent(new chat.window.Event('scroll'));
+    chat.scrollToTop();
+    await settle();
+    assert.strictEqual(chat.calls.length, 2);
+});
+
 test('reaching the top twice before the messages arrive asks for them once', async () => {
     const chat = await startChat({ hub: sessionHub(turns(30)) });
 
@@ -754,6 +778,31 @@ test('a message keeps its key when others are added above it', async () => {
 
     assert.strictEqual(chat.app.messageKey(chat.app.messages.at(-1)), key);
     assert.strictEqual(new Set(chat.app.messages.map(message => chat.app.messageKey(message))).size, 8);
+});
+
+test('the end of the conversation stays in view when the messages get less room, unless the user scrolled up', async () => {
+    const chat = await startChat({ hub: sessionHub(turns(3)) });
+    let height = 400;
+    let resize = null;
+
+    // jsdom has no layout: the container has 1000 pixels of messages and shows `height` of them.
+    Object.defineProperty(chat.container, 'scrollHeight', { get: () => 1000 });
+    Object.defineProperty(chat.container, 'clientHeight', { get: () => height });
+    chat.window.ResizeObserver = class {
+        constructor(callback) { resize = callback; }
+        observe(element) { assert.strictEqual(element, chat.container); }
+    };
+    chat.window.CoreAIChatSurface.keepEndInView(chat.container);
+
+    chat.container.scrollTop = 600;
+    height = 250;
+    resize();
+    assert.strictEqual(chat.container.scrollTop, 1000);
+
+    chat.container.scrollTop = 300;
+    height = 100;
+    resize();
+    assert.strictEqual(chat.container.scrollTop, 300);
 });
 
 test('an empty session shows its initial prompt, and a session with messages does not', async () => {

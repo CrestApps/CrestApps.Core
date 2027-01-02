@@ -2400,6 +2400,8 @@ window.chatInteractionManager = function () {
                         this.autoScroll = atBottom;
                     });
 
+                    window.CoreAIChatSurface.keepEndInView(this.chatContainer);
+
                     // On the way down: a button of the queue that was pressed with Enter can hand the focus to the message box
                     // before the key is up.
                     this.inputElement.addEventListener('keydown', event => {
